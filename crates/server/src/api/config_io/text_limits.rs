@@ -550,7 +550,8 @@ mod tests {
 
     #[test]
     fn a_host_key_that_is_not_one_known_openssh_key_is_rejected_by_its_position() {
-        let unknown_algorithm = "foo@example.com \
+        let unknown_algorithm =
+            "foo@example.com \
              AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
         for key in [
             "not a key",

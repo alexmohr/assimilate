@@ -90,6 +90,15 @@ class Assimilate {
     });
   }
 
+  /** Syncs a repository. The server answers at once, and does it afterwards. */
+  async sync(repoId, seconds) {
+    await this.whenFree("POST", `/repos/${repoId}/sync`, seconds);
+    await until("the sync ends", seconds, async () => {
+      const { importing } = await this.call("GET", `/repos/${repoId}`);
+      return importing === false;
+    });
+  }
+
   async archives(repoId) {
     const archives = await this.call("GET", `/repos/${repoId}/archives`);
     return archives.map((archive) => archive.name).sort();

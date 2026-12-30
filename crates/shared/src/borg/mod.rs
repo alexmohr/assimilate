@@ -71,7 +71,7 @@ use std::{
 
 pub use hold::{HoldReleased, RepoHold};
 pub use output::Keep;
-pub use status::BorgStatus;
+pub use status::{BorgStatus, UntestedBorg};
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},

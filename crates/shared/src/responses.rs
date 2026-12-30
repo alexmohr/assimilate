@@ -279,6 +279,9 @@ pub struct AgentResponse {
     /// while it is not connected or too old to say.
     #[serde(default)]
     pub borg: Option<crate::borg::BorgStatus>,
+    /// The host's borg, if Assimilate is not tested with its release series.
+    #[serde(default)]
+    pub untested_borg: Option<crate::borg::UntestedBorg>,
     #[ts(type = "number | null")]
     /// Identifier of the associated owner.
     pub owner_id: Option<i64>,

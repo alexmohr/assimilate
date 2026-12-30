@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { AlertTriangle } from '@lucide/vue'
+import { AlertTriangle, Info } from '@lucide/vue'
 import { checkAgentBorg } from '../api/agents'
 import { borgProblem } from '../utils/borgStatus'
 import { extractError } from '../utils/error'
@@ -15,7 +15,8 @@ import type { AgentRow } from '../types/agent'
  * The warning on a host whose agent cannot run borg: what it looked for, how
  * to fix it, and a button to look again. The agent answers over its
  * connection, and the page reloads the agent when that answer lands, so the
- * banner goes away by itself once borg is there.
+ * banner goes away by itself once borg is there. A borg that works but is not
+ * of the release series Assimilate is tested with gets a quieter note.
  */
 const props = defineProps<{
   agent: AgentRow
@@ -24,6 +25,7 @@ const props = defineProps<{
 }>()
 
 const problem = computed(() => borgProblem(props.agent.borg))
+const untested = computed(() => props.agent.untested_borg)
 const checking = ref(false)
 const error = ref<string | null>(null)
 
@@ -97,6 +99,17 @@ async function checkAgain(): Promise<void> {
         </button>
       </div>
     </div>
+  </div>
+  <div
+    v-else-if="untested"
+    class="callout callout--info"
+    data-testid="borg-untested"
+  >
+    <Info :size="16" />
+    <p>
+      This host has borg {{ untested.version }}. Assimilate is tested with borg
+      {{ untested.tested_series }}. Backups run, but something may not work as documented.
+    </p>
   </div>
 </template>
 

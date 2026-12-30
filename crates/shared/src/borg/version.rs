@@ -16,6 +16,12 @@ use std::{
 
 use super::{BorgStatus, ParentEnv};
 
+/// The borg release series CI runs the tests with a real borg against
+/// (`.github/actions/setup-test-borg`), and the installers and the Windows
+/// agent ship. Borg of another 1.x series is used all the same, with a
+/// warning on the host's page.
+pub const TESTED_SERIES: &str = "1.4";
+
 /// How long a borg gets to print its version. The probe sits in front of the
 /// agent's `Hello` and of the server's start, so a borg that hangs (a broken
 /// mount, a stuck wrapper script) must not hold either up.
@@ -81,6 +87,14 @@ impl BorgVersion {
     #[must_use]
     pub fn from_output(stdout: &str) -> Option<Self> {
         BorgStatus::version_from_output(stdout)?.parse().ok()
+    }
+
+    /// Whether this is a release of [`TESTED_SERIES`].
+    #[must_use]
+    pub fn is_tested(&self) -> bool {
+        self.text
+            .strip_prefix(TESTED_SERIES)
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
     }
 
     /// The major version, which decides the [`CommandLine`].
@@ -295,6 +309,35 @@ mod tests {
             let version = BorgVersion::from_output(output).unwrap();
             assert_eq!(version.major(), major, "{output}");
             assert_eq!(version.to_string(), shown, "{output}");
+        }
+    }
+
+    #[test]
+    fn only_releases_of_the_tested_series_count_as_tested() {
+        for (text, tested) in [
+            ("1.4.0", true),
+            ("1.4.12", true),
+            ("1.4", true),
+            ("1.4.5-win1", true),
+            ("1.2.8", false),
+            ("1.1.18", false),
+            ("1.40.0", false),
+            ("1.5.0", false),
+            ("2.0.0b25", false),
+        ] {
+            assert_eq!(version(text).is_tested(), tested, "{text}");
+        }
+    }
+
+    /// What the installers ship is pinned in `desktop/bundle.toml`.
+    #[test]
+    fn the_borgs_the_installers_ship_are_tested() {
+        let pins = include_str!("../../../../desktop/bundle.toml");
+        let (_, borg) = pins.split_once("\n[borg]\nversion = \"").unwrap();
+        let (_, windows) = pins.split_once("\nname = \"borg-windows-").unwrap();
+        for pinned in [borg, windows] {
+            let (pinned, _) = pinned.split_once('"').unwrap();
+            assert!(version(pinned).is_tested(), "{pinned}");
         }
     }
 

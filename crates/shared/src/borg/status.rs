@@ -5,7 +5,13 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::ToSchema;
 
-use crate::{borg::log_json::truncate_chars, protocol::MAX_HELLO_DETAIL_CHARS};
+use crate::{
+    borg::{
+        log_json::truncate_chars,
+        version::{BorgVersion, TESTED_SERIES},
+    },
+    protocol::MAX_HELLO_DETAIL_CHARS,
+};
 
 /// `text` cut to [`MAX_HELLO_DETAIL_CHARS`], marked where it was cut.
 fn detail(text: String) -> String {
@@ -38,7 +44,34 @@ pub enum BorgStatus {
     },
 }
 
+/// A borg that can be used but is not of the release series Assimilate is
+/// tested with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, ToSchema)]
+#[ts(export)]
+pub struct UntestedBorg {
+    /// The version on the host, such as `1.2.8`.
+    pub version: String,
+    /// The release series Assimilate is tested with, such as `1.4`.
+    pub tested_series: String,
+}
+
 impl BorgStatus {
+    /// The borg on the host, if it can be used but is not of the release
+    /// series Assimilate is tested with.
+    #[must_use]
+    pub fn untested(&self) -> Option<UntestedBorg> {
+        let Self::Available { version } = self else {
+            return None;
+        };
+        let tested = version
+            .parse::<BorgVersion>()
+            .is_ok_and(|version| version.is_tested());
+        (!tested).then(|| UntestedBorg {
+            version: version.clone(),
+            tested_series: TESTED_SERIES.to_owned(),
+        })
+    }
+
     /// Borg ran and reported `version`, cut to [`MAX_HELLO_DETAIL_CHARS`].
     #[must_use]
     pub fn available(version: String) -> Self {
@@ -125,6 +158,25 @@ mod tests {
     fn output_that_is_not_a_version_gives_none() {
         for output in ["", "borg", "borg unknown", "command not found: borg"] {
             assert_eq!(BorgStatus::version_from_output(output), None, "{output}");
+        }
+    }
+
+    #[test]
+    fn a_usable_borg_of_another_series_is_untested() {
+        let status = BorgStatus::available("1.2.8".to_owned());
+        assert_eq!(
+            status.untested(),
+            Some(UntestedBorg {
+                version: "1.2.8".to_owned(),
+                tested_series: TESTED_SERIES.to_owned(),
+            })
+        );
+        for status in [
+            BorgStatus::available("1.4.1".to_owned()),
+            BorgStatus::missing("borg".to_owned()),
+            BorgStatus::broken("borg".to_owned(), "no".to_owned()),
+        ] {
+            assert_eq!(status.untested(), None, "{status:?}");
         }
     }
 

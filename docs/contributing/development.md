@@ -314,6 +314,8 @@ pins. It leaves these to be changed by hand:
   two months. The libraries in `packaging/flatpak/tray-libraries.txt` are pinned by
   SHA-256.
 - The cargo-deny version in `.github/workflows/advisories.yml`.
+- The binaries in `desktop/bundle.toml`; see
+  [New borg-windows releases](#new-borg-windows-releases) for one of them.
 - The borg 2 beta in `.github/actions/setup-test-borg2/`, see
   [Tests with a real borg](#tests-with-a-real-borg).
 - Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of
@@ -337,6 +339,19 @@ usual. Do not rename these issues: they are found by the advisory ID at the star
 of the title. The check fails, without changing any issue, if `cargo deny` could
 not finish. It also fails for a yanked crate, which has no advisory and so gets
 no issue. npm packages are not covered.
+
+## New borg-windows releases
+
+The Windows agent and the Windows desktop app ship the borg of
+[marcpope/borg-windows](https://github.com/marcpope/borg-windows), pinned by
+version and SHA-256 in `desktop/bundle.toml`. Dependabot cannot read that file,
+so `.github/workflows/borg-windows-release.yml` compares the pin with the latest
+release once a week. If they differ, it opens an issue labelled `borg-windows`
+with the version, the digest and the steps. It closes the issue once the pin has
+moved. If you close an issue yourself, that release is not reported again.
+
+It opens an issue rather than a pull request because the build carries no
+attestation: someone has to read what the fork changed before it ships.
 
 ## CI runs and runner capacity
 

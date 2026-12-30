@@ -77,8 +77,9 @@ setup() {
   # Locks by itself only after six hours: notarization can take a while.
   security set-keychain-settings -lut 21600 "$KEYCHAIN"
   security unlock-keychain -p "$password" "$KEYCHAIN"
+  # Only line breaks go: unlike in the other secrets, a space can belong to it.
   security import "$WORK/certificate.p12" -f pkcs12 -k "$KEYCHAIN" \
-    -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign ||
+    -P "$(printf '%s' "$APPLE_CERTIFICATE_PASSWORD" | tr -d '\r\n')" -T /usr/bin/codesign ||
     fail "The certificate can't be imported: APPLE_CERTIFICATE is not a .p12 file, or APPLE_CERTIFICATE_PASSWORD is not its password"
   # Lets codesign use the key without asking.
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$KEYCHAIN" > /dev/null

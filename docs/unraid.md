@@ -8,7 +8,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 Run the Assimilate server on Unraid from Docker templates, and back up the Unraid machine itself with the agent. The project ships three templates: the server, its PostgreSQL database and the agent.
 
 !!! warning "Not tried on a real Unraid system"
-    The templates are checked automatically against the images, the server's settings and the [template rules of Community Applications](https://ca.unraid.net/submit/help/xml-field-reference). The containers were started with the same settings on an ordinary Docker host. Nobody has installed them on Unraid yet, and neither have the steps on this page been followed there. Please [report](https://github.com/alexmohr/assimilate/issues) what does not work.
+    When a template or this page changes, a test follows the steps with the web interface of Unraid 7.4.1, on an ordinary Docker host. It adds the three containers, backs up and restores a share, and updates the containers. The test does not cover what Unraid does when it boots, **Autostart** included. Nobody has followed this page on an Unraid machine yet. Please [report](https://github.com/alexmohr/assimilate/issues) what does not work.
 
 ## Prerequisites
 

@@ -29,6 +29,7 @@ updates:
       - /.devcontainer
       - /.devcontainer/borg-repo
       - /.devcontainer/demo
+      - /scripts/unraid
     schedule:
       interval: weekly
     groups:

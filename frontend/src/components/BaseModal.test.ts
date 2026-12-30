@@ -47,6 +47,19 @@ describe('BaseModal', () => {
     expect(document.querySelector('.slot-content')).not.toBeNull()
   })
 
+  it('links to its documentation only when given a topic', async () => {
+    wrapper = mount(BaseModal, {
+      props: { open: true, title: 'Create' },
+      attachTo: document.body,
+    })
+    expect(document.querySelector('.docs-link')).toBeNull()
+
+    await wrapper.setProps({ docs: 'repositoryCreate' })
+    expect(document.querySelector('.modal-header .docs-link')?.getAttribute('href')).toBe(
+      '/docs/repositories/#init-new-repository',
+    )
+  })
+
   it('emits close when close button is clicked', async () => {
     wrapper = mount(BaseModal, {
       props: { open: true, title: 'Close Test' },

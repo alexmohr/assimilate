@@ -55,6 +55,7 @@ async function submit(): Promise<void> {
   <BaseModal
     :open="open"
     title="Set passphrase"
+    docs="repositoryPassphrase"
     size="sm"
     form
     @close="emit('close')"

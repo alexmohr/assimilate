@@ -81,11 +81,11 @@ const section = computed<UserSection>({
 
 /** Deleting the account lives in the header's overflow menu. */
 const sections: SettingsSections<UserSection> = [
-  { id: 'role', label: 'Role' },
-  { id: 'access', label: 'Roles & groups' },
-  { id: 'permissions', label: 'Repository permissions' },
+  { id: 'role', label: 'Role', docs: 'roles' },
+  { id: 'access', label: 'Roles & groups', docs: 'groups' },
+  { id: 'permissions', label: 'Repository permissions', docs: 'repositoryPermissions' },
   { id: 'password', label: 'Password' },
-  { id: 'sso', label: 'Single sign-on' },
+  { id: 'sso', label: 'Single sign-on', docs: 'sso' },
 ]
 
 const baseRole = computed((): BaseRole => baseRoleOf(user.value?.role ?? ''))
@@ -401,6 +401,7 @@ async function confirmDelete(): Promise<void> {
     <template v-else-if="user">
       <DetailHeader
         :name="user.username"
+        docs="users"
         mono
       >
         <template #badges>

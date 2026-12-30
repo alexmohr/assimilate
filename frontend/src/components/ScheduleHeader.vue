@@ -54,6 +54,7 @@ const emit = defineEmits<{
 <template>
   <DetailHeader
     :name="schedule.name || typeLabel"
+    docs="scheduleDetail"
     :subtitle="`${typeLabel} · ${cronSummary}`"
   >
     <template #badges>

@@ -6,7 +6,9 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, nextTick, useId } from 'vue'
 import { X } from '@lucide/vue'
+import DocsLink from './DocsLink.vue'
 import { useModalLayer } from '../composables/useModalLayer'
+import type { DocsTopic } from '../utils/docs'
 
 interface Props {
   open: boolean
@@ -18,12 +20,15 @@ interface Props {
    * already prevented.
    */
   form?: boolean
+  /** The documentation a `?` beside the close button opens. */
+  docs?: DocsTopic
 }
 
 const props = withDefaults(defineProps<Props>(), {
   title: undefined,
   size: 'md',
   form: false,
+  docs: undefined,
 })
 
 const emit = defineEmits<{
@@ -155,14 +160,20 @@ onUnmounted(() => {
                 {{ title }}
               </h2>
             </slot>
-            <button
-              type="button"
-              class="modal-close"
-              aria-label="Close"
-              @click="emit('close')"
-            >
-              <X :size="20" />
-            </button>
+            <div class="modal-header-end">
+              <DocsLink
+                v-if="docs"
+                :topic="docs"
+              />
+              <button
+                type="button"
+                class="modal-close"
+                aria-label="Close"
+                @click="emit('close')"
+              >
+                <X :size="20" />
+              </button>
+            </div>
           </div>
 
           <form
@@ -254,6 +265,13 @@ onUnmounted(() => {
 .modal-header :deep(.modal-title) {
   font-size: var(--fs-lg);
   font-weight: 700;
+}
+
+.modal-header-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: none;
 }
 
 .modal-close {

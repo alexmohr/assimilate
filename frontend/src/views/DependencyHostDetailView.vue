@@ -69,9 +69,9 @@ const section = computed<DependencyHostSection>({
 
 /** Removing the dependency lives in the header's overflow menu. */
 const sections: SettingsSections<DependencyHostSection> = [
-  { id: 'connection', label: 'Connection' },
-  { id: 'power', label: 'Power & dependencies' },
-  { id: 'used-by', label: 'Used by' },
+  { id: 'connection', label: 'Connection', docs: 'dependencyDetail' },
+  { id: 'power', label: 'Power & dependencies', docs: 'dependencyPower' },
+  { id: 'used-by', label: 'Used by', docs: 'dependencyUsedBy' },
 ]
 
 const subtitle = computed(() =>
@@ -190,6 +190,7 @@ async function confirmDelete(): Promise<void> {
     <template v-else-if="host">
       <DetailHeader
         :name="host.name"
+        docs="dependencyDetail"
         mono
         :subtitle="subtitle"
       >

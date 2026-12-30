@@ -66,6 +66,7 @@ async function submit(): Promise<void> {
   <BaseModal
     :open="open"
     title="Export recovery kit"
+    docs="recoveryKit"
     size="sm"
     form
     @close="emit('close')"

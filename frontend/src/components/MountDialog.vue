@@ -126,6 +126,7 @@ async function submit(): Promise<void> {
   <BaseModal
     :open="open"
     title="Mount archive"
+    docs="mounts"
     form
     @close="emit('close')"
     @submit="submit"

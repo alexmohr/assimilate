@@ -256,6 +256,7 @@ async function requestClose(): Promise<void> {
   <BaseModal
     :open="open"
     title="Restore virtual machine"
+    docs="vmRestore"
     size="lg"
     @close="requestClose"
   >

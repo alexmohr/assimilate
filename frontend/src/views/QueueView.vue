@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ListOrdered } from '@lucide/vue'
 import { cancelJob, getJobQueue } from '../api/jobs'
+import DocsLink from '../components/DocsLink.vue'
 import AsyncSection from '../components/AsyncSection.vue'
 import EmptyState from '../components/EmptyState.vue'
 import JobTable from '../components/JobTable.vue'
@@ -89,6 +90,7 @@ onUnmounted(() => {
   <div class="queue-view">
     <div class="page-header">
       <h1 class="page-title">Queue</h1>
+      <DocsLink topic="queue" />
     </div>
     <p class="page-description">
       Backups, checks, verifies and repository maintenance that run now or wait for their turn.

@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { RouterLink } from 'vue-router'
 import type { DashboardRepositoryCapacity } from '../types/dashboard'
 import { formatBytes, relativeTime } from '../utils/format'
+import DocsLink from './DocsLink.vue'
 
 defineProps<{ repositories: DashboardRepositoryCapacity[] }>()
 </script>
@@ -16,7 +17,10 @@ defineProps<{ repositories: DashboardRepositoryCapacity[] }>()
     id="repository-capacity"
     class="panel"
   >
-    <h2 class="panel-title">Repository capacity</h2>
+    <div class="title-with-docs">
+      <h2 class="panel-title">Repository capacity</h2>
+      <DocsLink topic="dashboardCapacity" />
+    </div>
     <div
       v-if="repositories.length === 0"
       class="capacity-empty"

@@ -14,6 +14,7 @@ import { useEscapeKey } from '../composables/useEscapeKey'
 import { useArchiveDeletionEvents } from '../composables/useArchiveDeletionEvents'
 import { extractError } from '../utils/error'
 import { logger } from '../utils/logger'
+import DocsLink from '../components/DocsLink.vue'
 import ArchiveExplorer from '../components/ArchiveExplorer.vue'
 import type { ArchiveEntry } from '../composables/useArchiveBrowser'
 import { inRepo, type RepoArchive } from '../utils/repoArchive'
@@ -174,6 +175,7 @@ onMounted(loadRepos)
   <div class="archives-view">
     <div class="page-header">
       <h1 class="page-title">Archives</h1>
+      <DocsLink topic="archives" />
     </div>
 
     <div

@@ -13,9 +13,11 @@ import type { RepoHost } from '../api/repoHosts'
 import { createSshDirectory, listSshDirectory } from '../api/ssh'
 import type { SshDirEntry } from '../api/ssh'
 import { extractError } from '../utils/error'
+import DocsLink from './DocsLink.vue'
 import BaseModal from './BaseModal.vue'
 import SshKeyDeployPanel from './SshKeyDeployPanel.vue'
 import type { Repo, RepoWithStats } from '../types/repo'
+import { PROVIDER_DOCS } from '../utils/docs'
 import { PROVIDER_LABELS } from '../utils/hostProvider'
 import type { HostProvider, ProviderPreset } from '../types/generated'
 
@@ -539,6 +541,7 @@ defineExpose({ reset })
   <BaseModal
     :open="open"
     size="lg"
+    :docs="mode === 'create' ? 'repositoryCreate' : 'repositoryImport'"
     @close="emit('close')"
   >
     <template #header="{ titleId }">
@@ -566,11 +569,14 @@ defineExpose({ reset })
         v-if="providerOptions.length > 0"
         class="field field-full"
       >
-        <label
-          class="field-label"
-          for="repo-provider"
-          >Provider</label
-        >
+        <div class="field-label-row field-label-row--tight">
+          <label
+            class="field-label"
+            for="repo-provider"
+            >Provider</label
+          >
+          <DocsLink :topic="PROVIDER_DOCS[form.provider]" />
+        </div>
         <select
           id="repo-provider"
           v-model="form.provider"

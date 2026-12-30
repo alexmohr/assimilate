@@ -30,6 +30,7 @@ import { normalizeBackupStatus } from '../utils/backupStatus'
 import { agentLink, domainParams } from '../utils/agent'
 import { compareScores } from '../utils/protection'
 import { ChevronRight, CircleArrowUp, Plus, SlidersHorizontal, Server } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import AgentChannelKey from '../components/AgentChannelKey.vue'
 import AgentUpgradeBanner from '../components/AgentUpgradeBanner.vue'
 import UpgradeAgentsDialog from '../components/UpgradeAgentsDialog.vue'
@@ -1092,6 +1093,7 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
   <div class="hosts-view">
     <div class="page-header">
       <h1 class="page-title">Agents</h1>
+      <DocsLink topic="agents" />
       <div class="header-actions">
         <button
           v-if="upgradeableIds.size > 0 && !upgradeRunning"
@@ -1472,6 +1474,7 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
     <BaseModal
       :open="showAddDialog"
       :title="newToken ? 'Agent Created' : 'Add Agent'"
+      docs="agentAdd"
       :size="addMode === 'install' && install.created ? 'lg' : 'md'"
       @close="closeAddDialog"
     >

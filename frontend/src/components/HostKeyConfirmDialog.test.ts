@@ -70,6 +70,9 @@ describe('HostKeyConfirmDialog', () => {
     await flushPromises()
 
     expect(wrapper.find('.modal-title').text()).toBe('SSH host key changed')
+    expect(wrapper.find('.docs-link').attributes('href')).toBe(
+      '/docs/ssh-host-keys/#when-a-host-key-changes',
+    )
     expect(wrapper.find('[data-testid="host-key-changed"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('SHA256:pinned')
     expect(wrapper.find('button.btn-danger').text()).toBe('Pin key')

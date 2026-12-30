@@ -32,6 +32,7 @@ function host(overrides: Partial<RepoHost> = {}): RepoHost {
     ssh_host: 'nas.lan',
     ssh_port: 22,
     ssh_host_key: 'ssh-ed25519 AAAAPINNED',
+    provider: 'generic',
     machine_id: 20,
     intermittent: true,
     power: {

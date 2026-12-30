@@ -41,6 +41,7 @@ import {
   Plus,
   SlidersHorizontal,
 } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import SortControls from '../components/SortControls.vue'
@@ -771,6 +772,7 @@ useQueryOverride(() => route.query.filter, isFilterHealth, filterHealth)
   <div class="schedules-view">
     <div class="page-header">
       <h1 class="page-title">Schedules</h1>
+      <DocsLink topic="schedules" />
       <div class="header-actions">
         <RouterLink
           to="/schedules/new"

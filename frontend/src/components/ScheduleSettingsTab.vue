@@ -87,14 +87,16 @@ const perHostSources = defineModel<Record<number, string>>('perHostSources', { r
  * reachable just as much as a backup does.
  */
 const sections = computed<SettingsSections<ScheduleSettingsSection>>(() => [
-  { id: 'general', label: 'General' },
-  { id: 'targets', label: 'Targets' },
-  ...(props.isBackup ? [{ id: 'sources', label: 'Sources' } as const] : []),
-  { id: 'power', label: 'Power & dependencies' },
+  { id: 'general', label: 'General', docs: 'scheduleCron' },
+  { id: 'targets', label: 'Targets', docs: 'scheduleTargets' },
+  ...(props.isBackup
+    ? [{ id: 'sources', label: 'Sources', docs: 'scheduleSources' } as const]
+    : []),
+  { id: 'power', label: 'Power & dependencies', docs: 'powerSchedule' },
   ...(props.isBackup
     ? [
-        { id: 'retention', label: 'Retention' } as const,
-        { id: 'advanced', label: 'Advanced' } as const,
+        { id: 'retention', label: 'Retention', docs: 'scheduleRetention' } as const,
+        { id: 'advanced', label: 'Advanced', docs: 'scheduleCommands' } as const,
       ]
     : []),
 ])

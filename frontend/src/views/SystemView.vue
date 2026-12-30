@@ -25,6 +25,7 @@ import { badgeClass } from '../utils/badge'
 import { describeDuration, type TimeUnit } from '../utils/duration'
 import { durationsPreview } from '../utils/durationPreview'
 import { jobLimitsPreview } from '../utils/jobQueue'
+import DocsLink from '../components/DocsLink.vue'
 import AgentChannelKey from '../components/AgentChannelKey.vue'
 import BaseDisclosure from '../components/BaseDisclosure.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
@@ -559,14 +560,16 @@ type SystemSection =
 /** Deployment is listed only once the server has said how it was started. */
 const sections = computed<SettingsSections<SystemSection>>(() => [
   { id: 'version', label: 'Version' },
-  { id: 'ssh', label: 'SSH public key' },
-  { id: 'channel', label: 'Agent channel key' },
-  { id: 'settings', label: 'Settings' },
-  ...(secureCookies.value !== null ? [{ id: 'deployment', label: 'Deployment' } as const] : []),
-  { id: 'metrics', label: 'Prometheus metrics' },
-  { id: 'sso', label: 'Single sign-on' },
-  { id: 'borgbase', label: 'BorgBase' },
-  { id: 'config', label: 'Configuration export / import' },
+  { id: 'ssh', label: 'SSH public key', docs: 'sshKeys' },
+  { id: 'channel', label: 'Agent channel key', docs: 'agentChannel' },
+  { id: 'settings', label: 'Settings', docs: 'systemSettings' },
+  ...(secureCookies.value !== null
+    ? [{ id: 'deployment', label: 'Deployment', docs: 'deployment' } as const]
+    : []),
+  { id: 'metrics', label: 'Prometheus metrics', docs: 'metrics' },
+  { id: 'sso', label: 'Single sign-on', docs: 'sso' },
+  { id: 'borgbase', label: 'BorgBase', docs: 'providerBorgbase' },
+  { id: 'config', label: 'Configuration export / import', docs: 'configExport' },
   { id: 'danger', label: 'Danger zone', danger: true },
 ])
 const section = ref<SystemSection>('version')
@@ -576,6 +579,7 @@ const section = ref<SystemSection>('version')
   <div class="page">
     <div class="page-header">
       <h1 class="page-title">System</h1>
+      <DocsLink topic="systemSettings" />
     </div>
 
     <SettingsRail

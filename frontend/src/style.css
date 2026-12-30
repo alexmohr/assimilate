@@ -1790,6 +1790,35 @@
     background: var(--bg-hover);
   }
 
+  /* The `?` that opens the documentation for a page, a dialog or a field - see
+     `DocsLink.vue`. Larger than a help hint, which has text beside it to hit. */
+  .docs-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    color: var(--text-muted);
+    transition:
+      color var(--duration-base),
+      background var(--duration-base);
+  }
+
+  /* A panel's title and its `.docs-link`, kept together in a header that
+     spreads its children. */
+  .title-with-docs {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .docs-link:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
   .help-hint-btn[aria-expanded='true'] {
     color: var(--accent);
     background: var(--accent-subtle);
@@ -1918,6 +1947,12 @@
   .page-title {
     font-size: var(--fs-xl);
     font-weight: 700;
+  }
+
+  /* Belongs to the title, so it sits closer than the header's own gap. */
+  .page-title + .docs-link {
+    margin-left: calc(-1 * var(--space-6));
+    margin-right: auto;
   }
 
   .header-actions {

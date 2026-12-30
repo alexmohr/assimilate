@@ -274,3 +274,16 @@ describe('component conventions', () => {
     expect(offenders).toEqual([])
   })
 })
+
+describe('documentation links', () => {
+  it('gives every page title a link to its documentation', () => {
+    const offenders: string[] = []
+    for (const f of VUE) {
+      const text = readFileSync(f, 'utf-8')
+      for (const m of text.matchAll(/class="page-title"[\s\S]*?<\/h1>\s*(<\w+)?/g)) {
+        if (m[1] !== '<DocsLink') offenders.push(relative(SRC, f))
+      }
+    }
+    expect(offenders).toEqual([])
+  })
+})

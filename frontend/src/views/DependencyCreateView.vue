@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { RefreshCw } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import BaseWizard, { type WizardStep } from '../components/BaseWizard.vue'
 import DependencyPortField from '../components/DependencyPortField.vue'
 import { createDependencyHost, testDependencyAddress } from '../api/dependencyHosts'
@@ -127,6 +128,7 @@ async function submit(): Promise<void> {
 
     <div class="page-header">
       <h1 class="page-title">New Dependency</h1>
+      <DocsLink topic="dependencyCreate" />
     </div>
     <p class="page-description">
       A machine a backup needs besides its agent and its repository, such as the NAS whose share a

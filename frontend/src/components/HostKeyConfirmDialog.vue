@@ -56,6 +56,7 @@ async function pin(): Promise<void> {
   <BaseModal
     :open="pending !== null"
     :title="changed ? 'SSH host key changed' : 'Confirm SSH host key'"
+    :docs="changed ? 'hostKeyChanged' : 'hostKeyConfirm'"
     @close="settle(false)"
   >
     <template v-if="pending">

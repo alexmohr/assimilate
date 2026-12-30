@@ -92,7 +92,7 @@ The repository detail page opens with a header naming the repository, its SSH ta
 
 Use this path when the remote directory is empty or does not exist yet.
 
-1. Click **New** on the Repositories page, and enter a name and the SSH connection details: host, user, port (default 22), and repository path. **Fill SSH from existing** copies them from a known repository host.
+1. Click **New** on the Repositories page, and enter a name and the SSH connection details: host, user, port (default 22), and repository path. **Fill SSH from existing** copies them from a known repository host. The question mark beside **Provider** opens the [setup guide](provider-guides.md) of the selected provider.
 2. Use the **Browse** button to navigate the remote filesystem and select a path (see [Folder Browser](#folder-browser)).
 3. Select an encryption type (see [Encryption Types](#encryption-types)).
 4. Enter a passphrase. Choose a strong, unique passphrase — it cannot be recovered if lost.

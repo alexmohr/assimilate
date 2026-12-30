@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ChevronLeft, ChevronRight, ShieldAlert } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import LogList from '../components/LogList.vue'
@@ -122,6 +123,7 @@ onMounted(fetchAuditLog)
   >
     <div class="page-header">
       <h1 class="page-title">Audit Log</h1>
+      <DocsLink topic="auditLog" />
       <span class="row-count">{{ total }} entries</span>
     </div>
 

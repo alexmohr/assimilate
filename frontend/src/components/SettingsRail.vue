@@ -6,6 +6,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts" generic="T extends string">
 import { shallowRef, watch } from 'vue'
 import { ChevronRight } from '@lucide/vue'
+import DocsLink from './DocsLink.vue'
+import type { DocsTopic } from '../utils/docs'
 
 /**
  * The shell every settings tab uses (agent, schedule, repository, repository
@@ -24,6 +26,8 @@ export interface SettingsSectionOption<V extends string> {
   label: string
   /** Tones the rail item red, for a section that destroys something. */
   danger?: boolean
+  /** The documentation a `?` at the end of the section's head opens. */
+  docs?: DocsTopic
 }
 
 /**
@@ -103,25 +107,31 @@ function setAll(expand: boolean): void {
         :key="s.id"
         class="panel panel--sectioned"
       >
-        <button
-          :id="`acc-head-${s.id}`"
-          type="button"
-          class="accordion-head"
-          :aria-expanded="open.has(s.id)"
-          :aria-controls="`acc-body-${s.id}`"
-          @click="toggle(s.id)"
-        >
-          <ChevronRight
-            :size="16"
-            class="accordion-chevron"
-            :class="{ 'accordion-chevron--open': open.has(s.id) }"
-          />
-          <span
-            class="accordion-title"
-            :class="{ 'accordion-title--danger': s.danger }"
-            >{{ s.label }}</span
+        <div class="accordion-bar">
+          <button
+            :id="`acc-head-${s.id}`"
+            type="button"
+            class="accordion-head"
+            :aria-expanded="open.has(s.id)"
+            :aria-controls="`acc-body-${s.id}`"
+            @click="toggle(s.id)"
           >
-        </button>
+            <ChevronRight
+              :size="16"
+              class="accordion-chevron"
+              :class="{ 'accordion-chevron--open': open.has(s.id) }"
+            />
+            <span
+              class="accordion-title"
+              :class="{ 'accordion-title--danger': s.danger }"
+              >{{ s.label }}</span
+            >
+          </button>
+          <DocsLink
+            v-if="s.docs"
+            :topic="s.docs"
+          />
+        </div>
         <div
           v-if="open.has(s.id)"
           :id="`acc-body-${s.id}`"
@@ -150,11 +160,22 @@ function setAll(expand: boolean): void {
   gap: var(--space-4);
 }
 
+.accordion-bar {
+  display: flex;
+  align-items: center;
+}
+
+/* Beside the head's button, not in it: a link may not sit inside one. */
+.accordion-bar > .docs-link {
+  margin-right: var(--space-5);
+}
+
 .accordion-head {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: var(--space-5) var(--space-6);
   border: none;
   background: none;

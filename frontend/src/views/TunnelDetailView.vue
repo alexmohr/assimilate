@@ -263,6 +263,7 @@ onMounted(load)
     <template v-else-if="tunnel">
       <DetailHeader
         :name="agentLabel"
+        docs="tunnelDetail"
         mono
         :subtitle="agentDisplayName ?? 'Reverse SSH tunnel'"
       >

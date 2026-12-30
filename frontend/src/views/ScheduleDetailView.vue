@@ -7,6 +7,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 import { runLogLink } from '../utils/activityLink'
 import { legacyDetailLink } from '../utils/legacyDetailLink'
 import { hostsWithoutPaths, useHostSources } from '../composables/useHostSources'
+import DocsLink from '../components/DocsLink.vue'
 import SourceNotSetUp from '../components/SourceNotSetUp.vue'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -1166,6 +1167,7 @@ watch(activeTab, (tab) => {
         class="page-header"
       >
         <h1 class="page-title">New Schedule</h1>
+        <DocsLink topic="scheduleCreate" />
       </div>
 
       <SourceNotSetUp

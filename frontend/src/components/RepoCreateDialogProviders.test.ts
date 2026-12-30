@@ -124,6 +124,24 @@ describe('RepoCreateDialog provider presets', () => {
     expect(byLabel('SSH port').disabled).toBe(false)
   })
 
+  it('links to the guide of the chosen provider', async () => {
+    await open()
+    const guide = (): string | null | undefined =>
+      document.body.querySelector('.field-label-row .docs-link')?.getAttribute('href')
+    expect(guide()).toBe('/docs/provider-guides/#self-hosted-repository-host')
+
+    await pick('borgbase')
+    expect(guide()).toBe('/docs/provider-guides/#borgbase')
+  })
+
+  it.each([
+    ['create', '/docs/repositories/#init-new-repository'],
+    ['import', '/docs/repositories/#import-existing-repository'],
+  ] as const)('links the %s dialog to its documentation', async (mode, href) => {
+    await open(mode)
+    expect(document.body.querySelector('.modal-header .docs-link')?.getAttribute('href')).toBe(href)
+  })
+
   it('locks the Hetzner port, completes the hostname and fills the backups directory', async () => {
     await open()
     await pick('hetzner')

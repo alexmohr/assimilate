@@ -308,6 +308,7 @@ async function resetAndSync(): Promise<void> {
   <BaseModal
     :open="showConfirmRelocationDialog"
     title="Confirm repository relocation"
+    docs="repositoryRelocation"
     @close="showConfirmRelocationDialog = false"
   >
     <p class="break-lock-warning">

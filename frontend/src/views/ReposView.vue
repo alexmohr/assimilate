@@ -13,6 +13,7 @@ import { logger } from '../utils/logger'
 import { formatBytes, relativeTime } from '../utils/format'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { Plus, Download, SlidersHorizontal, Database, Lock } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import RepoCreateDialog from '../components/RepoCreateDialog.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import BaseSegmented, { type SegmentedOption } from '../components/BaseSegmented.vue'
@@ -561,6 +562,7 @@ onMounted(loadRepos)
   <div class="repos-view">
     <div class="page-header">
       <h1 class="page-title">Repositories</h1>
+      <DocsLink topic="repositories" />
       <div
         v-if="authStore.isAdmin"
         class="header-actions"

@@ -50,9 +50,9 @@ const section = computed<RepoHostSection>({
 })
 
 const sections: SettingsSections<RepoHostSection> = [
-  { id: 'connection', label: 'Connection' },
-  { id: 'power', label: 'Power & dependencies' },
-  { id: 'quota', label: 'Storage quota' },
+  { id: 'connection', label: 'Connection', docs: 'repositoryHostConnection' },
+  { id: 'power', label: 'Power & dependencies', docs: 'repositoryHostPower' },
+  { id: 'quota', label: 'Storage quota', docs: 'hostQuota' },
   { id: 'repositories', label: 'Repositories' },
   { id: 'danger', label: 'Danger zone', danger: true },
 ]
@@ -136,6 +136,7 @@ async function confirmDelete(): Promise<void> {
     <template v-else-if="host">
       <DetailHeader
         :name="host.ssh_host"
+        docs="repositoryHost"
         mono
         subtitle="Repository host"
       >

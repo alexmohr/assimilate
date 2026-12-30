@@ -17,6 +17,7 @@ import {
   Trash2,
   ScrollText,
 } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import FailedCommandLink from '../components/FailedCommandLink.vue'
@@ -898,6 +899,7 @@ function filterByRun(runId: string): void {
   <div class="activity-log">
     <div class="page-header">
       <h1 class="page-title">Activity Log</h1>
+      <DocsLink topic="activity" />
       <div class="header-actions">
         <span
           v-if="!isRestoresTab"

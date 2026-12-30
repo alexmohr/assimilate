@@ -38,11 +38,11 @@ const emit = defineEmits<{
 
 /** VMs and databases stay admin-only, as they were; files are for everyone. */
 const sections = computed<SettingsSections<SourcesSection>>(() => [
-  { id: 'files', label: 'Files' },
+  { id: 'files', label: 'Files', docs: 'filesystemSources' },
   ...(props.isAdmin
     ? ([
-        { id: 'vms', label: 'Virtual machines' },
-        { id: 'databases', label: 'Databases' },
+        { id: 'vms', label: 'Virtual machines', docs: 'vmHost' },
+        { id: 'databases', label: 'Databases', docs: 'databaseHost' },
       ] as const)
     : []),
   { id: 'used-by', label: 'Used by' },

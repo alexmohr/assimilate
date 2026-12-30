@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import DocsLink from '../components/DocsLink.vue'
 import BaseWizard, { type WizardStep } from '../components/BaseWizard.vue'
 import ChannelConfigFields from '../components/ChannelConfigFields.vue'
 import NotificationEventToggles from '../components/NotificationEventToggles.vue'
@@ -233,6 +234,7 @@ async function submit(): Promise<void> {
 
     <div class="page-header">
       <h1 class="page-title">New Channel</h1>
+      <DocsLink topic="notificationChannelCreate" />
     </div>
     <p class="page-description">
       Where Assimilate sends its notifications: an email address, a webhook, the browsers subscribed

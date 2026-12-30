@@ -9,6 +9,7 @@ import { Plus, Trash2, ShieldCheck } from '@lucide/vue'
 import { createRole, deleteRole, listRoles, updateRole } from '../api/roles'
 import type { Role } from '../api/roles'
 import { useAsyncAction } from '../composables/useAsyncAction'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import ModalFormActions from '../components/ModalFormActions.vue'
 import ConfirmDeleteDialog from '../components/ConfirmDeleteDialog.vue'
@@ -209,6 +210,7 @@ onMounted((): void => {
   <div class="roles-page">
     <div class="page-header">
       <h1 class="page-title">Roles</h1>
+      <DocsLink topic="roles" />
       <div class="header-actions">
         <button
           class="btn btn-primary"
@@ -329,6 +331,7 @@ onMounted((): void => {
       :open="showCreateModal"
       size="lg"
       title="New role"
+      docs="roles"
       form
       @close="showCreateModal = false"
       @submit="submitCreate"

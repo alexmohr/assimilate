@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus } from '@lucide/vue'
 import { useAuthStore } from '../stores/auth'
+import DocsLink from '../components/DocsLink.vue'
 import DependencyHostsTab from '../components/DependencyHostsTab.vue'
 
 /**
@@ -28,6 +29,7 @@ function openCreate(): void {
   <div class="dependencies-view">
     <div class="page-header">
       <h1 class="page-title">Dependencies</h1>
+      <DocsLink topic="dependencies" />
       <div
         v-if="isAdmin"
         class="header-actions"

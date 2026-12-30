@@ -28,6 +28,7 @@ import { parseLines } from '../utils/validation'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { storeToRefs } from 'pinia'
 import { useAuthStore } from '../stores/auth'
+import DocsLink from '../components/DocsLink.vue'
 import AgentMultiSelect from '../components/AgentMultiSelect.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import BaseWizard, { type WizardStep } from '../components/BaseWizard.vue'
@@ -285,6 +286,7 @@ async function submit(): Promise<void> {
 
     <div class="page-header">
       <h1 class="page-title">New Schedule</h1>
+      <DocsLink topic="scheduleCreate" />
     </div>
     <p class="page-description">
       Each step says what it still needs, and the schedule is only created once every one of them is

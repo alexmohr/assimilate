@@ -32,7 +32,7 @@ sshd runs one forced command per key per login, so append-only covers an SSH log
 - Admin access. The settings, and every endpoint behind them, are admin-only.
 - A [repository](repositories.md) whose host the server can already log in to with its own key. If it cannot, the setup asks for the login's SSH password once.
 - A repository host that enforces the restriction. See [Limitations](#limitations) for the hosting providers.
-- borg 1.x, 1.1 or later, installed as `borg` on the repository host. For a [provider](provider-guides.md) that names it differently, the restriction runs the provider's borg, such as `borg-1.4` on a Hetzner Storage Box. borg 2 replaces `--append-only` with `--permissions`, which this feature does not use.
+- borg 1.x, 1.1 or later, installed as `borg` on the repository host. For a [provider](provider-guides.md) that names it differently, the restriction runs the provider's borg, such as `borg-1.4` on a Hetzner Storage Box. Borg 2 replaces `--append-only` with `--permissions`, which this feature does not use: it is refused for a login that opens a [borg 2 repository](borg-2.md#protect-a-repository-from-its-clients).
 
 ## Limitations
 

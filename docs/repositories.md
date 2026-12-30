@@ -20,7 +20,7 @@ echo "<server-public-key>" >> ~/.ssh/authorized_keys
 
 To make a repository append-only, so agents cannot delete from it, turn it on in the repository's settings: Assimilate edits the host's `authorized_keys` itself. See [Append-only Repositories](append-only.md).
 
-Once the key is in place, use the **Test Connection** button in the new or import repository dialog to verify SSH connectivity and confirm that `borg` is installed on the remote host. A host whose `borg` is version 2 is reported as unusable, because borg 2 does not serve repositories to the borg 1.x that Assimilate needs.
+Once the key is in place, use the **Test Connection** button in the new or import repository dialog to verify SSH connectivity and confirm that `borg` is installed on the remote host. A host whose `borg` is version 2 is reported as unusable, because borg 2 does not serve repositories to borg 1.x. [Borg 2 repositories](borg-2.md) need borg 2 installed as `borg2` there, which the test does not look for.
 
 On the first successful borg connection, Assimilate records the repository host's SSH key against the repository and pins it to a dedicated, per-repository `known_hosts` file for all server-side borg operations. If the repository host's key later changes, syncs fail with a host-identification-changed error until an admin reviews the new key's fingerprint and accepts it from the repository's page.
 
@@ -94,7 +94,7 @@ Use this path when the remote directory is empty or does not exist yet.
 
 1. Click **New** on the Repositories page, and enter a name and the SSH connection details: host, user, port (default 22), and repository path. **Fill SSH from existing** copies them from a known repository host. The question mark beside **Provider** opens the [setup guide](provider-guides.md) of the selected provider.
 2. Use the **Browse** button to navigate the remote filesystem and select a path (see [Folder Browser](#folder-browser)).
-3. Select an encryption type (see [Encryption Types](#encryption-types)).
+3. Leave **Borg version** on **Borg 1.x**, unless you want to try [borg 2](borg-2.md), and select an encryption type (see [Encryption Types](#encryption-types)).
 4. Enter a passphrase. Choose a strong, unique passphrase — it cannot be recovered if lost.
 5. Optionally select a compression algorithm (see [Compression](#compression)).
 6. Click **Create Repo**. The server runs `borg init` on the remote host and registers the repository.
@@ -191,7 +191,7 @@ The folder browser requires the SSH host and user fields to be filled in first.
 
 ## Encryption Types
 
-Assimilate supports all borg encryption modes. The encryption type is set at `borg init` time and cannot be changed afterwards.
+Assimilate supports all borg encryption modes. The encryption type is set at `borg init` time and cannot be changed afterwards. These are the modes of borg 1.x. [Borg 2 repositories](borg-2.md#create-a-borg-2-repository) have others.
 
 | Mode | Description |
 |------|-------------|

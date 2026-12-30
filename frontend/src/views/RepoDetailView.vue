@@ -13,6 +13,7 @@ import { useArchiveDeletionEvents } from '../composables/useArchiveDeletionEvent
 
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { logger } from '../utils/logger'
+import { isBorg2, reducedSize } from '../utils/borgVersion'
 import { formatBytes, relativeTime } from '../utils/format'
 import { cronToHuman } from '../utils/cron'
 import BaseSpinner from '../components/BaseSpinner.vue'
@@ -276,7 +277,7 @@ onMounted(async () => {
           <div class="tile">
             <span class="stat-label">Deduplicated</span>
             <span class="stat-value stat-value--lg">
-              {{ formatBytes(repo.total_deduplicated_size) }}
+              {{ reducedSize(repo, repo.total_deduplicated_size) }}
             </span>
             <span class="stat-sub"> of {{ formatBytes(repo.total_original_size) }} original </span>
           </div>
@@ -285,7 +286,12 @@ onMounted(async () => {
             <span class="stat-value stat-value--lg">
               {{ relativeTime(repo.last_backup_at ?? '') }}
             </span>
-            <span class="stat-sub"> {{ formatBytes(repo.total_compressed_size) }} compressed </span>
+            <span
+              v-if="!isBorg2(repo)"
+              class="stat-sub"
+            >
+              {{ formatBytes(repo.total_compressed_size) }} compressed
+            </span>
           </div>
           <div class="tile">
             <span class="stat-label">Disk sync</span>

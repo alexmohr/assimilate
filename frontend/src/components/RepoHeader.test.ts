@@ -55,6 +55,13 @@ describe('RepoHeader', () => {
     })
   })
 
+  it('marks a borg 2 repository as experimental and claims no deduplicated size', () => {
+    expect(mount().text()).not.toContain('Borg 2')
+    const text = mount({ repo: repo({ borg_version: '2' }) }).text()
+    expect(text).toContain('Borg 2 (experimental)')
+    expect(text).toContain('dedup not reported')
+  })
+
   describe('append-only', () => {
     it('shows no append-only badge or pending count on an ordinary repository', () => {
       const wrapper = mount()

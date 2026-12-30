@@ -119,6 +119,16 @@ describe('AgentSettingsTab', () => {
     expect(wrapper.findComponent({ name: component }).exists()).toBe(false)
   })
 
+  it('says which borg 2 the host has', () => {
+    const borg2 = (status: AgentRow['borg_2']): string => {
+      const facts = mount({ agent: { ...AGENT, borg_2: status } }).get('.info-grid')
+      const index = facts.findAll('dt').findIndex((dt) => dt.text() === 'Borg 2')
+      return facts.findAll('dd')[index]!.text()
+    }
+    expect(borg2(null)).toBe('None reported')
+    expect(borg2({ state: 'available', version: '2.0.0b25' })).toBe('2.0.0b25 (experimental)')
+  })
+
   it('falls back to Identity when the requested section is not on offer', () => {
     const wrapper = mount({ isAdmin: false, section: 'tags' })
     expect(wrapper.text()).toContain('Hostname')

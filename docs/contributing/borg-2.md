@@ -3,9 +3,9 @@
 
 # Borg 2 Readiness
 
-This page lists how borg 2 differs from borg 1.x for every borg command, flag and JSON field Assimilate uses. Read it before changing how the agent or the server calls borg, or when working on borg 2 support ([#718](https://github.com/alexmohr/assimilate/issues/718)).
+This page lists how borg 2 differs from borg 1.x for every borg command, flag and JSON field Assimilate uses. Read it before changing how the agent or the server calls borg.
 
-Assimilate supports borg 1.x only. An agent or a server that finds borg 2 refuses to run it.
+Borg 2 repositories are supported as an experiment, next to borg 1.x ones. [Borg 2 Repositories](../borg-2.md) lists for users what works with them. Borg 2 in place of the borg 1.x that every other repository needs is refused.
 
 ## What was compared
 
@@ -13,7 +13,7 @@ Borg 1.4.5 and borg 2.0.0b25, both installed from PyPI in separate virtual envir
 
 Borg 2.0.0b25 is a beta, so anything here can change before the release. CI runs that version, and [tests](development.md#tests-with-a-real-borg) check the points Assimilate relies on, so one that no longer holds is noticed when the version is moved. Points that were not tried are listed under [Not verified](#not-verified).
 
-## Why borg 2 is refused
+## Why a borg never opens the other version's repository
 
 Some 1.x command lines do not fail on borg 2. They do something else:
 
@@ -25,6 +25,16 @@ Some 1.x command lines do not fail on borg 2. They do something else:
 
 A backup would look as if it worked, while retention and the archive list would not see it.
 
+Borg 2 repositories get command lines of their own instead:
+
+| Point | What Assimilate does for borg 2 |
+|-------|--------------------------------|
+| The archive's name | It is written without `::`. An existing archive is named with `name:id:NAME`, which matches that literal name only |
+| Patterns | A glob is translated to a regular expression with `re:` |
+| Retention per name | `prune --group-by ""` applies the rules to all matched archives together, as borg 1.x does |
+| Freed space of `compact` | Only append-only maintenance reads it, which is refused for borg 2 |
+| Exit codes | `BORG_EXIT_CODES=legacy` brings back 0, 1 and 2 |
+
 ## Version layer
 
 The code is in `crates/shared/src/borg/version.rs`:
@@ -35,7 +45,17 @@ The code is in `crates/shared/src/borg/version.rs`:
 | `CommandLine` | The command line of one major version, with one variant per supported major. It builds the commands borg 2 renamed |
 | `InstalledBorg` | The version the last probe found. It hands out the `CommandLine`, or `UnsupportedBorg` |
 
-The agent's and the server's `Borg` wrappers get the executable from `InstalledBorg::supported`, so no command starts on an unsupported borg. The agent probes when it connects and when **Check again** is selected. The server probes once, at startup. A borg that does not tell its version is run as 1.x, and its own error is reported.
+The agent's and the server's `Borg` wrappers get the borg 1.x executable from `InstalledBorg::supported`, so no command starts on an unsupported borg. The agent probes when it connects and when **Check again** is selected. The server probes once, at startup. A borg that does not tell its version is run as 1.x, and its own error is reported.
+
+`crates/shared/src/borg/repo_version.rs` holds what follows from a repository's version:
+
+| Type | Role |
+|------|------|
+| `CommandLine` | Also the version of a repository, stored in `repos.borg_version` and sent to the agent as the borg the remote side runs |
+| `Borg2` | The borg 2 executable of this machine, `BORG2_BINARY` or `borg2`, and what its last probe found. A command for a borg 2 repository gets it, or the reason why there is none |
+| `Borg1Feature` | What is refused for borg 2 repositories, with the name the message uses. A feature that starts to work with borg 2 leaves this list and the table in the user documentation |
+
+An agent reports its borg 2 with `Borg2Status`. The server gives a borg 2 repository only to an agent that reported a usable one, so an agent that is too old to know borg 2 never gets one.
 
 Commands that keep their name in borg 2 still write their 1.x arguments where they are called. The tables below say what each one needs.
 
@@ -47,6 +67,8 @@ Commands that keep their name in borg 2 still write their 1.x arguments where th
 | `borg CMD REPO::ARCHIVE` | `borg -r REPO CMD ARCHIVE` |
 | `borg CMD ::ARCHIVE` with `BORG_REPO` | `borg CMD ARCHIVE` with `BORG_REPO` |
 | `-a 'web-*'`, `--glob-archives` | `-a 'sh:web-*'`, `--match-archives`. `--glob-archives` is gone |
+| `ssh://host/abs/path` | `ssh://host//abs/path`. With one slash the path is relative to the login's directory |
+| The port of an `ssh://` URL is added to `BORG_RSH` | It is not: with `BORG_RSH` set, borg 2 connects to port 22 unless the command names another with `-p` |
 | Archive names are unique | Names repeat. A name that matches several archives fails with exit code 4, `needed to match precisely one archive, but matched 2` |
 
 ## Commands
@@ -97,7 +119,7 @@ The Borg console in the web interface offers `--glob-archives`, `--iec`, `--cons
 
 ## Encryption modes
 
-`repo-create --encryption` takes `aes256-ocb`, `chacha20-poly1305`, `authenticated-sha256` or `authenticated-blake3`. The names `repokey`, `repokey-blake2`, `keyfile`, `authenticated` and `none` were refused. Where the key is stored is a separate option, `--key-location repokey|keyfile`.
+`repo-create --encryption` takes `aes256-ocb`, `chacha20-poly1305`, `authenticated-sha256` or `authenticated-blake3`. The names `repokey`, `repokey-blake2`, `keyfile`, `authenticated` and `none` were refused. Where the key is stored is a separate option, `--key-location repokey|keyfile`. Assimilate uses the default, `repokey`.
 
 ## JSON output
 
@@ -112,7 +134,7 @@ The Borg console in the web interface offers `--glob-archives`, `--iec`, `--cons
 | `info --json` on a repository (`repo-info`) | `encryption.mode` | Missing. `encryption.encryption` and `encryption.id_hash` replace it |
 | | `cache.stats.total_size`, `total_csize`, `unique_csize`, `total_chunks`, `total_unique_chunks` | Missing |
 | `list --json` on a repository (`repo-list`) | `archives[].name`, `id` | Present |
-| | `archives[].start` | Missing. `time` is there |
+| | `archives[].start` | Missing. `time` is there, and `--format '{start}'` adds it. `--format` may be given only once |
 | | `archives[].hostname`, `end` with `--format '{hostname}{end}'` | Present |
 | `list --json-lines` on an archive | `type`, `mode`, `path`, `size`, `mtime` | Present |
 | | `linktarget` | Missing. `target` holds a symbolic link's target. Hard links share an `hlid` value instead |
@@ -163,7 +185,7 @@ Borg 1.4.5 uses 0, 1 (warning) and 2 (error) unless `BORG_EXIT_CODES=modern` is 
 
 ## Repository layout and locks
 
-A borg 2 repository holds `archives`, `cache`, `config`, `index`, `keys`, `locks` and `packs`. A lock is a file under `locks/` whose name is a hash and whose content is not plain text. Assimilate reads `lock.exclusive` and `lock.roster` to decide whether a lock is the killed borg's own, so that check needs a borg 2 counterpart.
+A borg 2 repository holds `archives`, `cache`, `config`, `index`, `keys`, `locks` and `packs`. A lock is a file under `locks/` whose name is a hash and whose content is not plain text. Assimilate reads `lock.exclusive` and `lock.roster` to decide whether a lock is the killed borg's own. It leaves borg 2's locks alone: borg 2 itself drops the lock of a process that is gone, and an admin can break any other.
 
 ## Mixing versions
 
@@ -176,12 +198,34 @@ A borg 2 repository holds `archives`, `cache`, `config`, `index`, `keys`, `locks
 
 A repository host therefore needs the borg major version its clients have. **Test Connection** reports a host whose `borg` is version 2.
 
+## Permissions
+
+`serve --rest --permissions no-delete` was tried with the commands below, run by a client over the stand-in for SSH. A refused one ends with exit code 2 and a Python traceback, so there is no message to show to a user.
+
+| Allowed | Refused |
+|---------|---------|
+| `create`, `repo-list`, `extract` | `delete`, `rename`, `compact` |
+
+Without `--rest`, `serve` speaks the protocol for borg 1.x repositories and ignores `--permissions`. A forced command has to name `--rest` itself.
+
+## Transfer from borg 1.x
+
+`repo-create --other-repo SRC --from-borg1` followed by `transfer --other-repo SRC --from-borg1` was tried with repositories made by borg 1.4.5, and the copies passed `check --verify-data`:
+
+| Mode of the source | Result |
+|--------------------|--------|
+| `repokey` | Works. Without `--chunker-params` the first borg 2 backup of the same files stores all data again |
+| `keyfile` | Works with `--chunker-params=default` |
+| `repokey-blake2` | Without `--chunker-params` refused, `You must either keep the same ID hash or use --chunker-params`. Works with `--chunker-params=default` |
+| `none` | Refused by `repo-create`, `Copying key material from an unencrypted repository is not possible` |
+
+With `--chunker-params`, a later `--dry-run` lists copied archives as `incomplete`. A second transfer skips them all the same.
+
 ## Not verified
 
-- Real SSH connections, and a repository host's forced command in `authorized_keys`.
-- What `serve --permissions` allows and denies. Only that `no-delete` is accepted was seen.
-- `borg transfer`.
-- What `break-lock` does to a held lock.
+- Repository hosts with a forced command in `authorized_keys` were tried with a stand-in for `sshd` only.
+- `serve --permissions write-only` and `read-only`.
+- What `break-lock` does to a lock another borg still holds.
 - The environment variables Assimilate sets, other than `BORG_REPO`, `BORG_PASSPHRASE`, `BORG_NEW_PASSPHRASE`, `BORG_HOST_ID`, `BORG_RSH` and `BORG_BASE_DIR`.
 - Corrupt archives and repositories, and the messages borg 2 prints for them.
 - The checkpoint archive borg 1.x leaves after an interrupted backup.

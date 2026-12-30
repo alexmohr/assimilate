@@ -6,7 +6,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { getRepoPassphrase, resetImportRepo, syncRepo as syncRepoApi } from '../api/repos'
-import { formatBytes, relativeTime } from '../utils/format'
+import { BORG_VERSION_LABELS, isBorg2, reducedSize } from '../utils/borgVersion'
+import { relativeTime } from '../utils/format'
 import { extractError } from '../utils/error'
 import { useToast } from '../composables/useToast'
 import ShownPassphraseDialog from './ShownPassphraseDialog.vue'
@@ -150,6 +151,13 @@ async function revealPassphrase(): Promise<void> {
       >
         {{ statusLabel }}
       </span>
+      <span
+        v-if="isBorg2(repo)"
+        class="badge badge--info"
+        title="Borg 2 is a beta, and some features are not available for this repository"
+      >
+        {{ BORG_VERSION_LABELS[repo.borg_version] }}
+      </span>
       <RepoAppendOnlyBadges :append-only="repo.append_only" />
       <RestoreTestBadge :scope="{ repoId: repo.id }" />
     </template>
@@ -159,7 +167,7 @@ async function revealPassphrase(): Promise<void> {
         archives <b>{{ repo.archive_count }}</b>
       </span>
       <span>
-        dedup <b>{{ formatBytes(repo.total_deduplicated_size) }}</b>
+        dedup <b>{{ reducedSize(repo, repo.total_deduplicated_size) }}</b>
       </span>
       <span v-if="repo.last_backup_at">
         last write <b>{{ relativeTime(repo.last_backup_at) }}</b>

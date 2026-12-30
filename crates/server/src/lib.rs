@@ -17,6 +17,8 @@ pub mod archive_reads;
 pub mod background_tasks;
 /// Borg subprocess management.
 pub mod borg;
+/// What borg 2 repositories need of agents and hosts.
+pub mod borg_2;
 /// What a failed borg command may tell a user.
 pub mod borg_failure;
 /// The BorgBase GraphQL API client.

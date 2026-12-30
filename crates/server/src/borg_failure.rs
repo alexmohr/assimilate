@@ -81,7 +81,10 @@ impl BorgFailure {
         }
         let lower = stderr.to_lowercase();
         let has = |text: &str| lower.contains(text);
-        if stderr.contains("Archive") && has("does not exist") {
+        if stderr.contains("Archive") && has("does not exist")
+            // Borg 2's words for it.
+            || has("needed to match precisely one archive, but matched 0")
+        {
             Some(Self::ArchiveMissing)
         } else if has("never matched") {
             // `borg extract` of a path the archive does not hold extracts
@@ -239,6 +242,10 @@ mod tests {
         let cases = [
             (
                 "Archive ssh://b@backup.lan/srv/borg::a does not exist",
+                BorgFailure::ArchiveMissing,
+            ),
+            (
+                "Command error: ['a'] needed to match precisely one archive, but matched 0.",
                 BorgFailure::ArchiveMissing,
             ),
             (

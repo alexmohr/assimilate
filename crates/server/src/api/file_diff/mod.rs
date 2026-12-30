@@ -37,7 +37,7 @@ use crate::{
         archives::{get_repo_env, stream_extract, validate_extract_path},
         file_history::archive_owner,
     },
-    borg::Borg,
+    borg::{Borg, command_line},
     config_assembler,
     error::ApiError,
 };
@@ -137,7 +137,7 @@ async fn read_version(
     path: &str,
 ) -> Result<Version, ApiError> {
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let repo_archive = command_line(&env).archive(&borg_repo, archive_name);
     let contents = read
         .scope(async {
             stream_extract(

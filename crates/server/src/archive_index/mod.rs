@@ -13,7 +13,7 @@ use std::{
 };
 
 use futures_util::FutureExt as _;
-use shared::types::IndexStatus;
+use shared::{borg::BorgArgs, types::IndexStatus};
 use sqlx::PgPool;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -25,7 +25,7 @@ use crate::{
     },
     archive_index::codec::DirEntry,
     background_tasks::BackgroundTaskTracker,
-    borg::Borg,
+    borg::{Borg, command_line},
     error::ApiError,
 };
 
@@ -519,17 +519,18 @@ async fn borg_list_archive_entries<F: FnMut(u64, Option<&str>)>(
 ) -> Result<Vec<ContentEntry>, ApiError> {
     const LINE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let line = command_line(env);
+    let repo_archive = line.archive(borg_repo, archive_name);
     let mut raw: Vec<ContentEntry> = Vec::new();
     let mut last_emit = std::time::Instant::now();
     let listed = read_borg_lines(
-        &[
+        &line.args([
             "list",
             "--json-lines",
             "--lock-wait",
             LOCK_WAIT_SECS,
             &repo_archive,
-        ],
+        ]),
         env,
         task_registry,
         LINE_READ_TIMEOUT,
@@ -569,7 +570,7 @@ async fn borg_list_archive_entries<F: FnMut(u64, Option<&str>)>(
 /// Returns an error if borg cannot be started, its output cannot be read in
 /// time, or it exits unsuccessfully (classified from its stderr).
 pub(crate) async fn read_borg_lines(
-    args: &[&str],
+    args: &(impl BorgArgs + ?Sized),
     env: &std::collections::HashMap<String, String>,
     task_registry: &shared::task_registry::TaskRegistry,
     line_timeout: Duration,

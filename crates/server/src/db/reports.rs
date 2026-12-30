@@ -1892,7 +1892,7 @@ pub async fn correct_archive_records(
 /// Covers two cases:
 /// - All sizes are still zero (archive was imported but never enriched).
 /// - `repo_unique_csize` is zero even though other sizes are populated (archive was enriched
-///   before `repo_unique_csize` was tracked).
+///   before `repo_unique_csize` was tracked). Borg 2 never reports it.
 ///
 /// # Errors
 ///
@@ -1904,7 +1904,8 @@ pub async fn list_archive_names_needing_stats(
     let names: Vec<String> = sqlx::query_scalar!(
         "SELECT DISTINCT archive_name FROM backup_reports WHERE repo_id = $1 AND archive_name IS \
          NOT NULL AND ((original_size = 0 AND compressed_size = 0 AND deduplicated_size = 0) OR \
-         repo_unique_csize = 0)",
+         (repo_unique_csize = 0 AND EXISTS (SELECT 1 FROM repos WHERE id = $1 AND borg_version = \
+         '1')))",
         repo_id,
     )
     .fetch_all(pool)

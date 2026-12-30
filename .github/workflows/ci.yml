@@ -258,6 +258,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y openssh-server
           sudo mkdir -p /run/sshd
       - uses: ./.github/actions/setup-test-borg
+      - uses: ./.github/actions/setup-test-borg2
       - name: Run ignored library tests (require database)
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg

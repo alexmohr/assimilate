@@ -158,6 +158,17 @@ pub(crate) async fn insert_test_repo(state: &crate::AppState, name: &str) -> i64
     .id
 }
 
+/// Turns repository `repo_id` into a borg 2 one.
+pub(crate) async fn make_borg_2(pool: &sqlx::PgPool, repo_id: i64) {
+    sqlx::query!(
+        "UPDATE repos SET encryption = 'aes256-ocb', borg_version = '2' WHERE id = $1",
+        repo_id,
+    )
+    .execute(pool)
+    .await
+    .expect("make it a borg 2 repository");
+}
+
 /// A fresh user named `username` who may extract from a fresh repository of
 /// the same name, as made by [`insert_test_repo`], and that repository's id.
 pub(crate) async fn insert_extractor(

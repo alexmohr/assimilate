@@ -5,6 +5,7 @@
 //! way whether an admin edits it or a configuration import does.
 
 use shared::{
+    provider::HostProvider,
     repo_address::RepoLocation,
     types::{BorgEncryption, Compression},
 };
@@ -17,6 +18,7 @@ use crate::{
         append_only::{self, NewRepositoryPath},
         helpers, repo_hosts,
     },
+    borg_2,
     db::{self, RepoRow, UpdateRepoParams},
     error::ApiError,
 };
@@ -112,6 +114,14 @@ impl<'a> CheckedRepoEdit<'a> {
             .await?;
         }
 
+        let version = db::get_repo_borg_version(&state.pool, edit.repo_id).await?;
+        if edit.encryption.borg_version() != version {
+            return Err(ApiError::Conflict(format!(
+                "this is a borg {version} repository, which cannot have the encryption mode '{}'",
+                edit.encryption
+            )));
+        }
+
         let location_changed = stored.repo_path != repo_path
             || stored.ssh_host != ssh_host
             || stored.ssh_port != edit.ssh_port;
@@ -120,6 +130,14 @@ impl<'a> CheckedRepoEdit<'a> {
             || stored.ssh_host != ssh_host
             || stored.ssh_user != ssh_user;
         let move_guard = if moved {
+            borg_2::check_host(
+                &state.pool,
+                version,
+                ssh_host,
+                ssh_user,
+                HostProvider::Generic,
+            )
+            .await?;
             append_only::check_repository_move(state, edit.repo_id, ssh_host, ssh_user).await?
         } else {
             None

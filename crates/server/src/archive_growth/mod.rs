@@ -18,6 +18,7 @@ use std::{collections::HashMap, time::Duration};
 use serde::Deserialize;
 use shared::{
     archive_growth::{ArchiveGrowth, ArchiveGrowthResponse, ArchiveGrowthStatus},
+    borg::Borg1Feature,
     task_registry::TaskRegistry,
     time::Timestamp,
 };
@@ -30,6 +31,7 @@ use crate::{
     archive_index::{
         archive_id, get_or_create_archive_id, panic_description, read_borg_lines, supervise_job,
     },
+    borg_2,
     error::ApiError,
 };
 
@@ -104,12 +106,14 @@ pub async fn read(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Database`] if a query fails.
+/// Returns [`ApiError::Conflict`] for a borg 2 repository, or
+/// [`ApiError::Database`] if a query fails.
 pub async fn ensure(
     state: &AppState,
     repo_id: i64,
     archive_name: &str,
 ) -> Result<ArchiveGrowthResponse, ApiError> {
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::ArchiveGrowth).await?;
     let archive_id = get_or_create_archive_id(&state.pool, repo_id, archive_name).await?;
     let claimed = sqlx::query!(
         "INSERT INTO archive_growth (archive_id, status) VALUES ($1, 'pending') ON CONFLICT DO \
@@ -132,7 +136,10 @@ pub async fn ensure(
 /// page reload. A failure to queue it is logged: indexing carries on without
 /// it, and opening the growth view starts it then.
 pub async fn queue(state: &AppState, repo_id: i64, archive_name: &str) {
-    if let Err(e) = ensure(state, repo_id, archive_name).await {
+    let ensured = ensure(state, repo_id, archive_name).await;
+    if let Err(ApiError::Conflict(why)) = &ensured {
+        tracing::debug!(repo_id, archive = %archive_name, why, "no archive growth");
+    } else if let Err(e) = ensured {
         tracing::warn!(
             repo_id,
             archive = %archive_name,
@@ -147,12 +154,14 @@ pub async fn queue(state: &AppState, repo_id: i64, archive_name: &str) {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Database`] if a query fails.
+/// Returns [`ApiError::Conflict`] for a borg 2 repository, or
+/// [`ApiError::Database`] if a query fails.
 pub async fn recompute(
     state: &AppState,
     repo_id: i64,
     archive_name: &str,
 ) -> Result<ArchiveGrowthResponse, ApiError> {
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::ArchiveGrowth).await?;
     let archive_id = get_or_create_archive_id(&state.pool, repo_id, archive_name).await?;
     let claimed = sqlx::query!(
         "INSERT INTO archive_growth (archive_id, status) VALUES ($1, 'pending') ON CONFLICT \

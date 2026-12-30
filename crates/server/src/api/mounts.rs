@@ -10,6 +10,7 @@ use axum::{
 };
 use shared::{
     audit::AuditEvent,
+    borg::Borg1Feature,
     mounts::{ArchiveMount, IdleTimeout, MountArchiveRequest, UnmountReason},
     restore::RestoreDestination,
 };
@@ -23,7 +24,7 @@ use super::{
     read_scope::{readable_repos, visible_agents},
 };
 use crate::{
-    AppState, db,
+    AppState, borg_2, db,
     error::{ApiError, ApiJson},
     mounts::{self, NewMount},
     server_backup::guard::refuse_server_backup,
@@ -70,6 +71,7 @@ pub async fn mount_archive(
     let repo_name = db::get_repo_name(&state.pool, repo_id).await?;
     check_repo_permission(&state.pool, &auth, repo_id, |p| p.can_extract).await?;
     check_agents_visible(&state.pool, &auth, [agent_id]).await?;
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::Mount).await?;
     let idle_timeout = idle_timeout_minutes
         .map_or_else(|| Ok(IdleTimeout::default()), IdleTimeout::try_from)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;

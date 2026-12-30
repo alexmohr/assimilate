@@ -18,7 +18,9 @@ use shared::{
 };
 
 use crate::{
-    AppState, config_assembler, db,
+    AppState, borg_2,
+    borg_2::AgentWithoutBorg2,
+    db,
     db::job_queue::RunTarget,
     job_queue::{JobAgent, JobRepo, JobSpec, JobTicket, NotAdmitted},
     power, repo_jobs,
@@ -256,6 +258,10 @@ async fn run_target(
             release_target(state, target, request, &dependencies, released).await;
             return false;
         }
+        TargetDispatch::NotSent(unsent @ Unsent::NoBorg2(_)) => {
+            close_unsent(state, target, request, unsent, &dependencies, released).await;
+            return false;
+        }
         TargetDispatch::NotSent(unsent) => match origin {
             // A manual backup stays `pending`, queued for the agent's reconnect.
             RunOrigin::Manual => false,
@@ -439,7 +445,7 @@ async fn close_unsent(
         target.agent_id,
         released.repo_id,
         ReportStatus::Failed,
-        &unsent.catch_up_reason(&target.hostname),
+        &unsent.reason(&target.hostname),
     )
     .await
     {
@@ -652,7 +658,7 @@ struct ReleasedTarget {
 }
 
 /// What [`trigger_target`] did with one target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum TargetDispatch {
     /// The run-now command reached the agent.
     Sent,
@@ -665,17 +671,19 @@ enum TargetDispatch {
 }
 
 /// Why a run's command did not reach its agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Unsent {
     /// The agent was not connected for the config push or for the command.
     AgentNotConnected,
     /// The agent's configuration could not be assembled.
     ConfigError,
+    /// The agent does not have the borg the repository needs.
+    NoBorg2(AgentWithoutBorg2),
 }
 
 impl Unsent {
-    /// Why a catch-up run with this outcome was not run, as its report reads.
-    fn catch_up_reason(self, hostname: &str) -> String {
+    /// Why a run with this outcome was not run, as its report reads.
+    fn reason(&self, hostname: &str) -> String {
         match self {
             Self::AgentNotConnected => format!(
                 "not run: agent '{hostname}' was not connected when the catch-up run was sent"
@@ -683,6 +691,7 @@ impl Unsent {
             Self::ConfigError => {
                 format!("not run: the configuration for agent '{hostname}' could not be assembled")
             }
+            Self::NoBorg2(why) => format!("not run: {why}"),
         }
     }
 }
@@ -710,37 +719,43 @@ async fn trigger_target(
 ) -> TargetDispatch {
     let origin = request.origin;
     let schedule_id = request.schedule_id;
-    let config_pushed =
-        match config_assembler::config_message(&state.pool, &state.encryption_key, target.agent_id)
-            .await
-        {
-            Ok(config) => {
-                if state
-                    .registry
-                    .send_to(target.agent_id, config)
-                    .await
-                    .is_ok()
-                {
-                    Ok(())
-                } else {
-                    tracing::warn!(
-                        hostname = %target.hostname,
-                        %origin,
-                        "agent not connected for config push"
-                    );
-                    Err(Unsent::AgentNotConnected)
-                }
-            }
-            Err(e) => {
+    if let Err(unsent) = check_borg(state, target, repo_id).await {
+        return TargetDispatch::NotSent(unsent);
+    }
+    let config = crate::borg_2::config_message(
+        &state.pool,
+        &state.registry,
+        &state.encryption_key,
+        target.agent_id,
+    );
+    let config_pushed = match config.await {
+        Ok(config) => {
+            if state
+                .registry
+                .send_to(target.agent_id, config)
+                .await
+                .is_ok()
+            {
+                Ok(())
+            } else {
                 tracing::warn!(
                     hostname = %target.hostname,
-                    error = %e,
                     %origin,
-                    "failed to assemble config"
+                    "agent not connected for config push"
                 );
-                Err(Unsent::ConfigError)
+                Err(Unsent::AgentNotConnected)
             }
-        };
+        }
+        Err(e) => {
+            tracing::warn!(
+                hostname = %target.hostname,
+                error = %e,
+                %origin,
+                "failed to assemble config"
+            );
+            Err(Unsent::ConfigError)
+        }
+    };
 
     if let Err(unsent) = config_pushed {
         return TargetDispatch::NotSent(unsent);
@@ -786,6 +801,23 @@ async fn trigger_target(
             TargetDispatch::NotSent(Unsent::AgentNotConnected)
         }
     }
+}
+
+/// Checks that the agent has the borg the repository needs.
+async fn check_borg(
+    state: &AppState,
+    target: &db::ScheduleRunTarget,
+    repo_id: RepoId,
+) -> Result<(), Unsent> {
+    let version = db::get_repo_borg_version(&state.pool, repo_id.0)
+        .await
+        .map_err(|e| {
+            tracing::warn!(repo_id = repo_id.0, error = %e, "failed to read the borg version");
+            Unsent::ConfigError
+        })?;
+    borg_2::agent_can_open(&state.registry, target.agent_id, &target.hostname, version)
+        .await
+        .map_err(Unsent::NoBorg2)
 }
 
 /// What [`send_trigger`] did with a trigger the agent was there to receive.

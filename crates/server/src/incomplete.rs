@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::{
     AppState,
     api::archives::{LOCK_WAIT_SECS, classify_borg_error, get_repo_env},
-    borg::Borg,
+    borg::{Borg, command_line},
     catch_up::{CatchUpRun, has_room_before_next_run, record_system_event, spawn_catch_up_run},
     db::{self, incomplete_archives::IncompleteCatchUp},
     error::ApiError,
@@ -93,17 +93,18 @@ async fn set_archive_aside(
 ) -> Result<(), ApiError> {
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
     let borg = Borg::new().with_registry(state.task_registry.clone());
+    let line = command_line(&env);
     let run = async |args: &[&str]| {
-        borg.run(args, &env)
+        borg.run(&line.args(args), &env)
             .await
             .map_err(|e| ApiError::Internal(format!("failed to execute borg: {e}")))
     };
-    let archive = format!("{borg_repo}::{name}");
+    let archive = line.archive(&borg_repo, name);
     let output = run(&["rename", "--lock-wait", LOCK_WAIT_SECS, &archive, set_aside]).await?;
     if !matches!(output.status.code(), Some(0 | 1)) {
         // An agent that lost its connection while it renamed the archive
         // cannot tell that borg went through with it.
-        let there = format!("{borg_repo}::{set_aside}");
+        let there = line.archive(&borg_repo, set_aside);
         let info = run(&["info", "--lock-wait", LOCK_WAIT_SECS, &there]).await?;
         if !info.status.success() {
             return Err(classify_borg_error(

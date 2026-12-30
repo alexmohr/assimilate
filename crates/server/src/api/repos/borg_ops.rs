@@ -282,7 +282,8 @@ pub(super) async fn run_borg_info_once(
 
     let mode_str = json
         .get("encryption")
-        .and_then(|e| e.get("mode"))
+        // Borg 1.x's name for it, and borg 2's.
+        .and_then(|e| e.get("mode").or_else(|| e.get("encryption")))
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| {
             ApiError::Internal("borg info JSON missing encryption.mode field".to_string())
@@ -410,7 +411,7 @@ pub(super) async fn run_borg_break_lock(
         stdout,
         stderr,
     } = run_borg_command(
-        |_| vec!["break-lock", "--lock-wait", LOCK_WAIT_SECS, repo_url],
+        |line| line.break_lock(&["--lock-wait", LOCK_WAIT_SECS], repo_url),
         env,
         task_registry,
     )
@@ -498,8 +499,8 @@ struct BorgOutput {
     stderr: String,
 }
 
-/// Runs borg to completion with the arguments `build` writes for the installed
-/// one.
+/// Runs borg to completion with the arguments `build` writes for the
+/// repository's.
 ///
 /// # Errors
 ///

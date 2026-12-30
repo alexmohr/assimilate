@@ -12,7 +12,10 @@ use super::{
     sync::publish_import_progress,
 };
 use crate::{
-    api::archives::LOCK_WAIT_SECS, borg::Borg, error::ApiError, ws::ui_broadcast::UiBroadcast,
+    api::archives::LOCK_WAIT_SECS,
+    borg::{Borg, command_line},
+    error::ApiError,
+    ws::ui_broadcast::UiBroadcast,
 };
 
 pub(super) fn parse_borg_timestamp(s: &str) -> Option<Timestamp> {
@@ -48,15 +51,16 @@ pub(super) async fn fetch_archive_metadata_with_retry(
     retry_interval: Duration,
     task_registry: &shared::task_registry::TaskRegistry,
 ) -> Result<serde_json::Value, ApiError> {
-    let repo_archive = format!("{borg_repo}::{archive_name}");
-    let args = [
+    let line = command_line(env);
+    let repo_archive = line.archive(borg_repo, archive_name);
+    let args = line.args([
         "info",
         "--json",
         "--lock-wait",
         LOCK_WAIT_SECS,
         "--",
         repo_archive.as_str(),
-    ];
+    ]);
 
     let mut attempt = 1;
     loop {

@@ -101,6 +101,11 @@ export type AgentResponse = {
    */
   untested_borg: UntestedBorg | null;
   /**
+   * Whether the agent's host can run borg 2, which borg 2 repositories
+   * need; `None` while it is not connected, has none or is too old to say.
+   */
+  borg_2: BorgStatus | null;
+  /**
    * Identifier of the associated owner.
    */
   owner_id: number | null;

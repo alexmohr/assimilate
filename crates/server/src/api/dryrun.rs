@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{auth::AuthUser, permissions::check_repo_permission};
 use crate::{
-    AppState,
+    AppState, borg_2,
     borg_failure::BorgFailure,
     db,
     error::{ApiError, ApiJson},
@@ -100,6 +100,8 @@ pub async fn dry_run(
     if !state.registry.is_connected(target.agent_id).await {
         return Err(ApiError::ServiceUnavailable("agent is offline".to_owned()));
     }
+
+    borg_2::check_agent(&state, target.agent_id, &target.hostname, repo_id).await?;
 
     let request_id = Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();

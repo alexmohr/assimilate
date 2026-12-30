@@ -499,6 +499,7 @@ function onRepoImported(created: Repo): void {
       ssh_host_key: null,
       compression: created.compression,
       encryption: created.encryption,
+      borg_version: created.borg_version,
       enabled: created.enabled,
       importing: true,
       append_only: null,

@@ -13,6 +13,7 @@ use axum::{
     http::StatusCode,
 };
 use shared::{
+    borg::Borg1Feature,
     offsite::{OffsiteCopyResponse, RunOffsiteCopyRequest, UpdateOffsiteCopyRequest},
     protocol::RepoOpKind,
     time::Timestamp,
@@ -20,7 +21,7 @@ use shared::{
 
 use super::auth::RequireAdmin;
 use crate::{
-    AppState,
+    AppState, borg_2,
     db::{
         self,
         offsite::{OffsiteCopyRow, OffsiteCopySettings},
@@ -205,6 +206,7 @@ pub async fn update_offsite_copy(
     ApiJson(req): ApiJson<UpdateOffsiteCopyRequest>,
 ) -> Result<Json<Option<OffsiteCopyResponse>>, ApiError> {
     ensure_repo(&state, repo_id).await?;
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::OffsiteCopy).await?;
     validate(&req)?;
     let endpoint = validated_endpoint(&req.endpoint, state.private_endpoints).await?;
     let secret_access_key_encrypted = match &req.secret_access_key {

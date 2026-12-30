@@ -17,7 +17,9 @@ use self::{in_flight::FirstAttempt, supervise::supervise};
 use crate::{
     AppState, RepoLock,
     api::repos::{lock_for_sync, sync_existing_archives},
-    config_assembler, db,
+    borg_2,
+    borg_2::AgentWithoutBorg2,
+    db,
     db::DueScheduleRow,
     power,
     repo_op_tracker::RepoOpTracker,
@@ -1297,7 +1299,7 @@ const STOPPED_REASON: &str =
     "not run: an earlier required target of this run failed, and the schedule stops on failure";
 
 /// Why a target was not dispatched, as far as [`fail_target`] needs to know.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum TargetFailure {
     /// Its agent could not be reached: a connectivity problem, which a
     /// reconnect may let a catch-up make up for.
@@ -1309,6 +1311,8 @@ enum TargetFailure {
     /// waits for - was away, which has already been reported and its report
     /// settled.
     AlreadyReported,
+    /// Its agent does not have the borg the repository needs.
+    NoBorg2(AgentWithoutBorg2),
 }
 
 /// Whether a target whose agent was away is made up for once the agent
@@ -1355,6 +1359,11 @@ async fn fail_target(
                 "not run: the configuration for agent '{}' could not be assembled",
                 target.hostname
             );
+            settle_target_report(ctx, target, ReportStatus::Failed, &reason).await;
+            None
+        }
+        TargetFailure::NoBorg2(why) => {
+            let reason = format!("not run: {why}");
             settle_target_report(ctx, target, ReportStatus::Failed, &reason).await;
             None
         }
@@ -1526,18 +1535,7 @@ async fn run_sequential_target(
         .ensure_agent_tunnel_connected(target.agent_id)
         .await;
 
-    let config_failure = match push_pre_run_config(ctx, target).await {
-        PreRunConfigOutcome::Sent => None,
-        PreRunConfigOutcome::AgentUnreachable => Some(TargetFailure::AgentUnreachable),
-        // A persistent config-assembly error (e.g. a corrupted encrypted passphrase)
-        // is just as capable of retrying forever on every tick as an unreachable
-        // agent - route it through the same backoff/auto-disable path rather than
-        // leaving next_run_at untouched. Passed as a local/data failure (not
-        // agent_unreachable), so the disable it may cause won't be silently cleared
-        // by an unrelated agent reconnect - see the doc comment on
-        // db::record_schedule_failure.
-        PreRunConfigOutcome::ConfigError => Some(TargetFailure::ConfigError),
-    };
+    let config_failure = push_pre_run_config(ctx, target).await;
     // recorded_failure is not guarded on marked_triggered: an earlier target in
     // this same tick succeeding must not suppress recording a later target's
     // failure - each is a distinct target that can fail independently, and a
@@ -2211,23 +2209,31 @@ fn signal_first_target_attempted(triggered_tx: &mut Option<FirstAttempt>) {
     }
 }
 
-/// Outcome of [`push_pre_run_config`], distinguishing an unreachable agent (which
-/// counts toward the schedule's consecutive-failure backoff) from a config assembly
-/// error (a local/db problem, not a sign the agent is offline).
-enum PreRunConfigOutcome {
-    Sent,
-    AgentUnreachable,
-    ConfigError,
-}
-
-/// Pushes a fresh config to the target agent before triggering the run.
+/// Checks that the target's agent has the borg its repository needs, then
+/// pushes a fresh config to the target agent before triggering the run. Returns
+/// why the target cannot run, if it cannot.
 async fn push_pre_run_config(
     ctx: &SequentialTargetCtx<'_>,
     target: &DueScheduleRow,
-) -> PreRunConfigOutcome {
+) -> Option<TargetFailure> {
     let schedule_id = ctx.schedule_id;
-    match config_assembler::config_message(ctx.pool, ctx.encryption_key, target.agent_id).await {
-        Ok(config_msg) => {
+    let config = async {
+        let version = db::get_repo_borg_version(ctx.pool, target.repo_id).await?;
+        let can_open =
+            borg_2::agent_can_open(ctx.registry, target.agent_id, &target.hostname, version).await;
+        if let Err(why) = can_open {
+            return Ok(Err(why));
+        }
+        borg_2::config_message(ctx.pool, ctx.registry, ctx.encryption_key, target.agent_id)
+            .await
+            .map(Ok)
+    };
+    match config.await {
+        Ok(Err(why)) => {
+            tracing::warn!(schedule_id, error = %why, "sequential: skipping target");
+            Some(TargetFailure::NoBorg2(why))
+        }
+        Ok(Ok(config_msg)) => {
             if let Err(e) = ctx.registry.send_to(target.agent_id, config_msg).await {
                 tracing::warn!(
                     hostname = %target.hostname,
@@ -2235,9 +2241,9 @@ async fn push_pre_run_config(
                     error = %e,
                     "sequential: agent not connected for pre-run config push, skipping target"
                 );
-                return PreRunConfigOutcome::AgentUnreachable;
+                return Some(TargetFailure::AgentUnreachable);
             }
-            PreRunConfigOutcome::Sent
+            None
         }
         Err(e) => {
             tracing::warn!(
@@ -2246,7 +2252,14 @@ async fn push_pre_run_config(
                 error = %e,
                 "sequential: failed to assemble config, skipping target"
             );
-            PreRunConfigOutcome::ConfigError
+            // A persistent config-assembly error (e.g. a corrupted encrypted passphrase)
+            // is just as capable of retrying forever on every tick as an unreachable
+            // agent - route it through the same backoff/auto-disable path rather than
+            // leaving next_run_at untouched. Reported as a local/data failure (not
+            // agent_unreachable), so the disable it may cause won't be silently cleared
+            // by an unrelated agent reconnect - see the doc comment on
+            // db::record_schedule_failure.
+            Some(TargetFailure::ConfigError)
         }
     }
 }
@@ -4894,7 +4907,8 @@ esac
         let claim = fixture.in_flight.claim(schedule_id).unwrap();
         let (triggered_tx, _triggered_rx) = FirstAttempt::new(claim);
 
-        run_sequential_schedule(SequentialExecution {
+        // Boxed: the future is over the size clippy accepts.
+        Box::pin(run_sequential_schedule(SequentialExecution {
             pool: pool.clone(),
             registry: fixture.registry.clone(),
             encryption_key: fixture.key,
@@ -4917,7 +4931,7 @@ esac
             run_id: "late-failure-run".to_owned(),
             triggered_tx,
             task_guard: fixture.background_task_tracker.begin(),
-        })
+        }))
         .await;
 
         assert_eq!(fixture.outstanding_deliveries().await, 0);
@@ -5395,6 +5409,44 @@ esac
             !still_enabled,
             "must remain disabled until a human fixes it"
         );
+    }
+
+    /// A target whose agent has no borg 2 for its repository is reported as
+    /// failed with the reason, and nothing is sent to the agent.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_target_whose_agent_has_no_borg_2_fails_with_the_reason(pool: sqlx::PgPool) {
+        let key = tick_test_key();
+        let (repo_id, schedule_id, agent_id) = setup_due_schedule(&pool, &key).await;
+        crate::test_support::make_borg_2(&pool, repo_id).await;
+        let fixture = TickFixture::new(&pool);
+        let (tx, mut sent) = tokio::sync::mpsc::channel(8);
+        fixture
+            .registry
+            .register(agent_id, tx, false, None, None)
+            .await;
+        let missing = shared::borg::BorgStatus::Missing {
+            binary: "borg2".to_owned(),
+        };
+        fixture.registry.set_borg_2(agent_id, missing).await;
+
+        tick(&TickDeps {
+            encryption_key: &key,
+            ..fixture.deps(&pool)
+        })
+        .await
+        .unwrap();
+
+        let reason = sqlx::query_scalar!(
+            "SELECT error_message FROM backup_reports WHERE schedule_id = $1 AND status = 'failed'",
+            schedule_id,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(reason.contains("needs borg 2"), "{reason}");
+        assert!(sent.try_recv().is_err());
     }
 
     /// A streak that ends on a config-error failure must never be marked

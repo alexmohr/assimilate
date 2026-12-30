@@ -8,6 +8,7 @@ import { computed, onMounted } from 'vue'
 import { useApiTokens } from '../composables/useApiTokens'
 import { useAuthStore } from '../stores/auth'
 import { Plus, Key } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import ApiTokenTable from '../components/ApiTokenTable.vue'
 import TokenExpiryField from '../components/TokenExpiryField.vue'
 import TokenAccessField from '../components/TokenAccessField.vue'
@@ -60,6 +61,7 @@ onMounted(fetchTokens)
   <div>
     <div class="page-header">
       <h1 class="page-title">API Tokens</h1>
+      <DocsLink topic="apiTokens" />
       <div class="header-actions">
         <button
           class="btn btn-primary"
@@ -95,6 +97,7 @@ onMounted(fetchTokens)
     <BaseModal
       :open="showCreateModal"
       :title="newTokenPlaintext ? 'Token created' : 'New API token'"
+      docs="apiTokens"
       :form="!newTokenPlaintext"
       @close="closeCreateModal"
       @submit="submitCreate"

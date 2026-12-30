@@ -19,6 +19,7 @@ import {
   type BaseRole,
 } from '../utils/userSettings'
 import { ChevronRight, Plus, Users } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import AsyncSection from '../components/AsyncSection.vue'
 import EmptyState from '../components/EmptyState.vue'
 import BaseModal from '../components/BaseModal.vue'
@@ -90,6 +91,7 @@ onMounted(fetchUsers)
   <div>
     <div class="page-header">
       <h1 class="page-title">Users</h1>
+      <DocsLink topic="users" />
       <div class="header-actions">
         <button
           class="btn btn-primary"
@@ -181,6 +183,7 @@ onMounted(fetchUsers)
     <BaseModal
       :open="showCreateModal"
       title="New user"
+      docs="users"
       form
       @close="showCreateModal = false"
       @submit="submitCreate"

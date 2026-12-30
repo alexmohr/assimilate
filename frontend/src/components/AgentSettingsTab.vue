@@ -66,9 +66,13 @@ const offersTokenRegeneration = computed(() => !isImported.value && !systemMode.
  * see; an imported agent has no host to report one.
  */
 const sections = computed<SettingsSections<SettingsSection>>(() => [
-  { id: 'identity', label: 'Identity' },
-  ...(isImported.value ? [] : [{ id: 'policy', label: 'Host policy' } as const]),
-  ...(props.isAdmin ? [{ id: 'power', label: 'Power & dependencies' } as const] : []),
+  { id: 'identity', label: 'Identity', docs: 'agentSettings' },
+  ...(isImported.value
+    ? []
+    : [{ id: 'policy', label: 'Host policy', docs: 'hostPolicy' } as const]),
+  ...(props.isAdmin
+    ? [{ id: 'power', label: 'Power & dependencies', docs: 'agentPower' } as const]
+    : []),
 ])
 </script>
 

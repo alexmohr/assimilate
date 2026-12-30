@@ -138,6 +138,7 @@ async function revealPassphrase(): Promise<void> {
 <template>
   <DetailHeader
     :name="repo.name"
+    docs="repositories"
     mono
     :subtitle="target"
   >

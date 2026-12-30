@@ -42,16 +42,16 @@ const emit = defineEmits<{
 /** Everything but the repository's own fields is admin-only, so it is absent
     rather than disabled for everyone else. */
 const sections = computed<SettingsSections<RepoSettingsSection>>(() => [
-  { id: 'repository', label: 'Repository' },
+  { id: 'repository', label: 'Repository', docs: 'repositoryEdit' },
   ...(props.isAdmin
     ? [
-        { id: 'power', label: 'Power & dependencies' } as const,
-        { id: 'append-only', label: 'Append-only' } as const,
-        { id: 'offsite', label: 'Offsite copy' } as const,
-        { id: 'repository-copy', label: 'Repository copy' } as const,
-        { id: 'quota', label: 'Storage quota' } as const,
-        { id: 'tags', label: 'Tags' } as const,
-        { id: 'console', label: 'Borg console' } as const,
+        { id: 'power', label: 'Power & dependencies', docs: 'power' } as const,
+        { id: 'append-only', label: 'Append-only', docs: 'appendOnly' } as const,
+        { id: 'offsite', label: 'Offsite copy', docs: 'offsiteCopy' } as const,
+        { id: 'repository-copy', label: 'Repository copy', docs: 'repositoryCopy' } as const,
+        { id: 'quota', label: 'Storage quota', docs: 'quota' } as const,
+        { id: 'tags', label: 'Tags', docs: 'repositoryTags' } as const,
+        { id: 'console', label: 'Borg console', docs: 'borgConsole' } as const,
         { id: 'danger', label: 'Danger zone', danger: true } as const,
       ]
     : []),

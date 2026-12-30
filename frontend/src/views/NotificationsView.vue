@@ -12,6 +12,7 @@ import { useAsyncAction } from '../composables/useAsyncAction'
 import { logger } from '../utils/logger'
 import { listChannels, listRules, listDeliveries } from '../api/notifications'
 import { Plus, Bell } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NotificationHistoryTab from '../components/NotificationHistoryTab.vue'
@@ -120,6 +121,7 @@ onMounted(() => {
   <div class="notifications-view">
     <div class="page-header">
       <h1 class="page-title">Notifications</h1>
+      <DocsLink topic="notifications" />
       <div class="header-actions">
         <button
           v-if="activeTab === 'channels'"

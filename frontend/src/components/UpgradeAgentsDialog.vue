@@ -147,6 +147,7 @@ async function done(): Promise<void> {
   <BaseModal
     :open="true"
     :title="title"
+    docs="agentUpgrade"
     size="lg"
     @close="emit('close')"
   >

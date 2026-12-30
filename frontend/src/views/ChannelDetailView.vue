@@ -123,13 +123,13 @@ const section = computed<ChannelSection>({
 const sections = computed((): SettingsSections<ChannelSection> => {
   const reports = channel.value && carriesReports(channel.value.channel_type)
   return [
-    { id: 'settings', label: 'Delivery' },
-    { id: 'events', label: 'Events' },
-    { id: 'scope', label: 'Scope' },
-    { id: 'link', label: 'Link' },
-    { id: 'content', label: 'Content' },
-    ...(reports ? [{ id: 'report', label: 'Summary report' } as const] : []),
-    { id: 'history', label: 'Delivery history' },
+    { id: 'settings', label: 'Delivery', docs: 'channelTypes' },
+    { id: 'events', label: 'Events', docs: 'channelEvents' },
+    { id: 'scope', label: 'Scope', docs: 'channelScope' },
+    { id: 'link', label: 'Link', docs: 'channelLink' },
+    { id: 'content', label: 'Content', docs: 'channelContent' },
+    ...(reports ? [{ id: 'report', label: 'Summary report', docs: 'channelReport' } as const] : []),
+    { id: 'history', label: 'Delivery history', docs: 'channelHistory' },
   ]
 })
 
@@ -462,6 +462,7 @@ async function confirmDelete(): Promise<void> {
     <template v-else-if="channel">
       <DetailHeader
         :name="channel.name"
+        docs="notificationChannelDetail"
         :subtitle="subtitle"
       >
         <template #badges>

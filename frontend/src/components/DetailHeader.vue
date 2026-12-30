@@ -4,6 +4,9 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
+import DocsLink from './DocsLink.vue'
+import type { DocsTopic } from '../utils/docs'
+
 /**
  * The identity block at the top of a detail page, shown above the tab strip
  * and so present on every tab: what this thing is called, what state it is in,
@@ -27,6 +30,8 @@ defineProps<{
   monoMeta?: boolean
   /** The line under the name: a display name, a type and cadence, a path. */
   subtitle?: string | null
+  /** The documentation the `?` beside the name opens. */
+  docs: DocsTopic
 }>()
 </script>
 
@@ -40,6 +45,7 @@ defineProps<{
         >
           {{ name }}
         </h1>
+        <DocsLink :topic="docs" />
         <slot name="badges" />
       </div>
       <p

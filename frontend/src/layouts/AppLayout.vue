@@ -14,6 +14,7 @@ import { useTheme } from '../composables/useTheme'
 import { useTimezone } from '../composables/useTimezone'
 import BackendUnreachable from '../components/BackendUnreachable.vue'
 import GithubIcon from '../components/GithubIcon.vue'
+import { DOCS_ROOT } from '../utils/docs'
 import { REPOSITORY_URL } from '../utils/project'
 import {
   Activity,
@@ -279,7 +280,7 @@ onMounted(() => {
         </div>
         <div class="sidebar-actions">
           <a
-            href="/docs/"
+            :href="DOCS_ROOT"
             target="_blank"
             class="signout-btn docs-btn"
             title="Documentation"

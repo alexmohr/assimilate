@@ -113,6 +113,7 @@ async function save(): Promise<void> {
     :open="open"
     size="lg"
     title="Group repository permissions"
+    docs="repositoryPermissions"
     @close="emit('close')"
   >
     <p class="field-hint">

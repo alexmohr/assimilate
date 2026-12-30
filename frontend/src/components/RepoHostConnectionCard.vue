@@ -14,9 +14,11 @@ import {
   type RepoHost,
 } from '../api/repoHosts'
 import { extractError } from '../utils/error'
+import { PROVIDER_DOCS } from '../utils/docs'
 import { PROVIDER_LABELS } from '../utils/hostProvider'
 import { useHostKeyCheck } from '../composables/useHostKeyCheck'
 import { useToast } from '../composables/useToast'
+import DocsLink from './DocsLink.vue'
 import BaseModal from './BaseModal.vue'
 import EditableSection from './EditableSection.vue'
 import PaneRow from './PaneRow.vue'
@@ -174,7 +176,10 @@ async function acceptKey(): Promise<void> {
           <dt>SSH port</dt>
           <dd class="mono">{{ host.ssh_port }}</dd>
           <dt>Provider</dt>
-          <dd data-testid="host-provider">{{ PROVIDER_LABELS[host.provider] }}</dd>
+          <dd class="provider">
+            <span data-testid="host-provider">{{ PROVIDER_LABELS[host.provider] }}</span>
+            <DocsLink :topic="PROVIDER_DOCS[host.provider]" />
+          </dd>
         </dl>
       </template>
       <template #edit>
@@ -263,6 +268,7 @@ async function acceptKey(): Promise<void> {
   <BaseModal
     :open="scannedKey !== null"
     title="Accept SSH host key"
+    docs="hostKeyChanged"
     @close="scannedKey = null"
   >
     <p>
@@ -298,6 +304,12 @@ async function acceptKey(): Promise<void> {
 </template>
 
 <style scoped>
+.provider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
 .host-key {
   word-break: break-all;
 }

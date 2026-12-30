@@ -12,6 +12,7 @@ import { badgeClass } from '../utils/badge'
 import { agentLink } from '../utils/agent'
 import { compareScores, missingRules, protectionTone, scoreLabel } from '../utils/protection'
 import SortControls from './SortControls.vue'
+import DocsLink from './DocsLink.vue'
 
 /** The protection score of each host, the worst first. */
 
@@ -49,7 +50,10 @@ const hosts = computed(() =>
     class="panel"
   >
     <div class="panel-header">
-      <h2 class="panel-title">Protection scores</h2>
+      <div class="title-with-docs">
+        <h2 class="panel-title">Protection scores</h2>
+        <DocsLink topic="protectionScore" />
+      </div>
       <SortControls
         :field="field"
         :direction="direction"

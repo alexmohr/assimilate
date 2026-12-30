@@ -1240,6 +1240,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
     <BaseModal
       :open="showAliasConfirm"
       title="Add hostname pattern?"
+      docs="agentAliases"
       @close="declineAlias"
     >
       <p>

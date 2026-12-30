@@ -18,6 +18,7 @@ import { useSystemModeStore } from '../stores/systemMode'
 import { useTheme, type Theme } from '../composables/useTheme'
 import { useEscapeKey } from '../composables/useEscapeKey'
 import { useApiTokens } from '../composables/useApiTokens'
+import DocsLink from '../components/DocsLink.vue'
 import ProfileSsoPanel from '../components/ProfileSsoPanel.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { formatDate } from '../utils/format'
@@ -49,12 +50,12 @@ const THEME_OPTIONS: { value: Theme; label: string; icon: Component }[] = [
   { value: 'borg-light', label: 'Borg light', icon: Leaf },
 ]
 const allTabs: SettingsSections<TabId> = [
-  { id: 'password', label: 'Change password' },
-  { id: 'tokens', label: 'API tokens' },
-  { id: 'totp', label: 'Two-factor auth' },
-  { id: 'sso', label: 'Single sign-on' },
-  { id: 'sessions', label: 'Sessions' },
-  { id: 'appearance', label: 'Appearance' },
+  { id: 'password', label: 'Change password', docs: 'changePassword' },
+  { id: 'tokens', label: 'API tokens', docs: 'apiTokens' },
+  { id: 'totp', label: 'Two-factor auth', docs: 'totp' },
+  { id: 'sso', label: 'Single sign-on', docs: 'profileSso' },
+  { id: 'sessions', label: 'Sessions', docs: 'sessions' },
+  { id: 'appearance', label: 'Appearance', docs: 'appearance' },
 ]
 
 const route = useRoute()
@@ -291,6 +292,7 @@ onMounted(async () => {
   <div>
     <div class="page-header">
       <h1 class="page-title">Profile</h1>
+      <DocsLink topic="profile" />
     </div>
     <p class="page-description">
       {{ authStore.user?.username }}
@@ -696,6 +698,7 @@ onMounted(async () => {
     <BaseModal
       :open="showCreateModal"
       :title="newTokenPlaintext ? 'Token created' : 'New API token'"
+      docs="apiTokens"
       @close="closeCreateModal"
     >
       <template v-if="!newTokenPlaintext">

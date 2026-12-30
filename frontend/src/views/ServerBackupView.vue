@@ -11,6 +11,7 @@ import { extractError } from '../utils/error'
 import { formatDate } from '../utils/format'
 import { useToast } from '../composables/useToast'
 import { useWebSocket } from '../composables/useWebSocket'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import RecoveryKitDialog from '../components/RecoveryKitDialog.vue'
 import ServerBackupRuns from '../components/ServerBackupRuns.vue'
@@ -80,6 +81,7 @@ useWebSocket().onMessage('DataChanged', () => {
   <div>
     <div class="page-header">
       <h1 class="page-title">Server Backup</h1>
+      <DocsLink topic="serverBackup" />
       <div
         v-if="status"
         class="header-actions"

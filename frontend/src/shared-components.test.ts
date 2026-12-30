@@ -101,6 +101,8 @@ const OWNED = [
   'field-label-row--tight',
   'field-body',
   'field-title',
+  'docs-link',
+  'title-with-docs',
   'help-hint',
   'help-hint-btn',
   'help-hint-pop',

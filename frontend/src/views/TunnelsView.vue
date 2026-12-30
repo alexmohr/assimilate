@@ -13,6 +13,7 @@ import { logger } from '../utils/logger'
 import { listTunnels, createTunnel } from '../api/tunnels'
 import { listAgents } from '../api/agents'
 import { ArrowRight, Cable, ChevronRight, Plus } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import { tunnelStatusTone, tunnelStatusLabel } from '../utils/badge'
@@ -192,6 +193,7 @@ onMounted(() => {
   <div class="tunnels-view">
     <div class="page-header">
       <h1 class="page-title">Tunnels</h1>
+      <DocsLink topic="tunnels" />
       <div class="header-actions">
         <button
           class="btn btn-primary"
@@ -361,6 +363,7 @@ onMounted(() => {
     <BaseModal
       :open="showAddDialog"
       title="New tunnel"
+      docs="tunnelCreate"
       @close="showAddDialog = false"
     >
       <div class="field">

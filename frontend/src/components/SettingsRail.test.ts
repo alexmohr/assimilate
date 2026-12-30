@@ -12,7 +12,7 @@ function mountRail(section: Section = 'general') {
   return mount(SettingsRail<Section>, {
     props: {
       sections: [
-        { id: 'general', label: 'General' },
+        { id: 'general', label: 'General', docs: 'systemSettings' },
         { id: 'danger', label: 'Danger zone', danger: true },
       ],
       section,
@@ -47,5 +47,17 @@ describe('SettingsRail', () => {
     // Several sections may be open at once.
     expect(wrapper.find('#acc-body-general').exists()).toBe(true)
     expect(wrapper.emitted('update:section')).toEqual([['danger']])
+  })
+
+  it('links a section to its documentation without toggling it', async () => {
+    const wrapper = mountRail()
+    const links = wrapper.findAll('.docs-link')
+
+    // Only the section that names a topic has one.
+    expect(links.map((l) => l.attributes('href'))).toEqual(['/docs/configuration/#system-settings'])
+    // A link inside the head's button would be invalid, and would toggle it.
+    expect(wrapper.find('.accordion-head .docs-link').exists()).toBe(false)
+    await links[0].trigger('click')
+    expect(wrapper.find('#acc-head-general').attributes('aria-expanded')).toBe('true')
   })
 })

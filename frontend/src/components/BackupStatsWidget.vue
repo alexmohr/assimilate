@@ -22,6 +22,7 @@ import { type SegmentedOption } from './BaseSegmented.vue'
 import BaseModal from './BaseModal.vue'
 import ChartRangeControls from './ChartRangeControls.vue'
 import { useRangeFilteredFetch } from '../composables/useRangeFilteredFetch'
+import DocsLink from './DocsLink.vue'
 
 const rangeOptions: SegmentedOption<number>[] = [
   { value: 7, label: '7d' },
@@ -173,7 +174,10 @@ function navigateToActivity(status?: string): void {
 <template>
   <section class="panel panel--sectioned">
     <div class="panel-header">
-      <h2 class="panel-title">Backup stats</h2>
+      <div class="title-with-docs">
+        <h2 class="panel-title">Backup stats</h2>
+        <DocsLink topic="dashboardStats" />
+      </div>
       <ChartRangeControls
         v-model:repo-id="selectedRepoId"
         v-model:days="selectedDays"

@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
 import type { DashboardOverview } from '../types/dashboard'
+import DocsLink from './DocsLink.vue'
 
 defineProps<{ protection: DashboardOverview['protection'] }>()
 </script>
@@ -15,7 +16,10 @@ defineProps<{ protection: DashboardOverview['protection'] }>()
     id="protection-coverage"
     class="panel"
   >
-    <h2 class="panel-title">Protection coverage</h2>
+    <div class="title-with-docs">
+      <h2 class="panel-title">Protection coverage</h2>
+      <DocsLink topic="dashboardCoverage" />
+    </div>
     <RouterLink
       class="coverage-score"
       to="/agents?coverage=protected"

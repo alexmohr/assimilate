@@ -83,6 +83,7 @@ watch(
   <BaseModal
     :open="show"
     title="Undo deletes"
+    docs="undoDeletes"
     @close="emit('close')"
   >
     <div

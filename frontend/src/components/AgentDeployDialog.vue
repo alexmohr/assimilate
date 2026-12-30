@@ -171,6 +171,7 @@ function close(): void {
   <BaseModal
     :open="true"
     size="lg"
+    docs="agentDeploy"
     @close="close"
   >
     <template #header="{ titleId }">

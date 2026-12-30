@@ -9,6 +9,7 @@ import { getDatabaseStorage } from '../api/system'
 import type { DatabaseStorageResponse } from '../api/system'
 import { extractError } from '../utils/error'
 import { formatBytes } from '../utils/format'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 
 /**
@@ -45,6 +46,7 @@ onMounted(loadDatabaseStorage)
   <div>
     <div class="page-header">
       <h1 class="page-title">Database Storage</h1>
+      <DocsLink topic="databaseStorage" />
       <div class="header-actions">
         <button
           class="btn btn-sm btn-ghost"

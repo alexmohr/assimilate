@@ -8,6 +8,7 @@ import { computed, ref, onMounted } from 'vue'
 import { getExcludes, setExcludes } from '../api/excludes'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { useAuthStore } from '../stores/auth'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import BorgPatternReference from '../components/BorgPatternReference.vue'
 import EditableSection from '../components/EditableSection.vue'
@@ -78,6 +79,7 @@ onMounted(loadData)
   <div class="excludes-view">
     <div class="page-header">
       <h1 class="page-title">Global Excludes</h1>
+      <DocsLink topic="excludes" />
     </div>
 
     <BaseSpinner

@@ -116,6 +116,7 @@ async function submit(): Promise<void> {
   <BaseModal
     :open="open"
     title="Restore database"
+    docs="databaseRestore"
     size="md"
     @close="emit('close')"
   >

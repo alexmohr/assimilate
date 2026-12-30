@@ -68,6 +68,7 @@ async function confirmMerge(): Promise<void> {
   <BaseModal
     :open="true"
     title="Merge agent"
+    docs="agentMerge"
     size="sm"
     @close="emit('cancel')"
   >

@@ -12,6 +12,7 @@ import type { DashboardFinding } from '../types/dashboard'
 import { relativeTime } from '../utils/format'
 import { dismissFinding } from '../api/stats'
 import { logger } from '../utils/logger'
+import DocsLink from './DocsLink.vue'
 
 defineProps<{ findings: DashboardFinding[] }>()
 const emit = defineEmits<{ dismissed: [] }>()
@@ -63,7 +64,10 @@ async function dismiss(finding: DashboardFinding): Promise<void> {
   >
     <div class="panel-heading">
       <div>
-        <h2>Needs attention</h2>
+        <div class="title-with-docs">
+          <h2>Needs attention</h2>
+          <DocsLink topic="dashboardAttention" />
+        </div>
         <p>Current actionable findings, ordered by severity.</p>
       </div>
       <span class="finding-count">{{ findings.length }} findings</span>

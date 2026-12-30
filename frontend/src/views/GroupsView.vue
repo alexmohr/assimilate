@@ -20,6 +20,7 @@ import { extractError } from '../utils/error'
 import { logger } from '../utils/logger'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { Plus, Trash2, Users } from '@lucide/vue'
+import DocsLink from '../components/DocsLink.vue'
 import BaseSpinner from '../components/BaseSpinner.vue'
 import ModalFormActions from '../components/ModalFormActions.vue'
 import ConfirmDeleteDialog from '../components/ConfirmDeleteDialog.vue'
@@ -220,6 +221,7 @@ onMounted(async () => {
   <div class="groups-page">
     <div class="page-header">
       <h1 class="page-title">Groups</h1>
+      <DocsLink topic="groups" />
       <div class="header-actions">
         <button
           class="btn btn-primary"
@@ -337,6 +339,7 @@ onMounted(async () => {
     <BaseModal
       :open="showCreateModal"
       title="New group"
+      docs="groups"
       form
       @close="showCreateModal = false"
       @submit="submitCreate"
@@ -386,6 +389,7 @@ onMounted(async () => {
     <BaseModal
       :open="showEditModal"
       title="Edit group"
+      docs="groups"
       form
       @close="showEditModal = false"
       @submit="submitEdit"
@@ -455,6 +459,7 @@ onMounted(async () => {
       :open="showMembersModal"
       size="lg"
       title="Group members"
+      docs="groups"
       @close="showMembersModal = false"
     >
       <p class="modal-subtitle">

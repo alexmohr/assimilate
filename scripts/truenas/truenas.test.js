@@ -322,6 +322,7 @@ const STEPS = {
   "maintenance without its snapshot writes nothing": async () => {
     nas.shell(`zfs unallow -u ${SNAPSHOT_USER} ${DATASET}`);
     const third = await backUp();
+    known.third = third;
     await server.call(
       "DELETE",
       `/repos/${known.repository}/archives/${encodeURIComponent(third)}`,
@@ -335,6 +336,8 @@ const STEPS = {
   },
 
   "the repository comes back from the snapshot": async () => {
+    // The last backup has started a sync, which must not see the swap below.
+    await server.whenFree("POST", `/repos/${known.repository}/sync`, minutes(5));
     await nas.call("pool.snapshot.clone", {
       snapshot: `${DATASET}@${known.snapshot}`,
       dataset_dst: "tank/borg-before",
@@ -361,13 +364,18 @@ const STEPS = {
     );
     const asBorgsUser = (user, name) =>
       nas.shell(`docker exec -u ${user} -i ${name} sh -s`, { input: forget });
-    asBorgsUser("assimilate -e HOME=/var/lib/assimilate", main);
+    asBorgsUser("assimilate", main);
     asBorgsUser("root", agent);
 
-    await server.call("POST", `/repos/${known.repository}/sync`);
-    await until("the deleted archive is back", minutes(5), async () =>
-      (await server.archives(known.repository)).includes(known.first),
-    );
+    await server.whenFree("POST", `/repos/${known.repository}/sync`, minutes(5));
+    // The page: the later archive is missing, and somebody has to accept that.
+    const { maintenance } = await server.call("GET", appendOnly());
+    assert.deepEqual(maintenance.stopped.vanished_archives, [known.third]);
+    await server.whenFree("POST", `${appendOnly()}/maintenance/resume`, minutes(5));
+    assert.deepEqual(await server.archives(known.repository), [known.first, known.second].sort());
+    await backUp();
+    const run = await server.maintain(known.repository, minutes(10));
+    assert.equal(run.outcome, "ok", run.detail);
   },
 };
 
@@ -389,7 +397,10 @@ function offeredLine() {
 }
 
 test("Assimilate on TrueNAS", async (t) => {
-  t.after(() => vm.kill());
+  t.after(() => {
+    nas.close();
+    vm.kill();
+  });
   for (const [name, step] of Object.entries(STEPS)) {
     let failed = true;
     await t.test(name, async () => {

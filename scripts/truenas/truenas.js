@@ -24,11 +24,16 @@ class TrueNas {
   async login() {
     this.#rpc = await until("TrueNAS answers", 600 * Vm.patience, async () => {
       const rpc = await Rpc.connect(`ws://127.0.0.1:${PORTS.http}/api/current`);
-      const login = { mechanism: "PASSWORD_PLAIN", ...ADMIN };
-      const { response_type: answer } = await rpc.call("auth.login_ex", login);
-      if (answer !== "SUCCESS") throw new Error(`login: ${answer}`);
-      if ((await rpc.call("system.state")) !== "READY") throw new Error("still starting");
-      return rpc;
+      try {
+        const login = { mechanism: "PASSWORD_PLAIN", ...ADMIN };
+        const { response_type: answer } = await rpc.call("auth.login_ex", login);
+        if (answer !== "SUCCESS") throw new Error(`login: ${answer}`);
+        if ((await rpc.call("system.state")) !== "READY") throw new Error("still starting");
+        return rpc;
+      } catch (error) {
+        rpc.close();
+        throw error;
+      }
     });
   }
 
@@ -93,7 +98,7 @@ class TrueNas {
   }
 
   close() {
-    this.#rpc.close();
+    this.#rpc?.close();
   }
 
   #login() {

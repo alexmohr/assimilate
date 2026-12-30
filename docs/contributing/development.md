@@ -176,6 +176,22 @@ echo borgbackup==2.0.0b25 | uv pip compile - --universal \
 
 The output goes into `.github/actions/setup-test-borg2/borg.txt`, below the license header. `build.txt` next to it holds what borg is built with, made the same way from `Cython`, `pkgconfig`, `setuptools`, `setuptools-scm` and `wheel`.
 
+## Test on a real TrueNAS
+
+`scripts/test-truenas.sh` installs TrueNAS from its ISO in a virtual machine and follows [TrueNAS](../truenas.md) and [A snapshot before each maintenance run](../append-only.md#a-snapshot-before-each-maintenance-run) on it. It takes the commands from those pages, so it fails when a page is wrong:
+
+```bash
+docker compose build server
+docker build -t assimilate-agent -f Dockerfile.agent .
+scripts/test-truenas.sh assimilate-server assimilate-agent /path/to/a/directory
+```
+
+It installs the server, the agent and a repository host as apps, backs up and restores a dataset, restarts TrueNAS, and has maintenance take ZFS snapshots with a user that can do nothing else. It then gets a repository back from such a snapshot.
+
+It needs QEMU, Docker, Node.js 22, 8 GB of memory and 20 GB of disk space. Without `/dev/kvm` it takes hours. The directory keeps the ISO and the installed system, so the next run with it starts from there; delete `machine/` in it to install again.
+
+CI runs the script in the `TrueNAS (real system)` job, on `main` and on pull requests that change a file listed in `.github/scripts/select-truenas-job.js`. The version of TrueNAS and the digest of its ISO are in the script. When you raise them, name the version in `docs/truenas.md` too.
+
 ## E2E tests
 
 Playwright tests live in `frontend/e2e/` and run against the demo environment.
@@ -316,6 +332,8 @@ pins. It leaves these to be changed by hand:
 - The cargo-deny version in `.github/workflows/advisories.yml`.
 - The binaries in `desktop/bundle.toml`; see
   [New borg-windows releases](#new-borg-windows-releases) for one of them.
+- The TrueNAS release in `scripts/test-truenas.sh`, see
+  [Test on a real TrueNAS](#test-on-a-real-truenas).
 - The borg 2 beta in `.github/actions/setup-test-borg2/`, see
   [Tests with a real borg](#tests-with-a-real-borg).
 - Every action in `.github/workflows/duplicate-code-check.yml`: its checkout of
@@ -355,7 +373,7 @@ attestation: someone has to read what the fork changed before it ships.
 
 ## CI runs and runner capacity
 
-GitHub runs a limited number of jobs at a time, and few of them on macOS. Eight
+GitHub runs a limited number of jobs at a time, and few of them on macOS. Nine
 things keep that capacity for runs that matter:
 
 - a pull request starts the Windows, agent package and desktop installer jobs only when
@@ -371,6 +389,8 @@ things keep that capacity for runs that matter:
   fails on `main`, `macos-failure-issues.yml` opens an issue labelled
   `macos failure`, adds later failures to it as comments, and closes it once the job
   passes on `main`. A job that never got a runner opens no issue;
+- a pull request installs TrueNAS and tests on it only when it changes something that
+  test uses (`.github/scripts/select-truenas-job.js`);
 - the nightly does without the macOS builds. The images don't wait for them. The
   Nightly release waits until they have ended, and is published without the files
   of one that failed or never got a runner. The run is still red, and

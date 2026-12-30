@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# The repository host of the TrueNAS test, as a custom app.
+services:
+  sshd:
+    image: assimilate-test-repository-host
+    restart: unless-stopped
+    ports:
+      - "2222:22"
+    volumes:
+      - type: bind
+        source: .
+        target: /mnt
+        bind:
+          create_host_path: false

@@ -34,7 +34,8 @@ jobs:
   # Which macOS, Windows and installer jobs this run needs. A pull request
   # starts only those whose inputs it changes, and the macOS ones only for a
   # macOS change or the label `macos builds`; `main` starts all of them. See
-  # .github/scripts/select-platform-jobs.js and select-macos-jobs.js.
+  # .github/scripts/select-platform-jobs.js, select-macos-jobs.js and
+  # select-truenas-job.js.
   changes:
     name: Select platform jobs
     runs-on: ubuntu-26.04
@@ -47,6 +48,7 @@ jobs:
       desktop: ${{ steps.select.outputs.desktop }}
       macos-agent: ${{ steps.select-macos.outputs.macos-agent }}
       macos-desktop: ${{ steps.select-macos.outputs.macos-desktop }}
+      truenas: ${{ steps.select-truenas.outputs.truenas }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -68,6 +70,16 @@ jobs:
         with:
           script: |
             await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/select-macos-jobs.js`).main({
+              github,
+              context,
+              core,
+            });
+      - name: Select the TrueNAS job
+        id: select-truenas
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/select-truenas-job.js`).main({
               github,
               context,
               core,
@@ -1079,7 +1091,7 @@ jobs:
   docker:
     name: Docker Compose (build + start)
     runs-on: ubuntu-26.04
-    needs: [build-agent]
+    needs: [changes, build-agent]
     # Spelled out so that skipped agent packages, which this job doesn't use,
     # can't skip it too.
     if: ${{ !cancelled() && needs.build-agent.result == 'success' }}
@@ -1095,7 +1107,7 @@ jobs:
       - name: Build images
         run: docker compose build
       - name: Build agent image
-        run: docker buildx build -f Dockerfile.agent .
+        run: docker buildx build --load --tag assimilate-agent:ci -f Dockerfile.agent .
       - name: Start services
         run: docker compose up -d postgres server
       - name: Wait for healthy
@@ -1123,9 +1135,60 @@ jobs:
           echo "Server responding OK"
       - name: Check the server cannot write to its own image
         run: docker compose exec -T --user assimilate server sh -s < scripts/check-server-image-tree.sh
+      - name: Save the images for the test on TrueNAS
+        if: needs.changes.outputs.truenas == 'true'
+        run: |
+          docker tag "$(docker compose images --quiet server)" assimilate-server:ci
+          docker save assimilate-server:ci assimilate-agent:ci | gzip -1 > "$RUNNER_TEMP/images.tar.gz"
+      - name: Upload the images
+        if: needs.changes.outputs.truenas == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: truenas-images
+          path: ${{ runner.temp }}/images.tar.gz
+          compression-level: 0
+          retention-days: 1
       - name: Show logs on failure
         if: failure()
         run: docker compose logs
+  # Installs TrueNAS in a virtual machine and follows docs/truenas.md and the
+  # TrueNAS part of docs/append-only.md on it, with the images of this commit.
+  truenas:
+    name: TrueNAS (real system)
+    runs-on: ubuntu-26.04
+    needs: [changes, docker]
+    if: ${{ !cancelled() && needs.docker.result == 'success' && needs.changes.outputs.truenas == 'true' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+      # The runner has a /dev/kvm that only root may use.
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils
+          sudo chmod 666 /dev/kvm
+      - name: Download the images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: truenas-images
+          path: ${{ runner.temp }}
+      - name: Load the images
+        run: |
+          docker load --input "$RUNNER_TEMP/images.tar.gz"
+          rm "$RUNNER_TEMP/images.tar.gz"
+      - name: Test on TrueNAS
+        run: scripts/test-truenas.sh assimilate-server:ci assimilate-agent:ci "$RUNNER_TEMP/truenas"
+      - name: Upload the logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: truenas-logs
+          path: ${{ runner.temp }}/truenas/machine/*.log
+          retention-days: 7
   # Runs the server's install.sh the way a user does: against a live server,
   # on a Debian 13 host (a container on the host network). The release agent
   # build is the one the script downloads, so this also runs it on Debian 13's
@@ -1178,7 +1241,7 @@ jobs:
   platform-jobs:
     name: Platform jobs
     runs-on: ubuntu-26.04
-    needs: [changes, windows, desktop-installers, desktop-installers-macos, build-agent, build-agent-macos]
+    needs: [changes, windows, desktop-installers, desktop-installers-macos, build-agent, build-agent-macos, truenas]
     # Not always(): that would keep a cancelled run waiting for a runner.
     if: ${{ !cancelled() }}
     steps:

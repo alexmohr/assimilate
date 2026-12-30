@@ -7,6 +7,7 @@ import type {
   ImportResultResponse,
   MetricsSettingsResponse,
   SettingsResponse,
+  SshCertificateAuthorityResponse,
   SshKeyRegeneratedResponse,
   SshPublicKeysResponse,
   SystemModeResponse,
@@ -68,6 +69,22 @@ export async function regenerateSshKey(): Promise<SshKeyRegeneratedResponse> {
 /** Replaces the admin key the server logs in to agent hosts with. */
 export async function regenerateAdminSshKey(): Promise<SshPublicKeysResponse> {
   const response = await apiClient.post<SshPublicKeysResponse>('/system/ssh-regenerate-admin-key')
+  return response.data
+}
+
+/** The authority that signs certificates for jobs, if the server has one yet. */
+export async function getSshCertificateAuthority(): Promise<SshCertificateAuthorityResponse> {
+  const response = await apiClient.get<SshCertificateAuthorityResponse>(
+    '/system/ssh-certificate-authority',
+  )
+  return response.data
+}
+
+/** Replaces the authority and has the hosts that take certificates trust it. */
+export async function regenerateSshCertificateAuthority(): Promise<SshCertificateAuthorityResponse> {
+  const response = await apiClient.post<SshCertificateAuthorityResponse>(
+    '/system/ssh-certificate-authority/regenerate',
+  )
   return response.data
 }
 

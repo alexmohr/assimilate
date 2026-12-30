@@ -56,6 +56,8 @@ mod first_message;
 mod host_policy;
 #[cfg(test)]
 mod incomplete_tests;
+#[cfg(test)]
+mod login_refused_tests;
 mod maintenance;
 mod notify;
 pub(crate) use self::notify::spawn_notification_dispatch;

@@ -13,7 +13,7 @@ The server backs itself up: its database, its SSH keys and its settings go on a 
 
 | In the archive | Content | Protected by |
 |----------------|---------|--------------|
-| `database.dump` | A `pg_dump` of the server's database: hosts, schedules, repositories, users, history. Login sessions are left out | borg's encryption |
+| `database.dump` | A `pg_dump` of the server's database: hosts, schedules, repositories, users, history. The key of the [certificate authority](append-only.md#a-certificate-for-each-job) is in it too, encrypted with the server's secret key. Login sessions are left out | borg's encryption |
 | `server.enc` | The SSH keys in `SSH_KEY_DIR`, the maintenance key included, and the server's settings that are not secret | borg's encryption, and once more the server's secret key |
 | `README.txt` | What the other two files are | borg's encryption |
 

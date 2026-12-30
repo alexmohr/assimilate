@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id, r.name FROM repos r\n         JOIN append_only_logins l\n           ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user\n         ORDER BY r.name, r.id",
+  "query": "SELECT r.id, r.name FROM repos r\n         JOIN append_only_logins l\n           ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user\n         WHERE NOT l.certificates\n         ORDER BY r.name, r.id",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "1a7259dc98cb8ced58f493f8d609a27856144bba6827a8d3f990cd37520bdff4"
+  "hash": "55923ebf8cb0641942bff631e6c4f58617d632cc758e8a1867b632f57dc181ae"
 }

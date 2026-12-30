@@ -160,6 +160,38 @@ test.describe('Append-only repositories', () => {
     await expect(panel.getByRole('alert')).toContainText('login of its own')
   })
 
+  test('agents can get a certificate for each job in place of the restricted key', async ({
+    page,
+  }) => {
+    await loginAsAdmin(page)
+    const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')
+    // Another test turns append-only off and on, which goes back to the key.
+    const reset = await page.request.put(`/api/repos/${vault}/append-only/certificates`, {
+      data: { enabled: false },
+    })
+    expect(reset.status()).toBe(200)
+    await page.goto(`/repos/${vault}?tab=settings&section=append-only`)
+    await page.waitForLoadState('networkidle')
+
+    const pane = page.locator('.settings-pane')
+    const toggle = pane.getByRole('switch', { name: 'Certificate for each job' })
+    await expect(toggle).not.toBeChecked()
+    await toggle.click()
+
+    // The host accepted a certificate and then refused the key without one.
+    await expect(toggle).toBeChecked()
+    await expect(pane.locator('.check-ok')).toHaveCount(3)
+    await expect(pane).toContainText('Host refuses the backup key without a certificate')
+    await pane.getByRole('button', { name: 'Show the lines' }).click()
+    const line = pane.locator('.detail-pre').first()
+    await expect(line).toContainText('cert-authority,restrict ssh-ed25519 ')
+
+    // The System page shows the same line.
+    const trusted = (await line.textContent())?.trim() ?? ''
+    const authority = await page.request.get('/api/system/ssh-certificate-authority')
+    expect(await authority.json()).toEqual({ authorized_keys_line: trusted, failed_repos: [] })
+  })
+
   test('the maintenance schedule is validated and saved', async ({ page }) => {
     await loginAsAdmin(page)
     const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')

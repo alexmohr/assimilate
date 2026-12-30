@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ssh_certificate_authority (singleton, private_key_encrypted) VALUES (TRUE, $1) ON CONFLICT (singleton) DO UPDATE SET private_key_encrypted = EXCLUDED.private_key_encrypted, created_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c3d5cc25244b781b722076c84b685c190782bec4d3beb4c0774250398a899a6c"
+}

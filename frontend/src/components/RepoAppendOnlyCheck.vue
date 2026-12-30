@@ -16,6 +16,8 @@ import type { AppendOnlyCheckResponse } from '../types/generated'
  */
 const props = defineProps<{
   check: AppendOnlyCheckResponse | null
+  /** Whether agents log in with a certificate instead of the restricted key. */
+  certificates?: boolean
   busy: boolean
 }>()
 
@@ -31,7 +33,11 @@ const rows = computed<CheckRow[]>(() =>
   props.check === null
     ? []
     : [
-        { key: 'backup', ok: props.check.backup_key_ok, label: 'Backup key reaches borg' },
+        {
+          key: 'backup',
+          ok: props.check.backup_key_ok,
+          label: props.certificates ? 'A certificate reaches borg' : 'Backup key reaches borg',
+        },
         {
           key: 'maintenance',
           ok: props.check.maintenance_key_ok,
@@ -40,7 +46,9 @@ const rows = computed<CheckRow[]>(() =>
         {
           key: 'restriction',
           ok: props.check.restriction_in_place,
-          label: "Host's authorized_keys restricts the backup key to append-only",
+          label: props.certificates
+            ? 'Host refuses the backup key without a certificate'
+            : "Host's authorized_keys restricts the backup key to append-only",
         },
       ],
 )
@@ -97,10 +105,20 @@ const rows = computed<CheckRow[]>(() =>
     >
       {{ check.error }}
     </div>
-    <p class="field-hint check-note">
+    <p
+      v-if="!certificates"
+      class="field-hint check-note"
+    >
       The restriction line is read from the host's authorized_keys. borg cannot report whether a
       connection is append-only, so this does not prove borg refuses deletions. Each maintenance run
       compares borg's archive list with Assimilate's and stops if anything vanished.
+    </p>
+    <p
+      v-else
+      class="field-hint check-note"
+    >
+      The certificate's command is proven: the host ran it in place of another one. Each maintenance
+      run and each backup the host refuses checks again.
     </p>
   </div>
 </template>

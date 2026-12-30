@@ -35,6 +35,7 @@ import JobLimitSetting from '../components/JobLimitSetting.vue'
 import LoadError from '../components/LoadError.vue'
 import MetricsSettingsPanel from '../components/MetricsSettingsPanel.vue'
 import SettingsRail, { type SettingsSections } from '../components/SettingsRail.vue'
+import SshCertificateAuthority from '../components/SshCertificateAuthority.vue'
 import SshHostKeyScanPanel from '../components/SshHostKeyScanPanel.vue'
 import SshKeyRotationNotice from '../components/SshKeyRotationNotice.vue'
 import SsoSettingsPanel from '../components/SsoSettingsPanel.vue'
@@ -712,6 +713,8 @@ const section = ref<SystemSection>('version')
               </button>
             </div>
           </section>
+
+          <SshCertificateAuthority />
 
           <section
             class="ssh-key"

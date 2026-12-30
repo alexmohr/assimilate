@@ -58,6 +58,18 @@ pub struct SshKeyRegeneratedResponse {
     pub append_only_repos: Vec<RepoRef>,
 }
 
+/// The server's SSH certificate authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct SshCertificateAuthorityResponse {
+    /// The `authorized_keys` line hosts trust it with. `None` until the first
+    /// login is switched to certificates.
+    pub authorized_keys_line: Option<String>,
+    /// Repositories whose host could not be switched to a new authority. Each
+    /// needs **Reapply** before its backups work again.
+    pub failed_repos: Vec<RepoRef>,
+}
+
 /// Outcome of classifying a single inbound WebSocket frame in an
 /// SSH-forwarding relay loop: forward a binary payload, ignore an unrelated
 /// frame type, or stop relaying (close frame, read error, or anything else
@@ -228,17 +240,17 @@ fn rsh_word(word: &str) -> String {
     }
 }
 
-/// The option that makes `ssh` read the `known_hosts` file at `path`. `ssh`
-/// splits its value at spaces outside double quotes and gives a backslash a
-/// meaning, so Windows' separator is written as `/`, which it takes too.
-fn known_hosts_option(path: &Path) -> String {
+/// The option `name` that makes `ssh` read the file at `path`. `ssh` splits
+/// its value at spaces outside double quotes and gives a backslash a meaning,
+/// so Windows' separator is written as `/`, which it takes too.
+fn file_option(name: &str, path: &Path) -> String {
     let path = path
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/");
     let option = if path.contains(' ') {
-        format!("UserKnownHostsFile=\"{path}\"")
+        format!("{name}=\"{path}\"")
     } else {
-        format!("UserKnownHostsFile={path}")
+        format!("{name}={path}")
     };
     rsh_word(&option)
 }
@@ -271,9 +283,16 @@ pub fn borg_rsh_with_known_hosts(path: &Path) -> String {
         "-o ServerAliveInterval=15",
         "-o ServerAliveCountMax=3",
         "-o ConnectTimeout=30",
-        &format!("-o {}", known_hosts_option(path)),
+        &format!("-o {}", file_option("UserKnownHostsFile", path)),
     ]
     .join(" ")
+}
+
+/// The `--rsh` command line `rsh` with the certificate file at `path`, which
+/// `ssh` uses with whichever key it is for.
+#[must_use]
+pub fn with_certificate(rsh: &str, path: &Path) -> String {
+    format!("{rsh} -o {}", file_option("CertificateFile", path))
 }
 
 /// Formats `host` as it should appear in a `known_hosts` file entry: the
@@ -504,6 +523,16 @@ mod tests {
             ssh.ends_with(r#" -o 'UserKnownHostsFile="/home/jo'\''s pc/known hosts"'"#),
             "{ssh}"
         );
+    }
+
+    #[test]
+    fn a_certificate_is_one_more_option() {
+        assert_eq!(
+            with_certificate("ssh -p 1", Path::new("/tmp/3-cert.pub")),
+            "ssh -p 1 -o CertificateFile=/tmp/3-cert.pub"
+        );
+        let spaced = with_certificate("ssh", Path::new("/tmp/a b"));
+        assert_eq!(spaced, r#"ssh -o 'CertificateFile="/tmp/a b"'"#);
     }
 
     /// borg would drop a bare backslash, and look for another file.

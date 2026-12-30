@@ -562,3 +562,32 @@ async fn an_undecryptable_offsite_copy_key_names_its_repository(pool: PgPool) {
         "{error}"
     );
 }
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn the_certificate_authority_moves_to_the_current_key(pool: PgPool) {
+    use crate::ssh::certificates::Authority;
+
+    let authority = Authority::generate().unwrap();
+    authority.store(&pool, &previous()).await.unwrap();
+
+    for _ in 0..2 {
+        rotate_stored_secrets(&pool, &keys()).await.unwrap();
+        let rotated = Authority::load(&pool, &current()).await.unwrap();
+        assert_eq!(rotated.public_key(), authority.public_key());
+    }
+
+    let foreign = key(b"some other server");
+    authority.store(&pool, &foreign).await.unwrap();
+    let error = rotate_stored_secrets(&pool, &keys()).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            SecretRotationError::Undecryptable {
+                kind: StoredSecretKind::CertificateAuthorityKey,
+                owner,
+            } if owner == "the SSH certificate authority"
+        ),
+        "{error}"
+    );
+}

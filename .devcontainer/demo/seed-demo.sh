@@ -2751,6 +2751,14 @@ case "$SNAPSHOT_TAKEN" in
         ;;
 esac
 
+# Its agents get a certificate for each job; vault-media's keep the restricted
+# key, so the demo shows both.
+VAULT_CERTIFICATES=$(api PUT "/api/repos/$VAULT_ID/append-only/certificates" '{"enabled": true}')
+if [ "$(jq -r '.setup_failure == null and .certificate_authority != null' <<< "$VAULT_CERTIFICATES")" != "true" ]; then
+    echo "expected certificates to be on for vault-offsite, the server said: $VAULT_CERTIFICATES" >&2
+    exit 1
+fi
+
 # One deletion waiting for maintenance, and a short history, so the pending
 # deletions and recent runs tables have rows. The oldest archive is the one
 # queued, as a retention-style cleanup would.

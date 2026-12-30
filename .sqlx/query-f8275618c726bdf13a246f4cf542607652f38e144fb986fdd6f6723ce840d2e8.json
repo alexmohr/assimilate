@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT repo_host_id, ssh_user, installed_at, checked_at, backup_key_ok, maintenance_key_ok, restriction_in_place, check_error\n         FROM append_only_logins WHERE repo_host_id = $1 AND ssh_user = $2",
+  "query": "SELECT repo_host_id, ssh_user, installed_at, checked_at, backup_key_ok, maintenance_key_ok, restriction_in_place, check_error, certificates\n         FROM append_only_logins WHERE repo_host_id = $1 AND ssh_user = $2",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,17 @@
             "name": "check_error"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "certificates",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "append_only_logins",
+            "name": "certificates"
+          }
+        }
       }
     ],
     "parameters": {
@@ -106,8 +117,9 @@
       true,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "9b971f1e249a9897c83b4155b10641976ed76c6e3c7ff3f8f7eba04cf2572d05"
+  "hash": "f8275618c726bdf13a246f4cf542607652f38e144fb986fdd6f6723ce840d2e8"
 }

@@ -67,6 +67,8 @@ pub mod schedule_pause;
 pub mod server_backup;
 /// Server-level quota database queries.
 pub mod server_quota;
+/// The server's SSH certificate authority.
+pub mod ssh_ca;
 /// The SSH host key pinned for each host and port.
 pub mod ssh_host_keys;
 /// Scheduled summary reports: when each channel sends one, and what is in it.

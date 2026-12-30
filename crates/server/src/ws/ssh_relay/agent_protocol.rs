@@ -27,6 +27,17 @@ const SSH_AGENT_FAILURE: u8 = 5;
 /// `SSH_AGENT_SUCCESS`, the agent's generic "done" reply.
 const SSH_AGENT_SUCCESS: u8 = 6;
 
+/// `SSH_AGENT_IDENTITIES_ANSWER`, the reply that lists the keys.
+pub const IDENTITIES_ANSWER: u8 = 12;
+
+/// `SSH_AGENTC_SIGN_REQUEST`.
+pub const SIGN_REQUEST: u8 = 13;
+
+/// A message of `message_type` with `body` after it, its length in front.
+pub fn encode(message_type: u8, body: &[u8]) -> Vec<u8> {
+    super::wire::string(&[&[message_type], body].concat())
+}
+
 /// The reply the relay sends for a request it refuses: a one-byte
 /// `SSH_AGENT_FAILURE` message.
 pub const FAILURE_REPLY: [u8; 5] = [0, 0, 0, 1, SSH_AGENT_FAILURE];
@@ -57,7 +68,7 @@ impl From<u8> for AgentRequest {
     fn from(message_type: u8) -> Self {
         match message_type {
             11 => Self::RequestIdentities,
-            13 => Self::SignRequest,
+            SIGN_REQUEST => Self::SignRequest,
             27 => Self::Extension,
             other => Self::Refused(other),
         }

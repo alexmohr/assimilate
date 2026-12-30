@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.repo_host_id, h.ssh_host_key, l.ssh_user FROM append_only_logins l\n         JOIN repo_hosts h ON h.id = l.repo_host_id\n         WHERE l.certificates ORDER BY l.repo_host_id, l.ssh_user",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_host_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "append_only_logins",
+            "name": "repo_host_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ssh_host_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "ssh_host_key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ssh_user",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "append_only_logins",
+            "name": "ssh_user"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "389ca379c7a912ef6fbc0f83bc74adfe52e4909549a5823835ff5ae309831604"
+}

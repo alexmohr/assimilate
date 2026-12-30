@@ -11,6 +11,7 @@ import {
   getAppendOnlyStatus,
   reapplyAppendOnly,
   setAppendOnly,
+  setAppendOnlyCertificates,
 } from '../api/appendOnly'
 import { extractError } from '../utils/error'
 import { useToast } from '../composables/useToast'
@@ -57,6 +58,8 @@ const retryAction = ref<SetupAction>('enable')
 
 const maintenanceRunning = computed<boolean>(() => props.currentOp?.kind === 'maintenance')
 
+const certificates = computed<boolean>(() => status.value?.certificate_authority != null)
+
 const needsPassword = computed<boolean>(() => status.value?.setup_failure?.needs_password === true)
 
 // A reload that was started before an action finished may resolve after it
@@ -79,34 +82,53 @@ async function load(silent: boolean): Promise<void> {
   }
 }
 
-async function perform(action: SetupAction, password: string | null): Promise<void> {
+/** Sends `request`, which changes the host, and reports `done` if it did. */
+async function change(
+  request: () => Promise<AppendOnlyStatusResponse>,
+  done: string,
+): Promise<void> {
   busy.value = true
   actionError.value = null
-  retryAction.value = action
   try {
-    const next =
-      action === 'reapply'
-        ? await reapplyAppendOnly(props.repo.id, { password })
-        : await setAppendOnly(props.repo.id, { enabled: action === 'enable', password })
+    const next = await request()
     status.value = next
     generation++
-    if (next.setup_failure === null) {
-      toastSuccess(
-        action === 'reapply'
-          ? 'Keys written again.'
-          : action === 'enable'
-            ? 'Append-only is on.'
-            : 'Append-only is off.',
-      )
-    }
     // A failed setup changed nothing on the host, so the parent has nothing to refetch.
-    if (next.setup_failure === null) emit('changed')
+    if (next.setup_failure === null) {
+      toastSuccess(done)
+      emit('changed')
+    }
   } catch (e: unknown) {
     // A 409 lands here too: turning it off while deletions are queued.
     actionError.value = extractError(e)
   } finally {
     busy.value = false
   }
+}
+
+function perform(action: SetupAction, password: string | null): Promise<void> {
+  retryAction.value = action
+  return change(
+    () =>
+      action === 'reapply'
+        ? reapplyAppendOnly(props.repo.id, { password })
+        : setAppendOnly(props.repo.id, { enabled: action === 'enable', password }),
+    action === 'reapply'
+      ? 'Keys written again.'
+      : action === 'enable'
+        ? 'Append-only is on.'
+        : 'Append-only is off.',
+  )
+}
+
+function toggleCertificates(enabled: boolean): Promise<void> {
+  // A host that wants a password here has lost the maintenance key's line,
+  // which Reapply writes again.
+  retryAction.value = 'reapply'
+  return change(
+    () => setAppendOnlyCertificates(props.repo.id, { enabled }),
+    enabled ? 'Agents log in with certificates.' : 'Agents log in with the restricted key.',
+  )
 }
 
 function toggle(enabled: boolean): Promise<void> {
@@ -231,6 +253,19 @@ onMessage('RepoOpChanged', (payload) => {
 
       <template v-if="status.enabled">
         <div class="group-label">Keys on {{ status.login.ssh_host }}</div>
+        <div class="pane-rows">
+          <PaneRow
+            title="Certificate for each job"
+            hint="Agents log in with a certificate that lasts minutes and opens only their job's repositories. The host then refuses the key alone"
+          >
+            <ToggleSwitch
+              :model-value="certificates"
+              :disabled="busy"
+              label="Certificate for each job"
+              @update:model-value="toggleCertificates"
+            />
+          </PaneRow>
+        </div>
         <RepoAppendOnlyKeys
           :status="status"
           :busy="busy"
@@ -238,6 +273,7 @@ onMessage('RepoOpChanged', (payload) => {
         />
         <RepoAppendOnlyCheck
           :check="status.check"
+          :certificates="certificates"
           :busy="checking"
           @check="runCheck"
         />

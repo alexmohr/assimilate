@@ -29,6 +29,11 @@ export type AppendOnlyStatusResponse = {
    */
   check: AppendOnlyCheckResponse | null;
   /**
+   * The certificate authority the host trusts. `None` while the host
+   * restricts the agents' key itself instead.
+   */
+  certificate_authority: AppendOnlyKeyResponse | null;
+  /**
    * The key the agents use.
    */
   backup_key: AppendOnlyKeyResponse;

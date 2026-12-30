@@ -20,7 +20,10 @@ use tracing::{info, warn};
 use super::{
     KeyRole, SshClientHandler, SshError,
     authorized_keys::{self, AuthorizedKeysError, Restriction},
-    connect_as, connect_with_password_pinned, keys, open_sftp, write_and_close,
+    certificates::CertificateError,
+    connect_as, connect_with_password_pinned,
+    host_certificates::ClockDifference,
+    keys, open_sftp, write_and_close,
 };
 
 const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
@@ -66,6 +69,30 @@ pub enum SetupError {
          password is needed once"
     )]
     NeedsPassword,
+    /// A certificate could not be signed.
+    #[error(transparent)]
+    Certificate(#[from] CertificateError),
+    /// The host trusts the authority's line but refuses its certificate.
+    #[error(
+        "the host refuses the certificate: its SSH server does not support certificates, or does \
+         not allow them for this login; stay with the restricted key there"
+    )]
+    CertificateRejected,
+    /// The host refuses the certificate because its clock is off.
+    #[error("{0}")]
+    HostClock(ClockDifference),
+    /// The host let a command through that the certificate does not allow.
+    #[error(
+        "the host does not enforce the command in the certificate, so a certificate would open a \
+         shell there; stay with the restricted key"
+    )]
+    CommandNotForced,
+    /// The agents' key still gets in without a certificate.
+    #[error(
+        "the host still accepts the key the agents use after its line was removed, so another \
+         file or setting there lets it in; authorized_keys was put back as it was"
+    )]
+    BackupKeyStillAccepted,
 }
 
 impl SetupError {
@@ -126,6 +153,14 @@ pub struct KeysEdit {
     editor: KeyRole,
 }
 
+impl KeysEdit {
+    /// Whether the login took certificates before the change.
+    #[must_use]
+    pub fn had_certificates(&self) -> bool {
+        authorized_keys::trusts_some_ca(&self.before)
+    }
+}
+
 /// What a connection check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckResult {
@@ -140,7 +175,7 @@ pub struct CheckResult {
     pub error: Option<String>,
 }
 
-async fn timed<T, E>(fut: impl Future<Output = Result<T, E>>) -> Result<T, SetupError>
+pub(super) async fn timed<T, E>(fut: impl Future<Output = Result<T, E>>) -> Result<T, SetupError>
 where
     SetupError: From<E>,
 {
@@ -154,13 +189,13 @@ where
 /// stalls instead of failing would otherwise hold the login's lock, and for
 /// turning append-only off every sibling repository's, until the server
 /// restarted.
-async fn bounded<T>(fut: impl Future<Output = T>) -> Result<T, SetupError> {
+pub(super) async fn bounded<T>(fut: impl Future<Output = T>) -> Result<T, SetupError> {
     tokio::time::timeout(HOST_TIMEOUT, fut)
         .await
         .map_err(|_| SetupError::Timeout)
 }
 
-async fn connect_role(
+pub(super) async fn connect_role(
     role: KeyRole,
     login: Login<'_>,
 ) -> Result<russh::client::Handle<SshClientHandler>, SetupError> {
@@ -174,7 +209,7 @@ async fn connect_role(
     .await
 }
 
-async fn read_authorized_keys(sftp: &SftpSession) -> Result<String, SetupError> {
+pub(super) async fn read_authorized_keys(sftp: &SftpSession) -> Result<String, SetupError> {
     bounded(read_authorized_keys_unbounded(sftp)).await?
 }
 
@@ -198,7 +233,7 @@ async fn read_authorized_keys_unbounded(sftp: &SftpSession) -> Result<String, Se
 /// `SftpSession::write` opens a file for writing only: it neither creates a
 /// missing file nor truncates an existing one, so a shorter text would leave
 /// the end of the old one behind. `create` does both.
-async fn put(sftp: &SftpSession, path: &str, bytes: &[u8]) -> Result<(), SetupError> {
+pub(super) async fn put(sftp: &SftpSession, path: &str, bytes: &[u8]) -> Result<(), SetupError> {
     bounded(put_unbounded(sftp, path, bytes)).await??;
     Ok(())
 }
@@ -213,7 +248,10 @@ async fn put_unbounded(sftp: &SftpSession, path: &str, bytes: &[u8]) -> Result<(
         .map_err(|e| SshError::Sftp(format!("failed to save {path}: {e}")))
 }
 
-async fn write_authorized_keys(sftp: &SftpSession, text: &str) -> Result<(), SetupError> {
+pub(super) async fn write_authorized_keys(
+    sftp: &SftpSession,
+    text: &str,
+) -> Result<(), SetupError> {
     if let Err(e) = bounded(sftp.create_dir(".ssh")).await?.as_ref() {
         tracing::debug!(error = %e, "sftp create_dir .ssh failed (may already exist)");
     }
@@ -229,7 +267,7 @@ async fn write_authorized_keys(sftp: &SftpSession, text: &str) -> Result<(), Set
 /// Writes `text` back after a write failed, which can leave the file empty:
 /// SFTP truncates it before writing. A failure here is logged, since the
 /// first state of the file is in [`BACKUP_COPY`].
-async fn put_back(sftp: &SftpSession, text: &str, why: &str) {
+pub(super) async fn put_back(sftp: &SftpSession, text: &str, why: &str) {
     if let Err(e) = write_authorized_keys(sftp, text).await {
         warn!(error = %e, "could not put authorized_keys back after {why}");
     }
@@ -349,37 +387,10 @@ async fn enable_steps(
     // the host.
     let restricted_line = authorized_keys::restricted_line(&backup, login.remote_borg, repo_paths)?;
 
-    let (entry, entry_sftp, entered_with_maintenance_key) = editor(login, access).await?;
-
-    let original = read_authorized_keys(&entry_sftp).await?;
-    keep_first_copy(&entry_sftp, &original).await;
-
-    if !entered_with_maintenance_key {
-        if let Err(e) = write_authorized_keys(
-            &entry_sftp,
-            &authorized_keys::with_maintenance_key(&original, &maintenance),
-        )
-        .await
-        {
-            put_back(
-                &entry_sftp,
-                &original,
-                "the maintenance key was not written",
-            )
-            .await;
-            return Err(e);
-        }
-        if let Err(e) = connect_role(KeyRole::Maintenance, login).await {
-            put_back(&entry_sftp, &original, "the maintenance key was rejected").await;
-            return Err(rejected_if_refused(e, SetupError::MaintenanceKeyRejected));
-        }
-    }
-    drop(entry_sftp);
-    drop(entry);
+    let original = install_maintenance_key(login, access, &maintenance).await?;
 
     // From here on the maintenance key does the editing.
-    let session = connect_role(KeyRole::Maintenance, login).await?;
-    let sftp = timed(open_sftp(&session)).await?;
+    let (_session, sftp) = editing_session(login).await?;
     let current = read_authorized_keys(&sftp).await?;
     let restricted = authorized_keys::with_restricted_line(
         &authorized_keys::with_maintenance_key(&current, &maintenance),
@@ -405,6 +416,53 @@ async fn enable_steps(
         after: restricted,
         editor: KeyRole::Maintenance,
     })
+}
+
+/// A session with the maintenance key and an SFTP channel on it, for editing
+/// the file. The session is returned too, since dropping it closes the channel.
+pub(super) async fn editing_session(
+    login: Login<'_>,
+) -> Result<(russh::client::Handle<SshClientHandler>, SftpSession), SetupError> {
+    let session = connect_role(KeyRole::Maintenance, login).await?;
+    let sftp = timed(open_sftp(&session)).await?;
+    Ok((session, sftp))
+}
+
+/// Puts the maintenance key on the host and proves it, unless the host accepts
+/// it already. Returns the file as it was before.
+pub(super) async fn install_maintenance_key(
+    login: Login<'_>,
+    access: Access<'_>,
+    maintenance: &PublicKey,
+) -> Result<String, SetupError> {
+    let (entry, entry_sftp, entered_with_maintenance_key) = editor(login, access).await?;
+
+    let original = read_authorized_keys(&entry_sftp).await?;
+    keep_first_copy(&entry_sftp, &original).await;
+
+    if !entered_with_maintenance_key {
+        if let Err(e) = write_authorized_keys(
+            &entry_sftp,
+            &authorized_keys::with_maintenance_key(&original, maintenance),
+        )
+        .await
+        {
+            put_back(
+                &entry_sftp,
+                &original,
+                "the maintenance key was not written",
+            )
+            .await;
+            return Err(e);
+        }
+        if let Err(e) = connect_role(KeyRole::Maintenance, login).await {
+            put_back(&entry_sftp, &original, "the maintenance key was rejected").await;
+            return Err(rejected_if_refused(e, SetupError::MaintenanceKeyRejected));
+        }
+    }
+    drop(entry_sftp);
+    drop(entry);
+    Ok(original)
 }
 
 /// Takes append-only away: the agents' key is a plain line again and the

@@ -290,7 +290,16 @@ fn test_known_hosts_dir() -> PathBuf {
 
 /// Path of the pinned `known_hosts` file for `repo_id`, without writing it.
 fn pinned_known_hosts_path(repo_id: i64) -> PathBuf {
-    pinned_known_hosts_dir().join(format!("repo-{repo_id}"))
+    pinned_known_hosts_dir().join(pinned_known_hosts_name(repo_id))
+}
+
+fn pinned_known_hosts_name(repo_id: i64) -> String {
+    format!("repo-{repo_id}")
+}
+
+/// The file name of the certificate the server's borg uses for `repo_id`.
+pub(crate) fn repo_certificate_name(repo_id: i64) -> String {
+    format!("repo-{repo_id}-cert.pub")
 }
 
 /// Creates [`pinned_known_hosts_dir`] and hardens its permissions, skipping
@@ -345,14 +354,23 @@ pub async fn write_pinned_known_hosts(
     port: u16,
     host_key: &str,
 ) -> Result<PathBuf, SshError> {
-    let dir = ensure_pinned_known_hosts_dir().await?;
+    let content = format!("{} {host_key}\n", shared::ssh::known_hosts_host(host, port));
+    write_repo_file(&pinned_known_hosts_name(repo_id), &content).await
+}
 
-    let path = pinned_known_hosts_path(repo_id);
+/// Writes `content` to the file `name` next to the pinned `known_hosts`
+/// files, private to the server and in one step, and returns where.
+///
+/// # Errors
+///
+/// Returns [`SshError::Io`] if the directory or file cannot be written.
+pub(crate) async fn write_repo_file(name: &str, content: &str) -> Result<PathBuf, SshError> {
+    let dir = ensure_pinned_known_hosts_dir().await?;
+    let path = dir.join(name);
     let tmp_path = dir.join(format!(
-        "repo-{repo_id}.tmp-{}",
+        "{name}.tmp-{}",
         crate::api::helpers::generate_random_hex(8)
     ));
-    let content = format!("{} {host_key}\n", shared::ssh::known_hosts_host(host, port));
 
     tokio::fs::write(&tmp_path, content).await?;
     #[cfg(unix)]
@@ -370,21 +388,26 @@ async fn set_permissions(path: &std::path::Path, mode: u32) -> Result<(), SshErr
         .map_err(SshError::from)
 }
 
-/// Removes the pinned `known_hosts` file for `repo_id`, if one was ever
-/// written. Best-effort: a missing file is not an error, and any other
+/// Removes the pinned `known_hosts` file and the certificate for `repo_id`, if
+/// one was ever written. Best-effort: a missing file is not an error, and any other
 /// failure is only logged, not propagated - this runs as part of repository
 /// deletion, where leaving a stale pinned-key file behind is a minor
 /// disk-space leak, not a reason to fail the deletion itself.
 pub async fn remove_pinned_known_hosts(repo_id: i64) {
-    let path = pinned_known_hosts_path(repo_id);
-    if let Err(e) = tokio::fs::remove_file(&path).await
+    remove_repo_file(&pinned_known_hosts_path(repo_id)).await;
+    remove_repo_file(&pinned_known_hosts_dir().join(repo_certificate_name(repo_id))).await;
+}
+
+/// Removes the file at `path`; a missing one is fine, any other failure is
+/// logged.
+pub(crate) async fn remove_repo_file(path: &std::path::Path) {
+    if let Err(e) = tokio::fs::remove_file(path).await
         && e.kind() != std::io::ErrorKind::NotFound
     {
         warn!(
-            repo_id,
             error = %e,
             path = %path.display(),
-            "failed to remove pinned SSH known_hosts file"
+            "failed to remove a repository's SSH file"
         );
     }
 }
@@ -1952,6 +1975,11 @@ pub mod append_only;
 pub mod authorized_keys;
 /// Regenerating the server's backup key and reloading the SSH agent with it.
 pub mod backup_key;
+/// The server's certificate authority, and the certificates it signs.
+pub mod certificates;
+/// Switching an append-only login between the restricted key and
+/// certificates.
+pub mod host_certificates;
 /// The SSH host key pinned for each host and port the server logs in to.
 pub mod host_keys;
 /// The server's maintenance and admin keys.
@@ -1972,6 +2000,8 @@ mod stand_in;
 pub(crate) mod append_only_tests;
 #[cfg(test)]
 pub(crate) mod deploy_tests;
+#[cfg(test)]
+mod host_certificates_tests;
 
 #[cfg(test)]
 #[allow(

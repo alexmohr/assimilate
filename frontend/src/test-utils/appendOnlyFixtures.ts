@@ -30,6 +30,7 @@ const STATUS: AppendOnlyStatusResponse = {
     fingerprint: 'SHA256:backupfp',
     authorized_keys_line: 'command="borg serve --append-only",restrict ssh-ed25519 AAAAbackup',
   },
+  certificate_authority: null,
   maintenance_key: {
     fingerprint: 'SHA256:maintfp',
     authorized_keys_line: 'ssh-ed25519 AAAAmaintenance assimilate-maintenance',

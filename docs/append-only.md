@@ -128,6 +128,62 @@ Adding a repository on a login that is append-only rewrites the restriction with
 
 The restriction names the repository key, so [regenerating it](ssh-agent-forwarding.md#regenerating-the-repository-key) leaves the host letting in only the old one, and backups fail. The **System** page lists every append-only repository after a regeneration; choose **Reapply** on each to write the restriction for the new key. The old key's line stays on the host until you remove it.
 
+## A certificate for each job
+
+With the restriction alone, the agents' key opens every repository of the login, for as long as its line is in the file. Turn on **Certificate for each job** under **Settings → Append-only** to have the host refuse that key and accept only short-lived SSH certificates that the server signs. It is off until an admin turns it on, and covers the login like append-only itself.
+
+The host's `authorized_keys` then holds one line for the agents, which never changes when repositories come and go:
+
+```text
+cert-authority,restrict ssh-ed25519 AAAA... assimilate-ca
+```
+
+While a job runs, the [relay](ssh-agent-forwarding.md#certificates-for-a-job) offers the agent's `ssh` a certificate that
+
+- forces `borg serve --append-only` with the borg of the host's provider, and one `--restrict-to-repository` for each repository of the jobs that agent is running on that login, and no other repository;
+- names the repository's SSH user as its only principal, and allows no terminal and no forwarding;
+- starts five minutes in the past and ends five minutes after it was signed. The host checks this at login, so a longer backup is not cut off.
+
+Without a job there is no certificate. The server's own borg, for syncing, listing and restoring, uses a certificate for the one repository it works on. Maintenance keeps using the maintenance key.
+
+### Turning certificates on and off
+
+The server changes the host in an order that lets nobody get locked out, and running jobs keep working:
+
+1. It adds the `cert-authority,restrict` line, logs in with a certificate, and makes sure the host runs the certificate's command in place of another one.
+2. Only then does the relay start to offer certificates, and only then does the server take every form of the agents' key out of the file.
+3. It makes sure the host now refuses the key alone.
+
+If a step fails, the file is put back as it was, the login stays with the restricted key, and the section says why:
+
+| Message | Reason |
+|---------|--------|
+| **The host refuses the certificate** | Its SSH server does not support them, such as Dropbear, or does not read `cert-authority` lines. Stay with the restricted key |
+| **The clocks differ** | The host's clock is five minutes or more off the server's. Set it, for example with NTP, and try again |
+| **The host does not enforce the command** | A certificate would open a shell there. Stay with the restricted key |
+| **The host still accepts the key** | The key is also trusted somewhere Assimilate does not manage, such as another `AuthorizedKeysFile` |
+
+Turning the switch off restricts the key again as before, and then removes the authority's line. Turning append-only off does both.
+
+### When the key gets in again
+
+Somebody may put the agents' key back on the host, for example by restoring an old `authorized_keys`. The server looks for that after each maintenance run, after each backup the host refused, and on **Check now**. If the host accepts the key alone again, the file holds it, or the authority's line is gone, the check says so and the [activity log](activity.md) gets a security event. **Reapply** puts it right. The relay does not sign a login with the key alone in the meantime.
+
+### The certificate authority
+
+The server creates one authority of its own the first time a login switches. Its private key is stored in the database, encrypted like the repository passphrases, and is never put into an SSH agent. It is therefore part of a database dump and of a [server backup](server-backup.md), and is encrypted again when the [secret key is rotated](configuration.md#rotating-the-secret-key).
+
+**Regenerate** next to **Certificate authority** on the **System** page replaces it. Each host trusts the new one next to the old one first, so no job is refused in between. A host that could not be reached is listed with a link: its backups fail until **Reapply**, and it trusts the old authority until then. [Regenerating the repository key](ssh-agent-forwarding.md#regenerating-the-repository-key) needs no **Reapply** on a login that takes certificates.
+
+### What a certificate does not stop
+
+- During its job, a compromised machine can read that job's repository and add data to it, and can ask for deletes. borg 1.x accepts those over an append-only connection and keeps the data until something writes with full access, which is why [maintenance looks first](#when-archives-vanish).
+- A connection that is open stays open after the job and after the certificate has run out.
+- Whoever controls the Assimilate server can sign certificates and holds the maintenance key.
+
+!!! note "What has been tested"
+    Certificates are tested against OpenSSH. A Hetzner Storage Box accepted a certificate with a forced command in a trial by hand, but the switch itself has not been run against a real one, nor against a box's main account or rsync.net. A host that does not take part is refused at step 1 and stays as it was. BorgBase does not let you edit `authorized_keys`, so certificates are not available there.
+
 ## Connection check
 
 **Check now** tries both keys against the host and reads its `authorized_keys`:
@@ -136,7 +192,7 @@ The restriction names the repository key, so [regenerating it](ssh-agent-forward
 |--------|---------|
 | **Backup key** | The key the agents use is accepted |
 | **Maintenance key** | The maintenance key is accepted |
-| **Restriction in place** | The file restricts the backup key to append-only access for exactly the login's repositories, through the provider's borg, and does not hold the key without the restriction as well |
+| **Restriction in place** | With [certificates](#a-certificate-for-each-job): the host refuses the agents' key alone, and the file trusts the authority and does not hold the key. Without them: the file restricts the backup key to append-only access for exactly the login's repositories, through the provider's borg, and does not hold the key without the restriction as well |
 
 If the file also holds the backup key without the restriction, as another line or in RFC 4716 format, the check says so. Select **Reapply** to remove that copy.
 
@@ -363,6 +419,7 @@ Turn off **Append-only**. The server logs in with the maintenance key, makes the
 | `GET` / `PUT` | `/api/repos/{repo_id}/append-only` | Get the state, or turn it on or off for the repository's login (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/check` | Try both keys and read the host's `authorized_keys` |
 | `POST` | `/api/repos/{repo_id}/append-only/reapply` | Rewrite the host's `authorized_keys` for the login's repositories |
+| `PUT` | `/api/repos/{repo_id}/append-only/certificates` | Turn a [certificate for each job](#a-certificate-for-each-job) on or off for the login |
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule |
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance/snapshot` | Set the login asked for a snapshot before each run; `{"login": null}` turns snapshots off |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/snapshot` | Take a snapshot now, with the login in the body |

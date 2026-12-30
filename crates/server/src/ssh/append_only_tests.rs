@@ -21,7 +21,10 @@ use russh::{
 use russh_sftp::protocol::{
     Attrs, Data, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode, Version,
 };
-use shared::provider::RemoteBorg;
+use shared::{
+    provider::RemoteBorg,
+    time::{Timestamp, seconds},
+};
 use ssh_key::PublicKey;
 use tokio::net::TcpListener;
 
@@ -57,11 +60,50 @@ struct HostState {
 /// Marks a command whose exit status the host does not report.
 pub(crate) struct Unreported;
 
+/// What the host makes of certificates.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CertificateSupport {
+    #[default]
+    Full,
+    /// It knows none, like Dropbear.
+    Missing,
+    /// It runs what the client asks for, whatever the certificate says.
+    CommandIgnored,
+    /// It lets the agents' key in although the file does not hold it.
+    KeyAcceptedToo,
+}
+
+/// What the host's clock shows.
+#[derive(Clone, Copy)]
+pub(crate) enum Clock {
+    /// This many seconds more than the server's.
+    Ahead(i64),
+    /// Nothing: files carry no time.
+    Hidden,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self::Ahead(0)
+    }
+}
+
+impl Clock {
+    fn now(self) -> Option<Timestamp> {
+        match self {
+            Self::Ahead(by) => Some(Timestamp::now().saturating_add(seconds(by))),
+            Self::Hidden => None,
+        }
+    }
+}
+
 /// Ways the host misbehaves on purpose, set per test.
 #[derive(Default)]
 pub(crate) struct Faults {
     /// A path whose `stat` is denied rather than answered.
     pub(crate) deny_stat: Option<String>,
+    /// A path the host does not support removing.
+    pub(crate) deny_removal: Option<String>,
     /// A directory whose listing is denied.
     pub(crate) deny_listing: Option<String>,
     /// The status every command exits with: 0, success, unless set.
@@ -92,6 +134,9 @@ pub(crate) struct Faults {
     /// A file whose opening has another file appear with it, as if someone
     /// else wrote to the host at that moment.
     pub(crate) appears_with: Option<(String, String)>,
+    /// What the host makes of certificates.
+    pub(crate) certificates: CertificateSupport,
+    pub(crate) clock: Clock,
 }
 
 type Shared = Arc<Mutex<HostState>>;
@@ -149,6 +194,8 @@ struct Connection {
     /// Whether this connection may open a shell or SFTP: not for a key forced
     /// to a command.
     full_access: bool,
+    /// Whether every command is answered as the forced one.
+    forced_command: bool,
     /// Keys the host never accepts, to stand in for one it ignores.
     refused_keys: Arc<Vec<PublicKey>>,
     /// The key the agents use, for the faults that single it out.
@@ -207,6 +254,7 @@ impl Handler for Connection {
             return std::future::ready(Ok(Auth::reject()));
         }
         let auth = match restriction {
+            Restriction::Absent if self.keeps_accepting(&key) => Auth::Accept,
             Restriction::Absent => Auth::reject(),
             Restriction::Unrestricted => {
                 self.full_access = true;
@@ -218,6 +266,30 @@ impl Handler for Connection {
             }
         };
         std::future::ready(Ok(auth))
+    }
+
+    fn auth_openssh_certificate(
+        &mut self,
+        user: &str,
+        certificate: &ssh_key::Certificate,
+    ) -> impl Future<Output = Result<Auth, Self::Error>> + Send {
+        let state = self.state.lock().expect("state");
+        let now = state.faults.clock.now().unwrap_or_else(Timestamp::now);
+        let now = u64::try_from(now.unix_secs()).expect("after 1970");
+        let authority = PublicKey::from(certificate.signature_key().clone());
+        let accepted = state.faults.certificates != CertificateSupport::Missing
+            && authorized_keys::trusts_ca(&state.authorized_keys(), &authority)
+            && certificate.valid_principals().iter().any(|p| p == user)
+            && certificate
+                .validate_at(now, &[authority.fingerprint(ssh_key::HashAlg::Sha256)])
+                .is_ok();
+        self.forced_command = state.faults.certificates != CertificateSupport::CommandIgnored;
+        self.full_access = !self.forced_command;
+        std::future::ready(Ok(if accepted {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        }))
     }
 
     keep_offered_channels!();
@@ -267,6 +339,13 @@ impl Handler for Connection {
 }
 
 impl Connection {
+    /// Whether the host lets the agents' key `key` in without a line for it.
+    fn keeps_accepting(&self, key: &PublicKey) -> bool {
+        let state = self.state.lock().expect("state");
+        key.key_data() == self.backup.key_data()
+            && state.faults.certificates == CertificateSupport::KeyAcceptedToo
+    }
+
     /// Runs a command the way a shell login would: recorded, and answered with
     /// success, but not for a key forced to a command.
     fn exec(
@@ -275,6 +354,12 @@ impl Connection {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        if self.forced_command {
+            session.channel_success(channel)?;
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            return session.close(channel);
+        }
         if !self.full_access {
             return session.channel_failure(channel);
         }
@@ -289,6 +374,9 @@ impl Connection {
             )
         };
         session.channel_success(channel)?;
+        if let Some(text) = data.strip_prefix(b"echo ") {
+            session.data(channel, text.to_vec())?;
+        }
         if reported {
             session.exit_status_request(channel, exit_status)?;
         }
@@ -466,6 +554,11 @@ impl russh_sftp::server::Handler for Files {
         if state.faults.deny_stat.as_deref() == Some(path.as_str()) {
             return std::future::ready(Err(StatusCode::PermissionDenied));
         }
+        let now = state
+            .faults
+            .clock
+            .now()
+            .map(|now| u32::try_from(now.unix_secs()).expect("before 2106"));
         let exists = state.files.contains_key(&path);
         let is_dir =
             !state.entries_of(&path).is_empty() || (state.unspecified() && path.ends_with("/data"));
@@ -478,11 +571,28 @@ impl russh_sftp::server::Handler for Files {
         } else if exists {
             Ok(Attrs {
                 id,
-                attrs: FileAttributes::default(),
+                attrs: FileAttributes {
+                    mtime: now,
+                    ..FileAttributes::default()
+                },
             })
         } else {
             Err(StatusCode::NoSuchFile)
         })
+    }
+
+    fn remove(
+        &mut self,
+        id: u32,
+        path: String,
+    ) -> impl Future<Output = Result<Status, Self::Error>> + Send {
+        let mut state = self.state.lock().expect("state");
+        if state.faults.deny_removal.as_ref() == Some(&path) {
+            return std::future::ready(Err(russh_sftp::server::Handler::unimplemented(self)));
+        }
+        let removed = state.files.remove(&path);
+        let code = removed.map_or(StatusCode::NoSuchFile, |_| StatusCode::Ok);
+        std::future::ready(Ok(status(id, code)))
     }
 
     fn lstat(
@@ -578,6 +688,7 @@ impl Server for StandIn {
             state: Arc::clone(&self.state),
             sessions: HashMap::new(),
             full_access: false,
+            forced_command: false,
             refused_keys: Arc::clone(&self.refused_keys),
             backup: self.backup.clone(),
         }

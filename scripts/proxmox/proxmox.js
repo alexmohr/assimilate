@@ -36,6 +36,8 @@ class Proxmox {
   }
 
   async install(iso) {
+    // An installation that was interrupted leaves these.
+    for (const file of ["key", "key.pub", "auto.iso"]) rmSync(this.#path(file), { force: true });
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", this.#path("key")]);
     const key = readFileSync(this.#path("key.pub"), "utf-8").trim();
     const answer = readFileSync(join(__dirname, "answer.toml"), "utf-8");

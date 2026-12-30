@@ -382,7 +382,8 @@ pub(crate) mod tests {
     #[test]
     fn garbage_an_empty_value_and_an_unknown_algorithm_are_refused() {
         // A well-formed key under a vendor algorithm name no SSH host key uses.
-        let unknown = "foo@example.com \
+        let unknown =
+            "foo@example.com \
              AAAAD2Zvb0BleGFtcGxlLmNvbQAAACB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==";
         let (_, ed25519_data) = key_line()
             .split_once(' ')

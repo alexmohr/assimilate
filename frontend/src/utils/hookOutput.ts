@@ -48,3 +48,13 @@ export function appendHookOutput(
 ): HookOutputEntry[] {
   return [...lines, entry].slice(-MAX_HOOK_OUTPUT_LINES)
 }
+
+/** The newest line that says something: scripts print blank lines for spacing. */
+export function newestHookLine(lines: readonly HookOutputEntry[]): string | null {
+  return (
+    lines
+      .map((entry) => entry.line.trim())
+      .filter((line) => line !== '')
+      .at(-1) ?? null
+  )
+}

@@ -5,6 +5,8 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, type DOMWrapper } from '@vue/test-utils'
 import { apiClient } from '../api/client'
 import { renderWithPlugins } from '../test-utils'
+import { hookCache } from '../test-utils/hookOutputCacheMock'
+import { parseHookOutput } from '../utils/hookOutput'
 import DashboardView from './DashboardView.vue'
 
 function mockOverviewData(running_operations: Array<Record<string, unknown>> = []): {
@@ -103,6 +105,8 @@ vi.mock('../composables/useWebSocket', () => ({
     status: { value: 'disconnected' },
   }),
 }))
+
+vi.mock('../composables/useHookOutputCache', () => import('../test-utils/hookOutputCacheMock'))
 
 vi.mock('../composables/useTimezone', () => ({
   useTimezone: (): { timezone: { value: 'UTC' }; allTimezones: [] } => ({
@@ -624,6 +628,81 @@ describe('DashboardView success ring', () => {
 
     expect(wrapper.find('.active-backup-progress-pending').exists()).toBe(false)
     expect(wrapper.find('.active-backup-progress').exists()).toBe(true)
+  })
+
+  function hookLine(line: string): string {
+    return JSON.stringify({ type: 'hook_output', phase: 'pre_backup', stream: 'stdout', line })
+  }
+
+  function pushLog(line: string): void {
+    wsHandlers['BackupLog']({
+      hostname: 'web-server-01',
+      agent_id: 5,
+      repo_id: 3,
+      schedule_id: 7,
+      line,
+    })
+  }
+
+  it('shows the newest script line until borg reports progress, and again after it', async () => {
+    vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
+    const wrapper = await renderDashboard()
+    const script = '.active-backup-progress-script'
+
+    pushLog(hookLine('INFO:  73% (97.1 GiB of 133.0 GiB)'))
+    pushLog(hookLine('INFO:  74% (98.4 GiB of 133.0 GiB)'))
+    pushLog(hookLine(''))
+    pushLog('borg says hi')
+    await flushPromises()
+    expect(wrapper.find(script).text()).toBe('INFO:  74% (98.4 GiB of 133.0 GiB)')
+    expect(wrapper.find('.active-backup-progress-pending').exists()).toBe(false)
+
+    pushLog(JSON.stringify({ type: 'archive_progress', nfiles: 1, original_size: 1, path: 'a' }))
+    await flushPromises()
+    expect(wrapper.find(script).exists()).toBe(false)
+    expect(wrapper.find('.active-backup-progress-path').exists()).toBe(true)
+
+    pushLog(hookLine('cleaning up'))
+    await flushPromises()
+    expect(wrapper.find(script).text()).toBe('cleaning up')
+  })
+
+  it('shows what a script printed before the page was opened', async () => {
+    vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
+    hookCache.push(
+      { agentId: 5, repoId: 3, scheduleId: 7, lines: [parseHookOutput(hookLine('dumping'))!] },
+      { agentId: 6, repoId: 3, scheduleId: 7, lines: [parseHookOutput(hookLine('other'))!] },
+    )
+    try {
+      const wrapper = await renderDashboard()
+      expect(wrapper.find('.active-backup-progress-script').text()).toBe('dumping')
+    } finally {
+      hookCache.length = 0
+    }
+  })
+
+  it('catches up on script lines missed before a refetch, but not once borg runs', async () => {
+    vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
+    const wrapper = await renderDashboard()
+    const script = '.active-backup-progress-script'
+    hookCache.push({
+      agentId: 5,
+      repoId: 3,
+      scheduleId: 7,
+      lines: [parseHookOutput(hookLine('dumping'))!],
+    })
+    try {
+      wsHandlers['AgentConnected']({})
+      await flushPromises()
+      expect(wrapper.find(script).text()).toBe('dumping')
+
+      pushLog(JSON.stringify({ type: 'archive_progress', nfiles: 1, original_size: 1, path: 'a' }))
+      wsHandlers['AgentConnected']({})
+      await flushPromises()
+      expect(wrapper.find(script).exists()).toBe(false)
+    } finally {
+      hookCache.length = 0
+    }
   })
 
   it('lists running backups oldest first whatever order the server returns them in', async () => {

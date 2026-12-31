@@ -20,7 +20,7 @@ On a Windows host the same setting takes volume shadow copies of the drives. Thi
 |------------|-------|
 | ZFS | `zfs` |
 | btrfs | `btrfs` (btrfs-progs) |
-| LVM (ext4, XFS and any other filesystem on a logical volume) | `lvcreate`, `lvremove`, `lvs`, `mount`, `umount` |
+| LVM (ext4, XFS and other filesystems the kernel mounts from a logical volume) | `lvcreate`, `lvremove`, `lvs`, `mount`, `umount` |
 
 - For a classic (thick) LVM volume, free extents in its volume group for the snapshot. A thin volume's snapshot shares its pool and needs none.
 
@@ -55,7 +55,7 @@ For each backup source the agent looks up the filesystem the source lies on, and
 
 A btrfs snapshot does not include the subvolumes nested inside its own, so the agent also snapshots every subvolume below a source. An XFS snapshot is mounted with `nouuid,norecovery`, because XFS refuses a second filesystem with the same UUID and a read-only mount must not replay the log.
 
-Filesystems that keep no data on disk, such as `/proc`, `/sys` or a `tmpfs`, are read live without a warning. Any other filesystem that is not on ZFS, btrfs or an LVM volume, such as ext4 on a plain partition or an NFS share, cannot be snapshotted, and neither can a source that is not an absolute path. **Required** then fails the run, and **If possible** backs that source up live.
+Filesystems that keep no data on disk, such as `/proc`, `/sys` or a `tmpfs`, are read live without a warning. Any other filesystem that is not on ZFS, btrfs or an LVM volume, such as ext4 on a plain partition, an NFS share or a FUSE filesystem, cannot be snapshotted, and neither can a source that is not an absolute path. **Required** then fails the run, and **If possible** backs that source up live.
 
 The same goes for a filesystem mounted below a source while the snapshots are being taken: it is in none of them, so **Required** fails the run and **If possible** backs it up live.
 

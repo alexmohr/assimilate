@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM server_backup_repos WHERE repo_id = $1)\n                  OR EXISTS (SELECT 1 FROM server_backup_runs WHERE repo_id = $1)\n                  OR EXISTS (SELECT 1 FROM repo_copies c\n                             JOIN repo_copy_archives a ON a.repo_id = c.repo_id\n                             WHERE c.target_repo_id = $1\n                               AND starts_with(a.archive_name, $2)) AS \"held!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "held!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "277fa662f1412f3ca0d70065dc9c85f8315c223259b694d5cfefa4d5577e9fad"
+}

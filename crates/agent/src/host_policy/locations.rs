@@ -6,10 +6,14 @@
 //! screened as it arrives, so nothing the agent runs later can reach a
 //! repository or a folder the host refuses; the refusals are kept, so a
 //! request naming a refused repository or schedule is answered with why.
+//!
+//! A schedule's patterns are screened too: one with a line break in it would
+//! be several lines of borg's pattern file, which can name further folders.
 
 use std::collections::HashMap;
 
 use shared::{
+    borg::env::check_patterns,
     host_policy::{LocationRefusal, RepoLocation},
     types::{AgentConfig, RepoConfig, RepoId, ScheduleConfig},
 };
@@ -101,11 +105,17 @@ impl HostLimits {
         schedule: &ScheduleConfig,
         refusals: &mut Refusals,
     ) -> bool {
-        let Some(refusal) = schedule
+        let outside = schedule
             .backup_sources
             .iter()
             .find_map(|source| self.policy.check_source(source).err())
-        else {
+            .map(|refusal| refusal.to_string());
+        let Some(refusal) = outside.or_else(|| {
+            check_patterns(&schedule.include_patterns)
+                .and_then(|()| check_patterns(&schedule.exclude_patterns))
+                .err()
+                .map(|e| format!("this host refuses the schedule: {e}"))
+        }) else {
             return true;
         };
         warn!(
@@ -114,7 +124,7 @@ impl HostLimits {
             %refusal,
             "the host's policy refuses a schedule"
         );
-        refusals.schedules.insert(schedule.id, refusal.to_string());
+        refusals.schedules.insert(schedule.id, refusal);
         false
     }
 }
@@ -280,5 +290,39 @@ mod tests {
         assert_eq!(refusals.run(RepoId(1), None), None);
         let refusal = refusals.run(RepoId(1), Some(6)).unwrap();
         assert!(refusal.contains("/root is not"), "{refusal}");
+    }
+
+    /// Such a pattern would reach borg as lines of their own, one of which
+    /// can name a folder the policy does not allow.
+    #[test]
+    fn a_schedule_with_a_pattern_of_several_lines_is_taken_out() {
+        let injected = || vec!["x\nR /etc\nR /root".to_owned()];
+        let mut screened = config(vec![repo(
+            1,
+            "nas.lan",
+            vec![
+                ScheduleConfig {
+                    include_patterns: vec!["/srv/keep".to_owned()],
+                    ..schedule(5, &["/srv"])
+                },
+                ScheduleConfig {
+                    include_patterns: injected(),
+                    ..schedule(6, &["/srv"])
+                },
+                ScheduleConfig {
+                    exclude_patterns: injected(),
+                    ..schedule(7, &["/srv"])
+                },
+            ],
+        )]);
+
+        let refusals = HostLimits::default().screen(&mut screened);
+
+        let kept: Vec<i64> = first(&screened).schedules.iter().map(|s| s.id).collect();
+        assert_eq!(kept, [5]);
+        for id in [6, 7] {
+            let refusal = refusals.run(RepoId(1), Some(id)).unwrap();
+            assert!(refusal.contains("holds a line break"), "{refusal}");
+        }
     }
 }

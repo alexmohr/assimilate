@@ -889,6 +889,14 @@ fn test_app_text_limit_routes() -> Router<server::AppState> {
             "/api/notifications/push/subscribe",
             post(server::api::notifications::subscribe_push),
         )
+        .route(
+            "/api/notifications/push/unsubscribe",
+            post(server::api::notifications::unsubscribe_push),
+        )
+        .route(
+            "/api/notifications/push/subscriptions",
+            get(server::api::notifications::list_push_subscriptions),
+        )
 }
 
 #[cfg(test)]
@@ -18520,6 +18528,107 @@ async fn test_a_restricted_token_only_reaches_what_it_was_given() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+/// A push subscription receives the owner's notifications, whatever
+/// repository they are about, so a restricted token can neither add one, nor
+/// read or remove its owner's, nor change its owner's preferences.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_restricted_token_cannot_touch_push_subscriptions_or_preferences() {
+    let (pool, mut app) = authed_test_app().await;
+    let endpoint = "https://1.1.1.1/push/owner";
+    subscribe_push_as(&mut app, TEST_SESSION_ID, endpoint, "owner-keys").await;
+    let (status, created) = create_token_as_admin(
+        &mut app,
+        json!({
+            "name": "view-only",
+            "scope": "restricted",
+            "permissions": { "role_permissions": [], "repo_permissions": ["view"] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let token = plaintext_of(&created);
+    let resp = oneshot(
+        &mut app,
+        bearer_get_request("/api/auth/preferences", Some(&token), PEER),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK, "reading them is allowed");
+    let preferences = body_json(resp).await;
+
+    let attempts = [
+        bearer_json_request(
+            "POST",
+            "/api/notifications/push/subscribe",
+            &token,
+            &json!({
+                "endpoint": "https://1.1.1.1/push/attacker",
+                "keys": { "p256dh": "k", "auth": "k" },
+            }),
+        ),
+        bearer_json_request(
+            "POST",
+            "/api/notifications/push/unsubscribe",
+            &token,
+            &json!({ "endpoint": endpoint }),
+        ),
+        bearer_get_request("/api/notifications/push/subscriptions", Some(&token), PEER),
+        bearer_json_request("PUT", "/api/auth/preferences", &token, &preferences),
+    ];
+    for request in attempts {
+        let uri = request.uri().clone();
+        let resp = oneshot(&mut app, request).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+
+    let endpoints: Vec<String> = sqlx::query_scalar("SELECT endpoint FROM push_subscriptions")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        endpoints,
+        [endpoint],
+        "the owner's subscription is untouched"
+    );
+}
+
+/// The owner's own session lists and removes their subscriptions.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_a_session_lists_and_removes_its_push_subscriptions() {
+    let (_pool, mut app) = authed_test_app().await;
+    let endpoint = "https://1.1.1.1/push/mine";
+    subscribe_push_as(&mut app, TEST_SESSION_ID, endpoint, "keys").await;
+    let list = || {
+        request_as(
+            "GET",
+            "/api/notifications/push/subscriptions",
+            TEST_SESSION_ID,
+            None,
+        )
+    };
+
+    let listed = body_json(oneshot(&mut app, list()).await).await;
+    assert_eq!(
+        listed.pointer("/0/endpoint").and_then(Value::as_str),
+        Some(endpoint)
+    );
+
+    let resp = oneshot(
+        &mut app,
+        request_as(
+            "POST",
+            "/api/notifications/push/unsubscribe",
+            TEST_SESSION_ID,
+            Some(&json!({ "endpoint": endpoint })),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let listed = body_json(oneshot(&mut app, list()).await).await;
+    assert_eq!(listed, json!([]));
 }
 
 /// A restricted token reads a repository only with the view permission, and

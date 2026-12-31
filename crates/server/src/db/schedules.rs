@@ -360,9 +360,13 @@ pub async fn replace_schedule_repos_in(
         .await
         .map_err(ApiError::Database)?;
 
+    // The rows that stay are updated in place: each also remembers the
+    // catch-up its repository is owed, which saving a schedule must not drop.
+    let repo_ids: Vec<i64> = targets.iter().map(|(repo_id, _)| *repo_id).collect();
     sqlx::query!(
-        "DELETE FROM schedule_repos WHERE schedule_id = $1",
-        schedule_id
+        "DELETE FROM schedule_repos WHERE schedule_id = $1 AND repo_id <> ALL($2)",
+        schedule_id,
+        &repo_ids,
     )
     .execute(&mut *tx)
     .await
@@ -372,7 +376,8 @@ pub async fn replace_schedule_repos_in(
         let execution_order = i32::try_from(order).unwrap_or(i32::MAX);
         sqlx::query!(
             "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES \
-             ($1, $2, $3, $4)",
+             ($1, $2, $3, $4) ON CONFLICT (schedule_id, repo_id) DO UPDATE SET execution_order = \
+             EXCLUDED.execution_order, required = EXCLUDED.required",
             schedule_id,
             *repo_id,
             execution_order,
@@ -1037,6 +1042,42 @@ async fn try_advance_schedule_run(
     tx.commit().await.map_err(ApiError::Database)
 }
 
+/// Moves `schedule_id`'s `next_run_at` past now for a run that
+/// [`advance_schedule_run`] could not, or did not, settle: left as it is, the
+/// schedule would stay due and start again on every tick. `last_run_at` is
+/// set when the run did reach a host.
+///
+/// A cron expression without a next run leaves the schedule without one, so
+/// it stops until an admin corrects it. Returns why then.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn settle_next_run(
+    pool: &PgPool,
+    schedule_id: i64,
+    tz: &jiff::tz::TimeZone,
+    last_run_at: Option<Timestamp>,
+) -> Result<Option<String>, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let Some(cron) = lock_schedule_cron(&mut tx, schedule_id).await? else {
+        return Ok(None);
+    };
+    let next = shared::schedule::calculate_next_run(&cron, Timestamp::now(), tz);
+    sqlx::query!(
+        "UPDATE schedules SET next_run_at = $2, last_run_at = COALESCE($3, last_run_at) WHERE id \
+         = $1",
+        schedule_id,
+        next.as_ref().ok().copied() as Option<Timestamp>,
+        last_run_at as Option<Timestamp>,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    tx.commit().await.map_err(ApiError::Database)?;
+    Ok(next.err())
+}
+
 /// Resets a schedule's consecutive-failure count - once a tick completes having
 /// recorded no failure for any of its targets, or as soon as a run first reaches
 /// a host while none of the schedule's other hosts is unreachable (see
@@ -1614,6 +1655,42 @@ pub async fn insert_schedule_targets_in(
         .await
         .map_err(ApiError::Database)?;
     }
+    Ok(())
+}
+
+/// Makes `targets` the agents `schedule_id` runs on, in the transaction `conn`
+/// is in. The rows of agents that stay are updated in place, since each also
+/// remembers the catch-up its agent is owed.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn replace_schedule_targets_in(
+    conn: &mut sqlx::PgConnection,
+    schedule_id: i64,
+    targets: &[(i64, i32)],
+) -> Result<(), ApiError> {
+    let (agent_ids, orders): (Vec<i64>, Vec<i32>) = targets.iter().copied().unzip();
+    sqlx::query!(
+        "DELETE FROM schedule_targets WHERE schedule_id = $1 AND agent_id <> ALL($2)",
+        schedule_id,
+        &agent_ids,
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(ApiError::Database)?;
+    sqlx::query!(
+        "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) SELECT $1, \
+         t.agent_id, t.execution_order FROM UNNEST($2::BIGINT[], $3::INT[]) AS t(agent_id, \
+         execution_order) ON CONFLICT (schedule_id, agent_id) DO UPDATE SET execution_order = \
+         EXCLUDED.execution_order",
+        schedule_id,
+        &agent_ids,
+        &orders,
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(ApiError::Database)?;
     Ok(())
 }
 

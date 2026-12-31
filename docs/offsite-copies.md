@@ -160,6 +160,8 @@ You need admin access, and two repositories that the server can open. Create the
 3. Click **Save**.
 4. Click **Copy now** for the first copy, which copies every archive.
 
+[Server backups](server-backup.md) in the repository are not copied, because the target may be open to people who must not read them. To keep them in the target as well, check it under **Server Backup > Repositories** too.
+
 | Setting | Default | Description |
 |---------|---------|-------------|
 | **Copy to** | — | The target. Several repositories can be copied to the same one. A repository cannot be copied in a circle. Another target starts over with every archive |

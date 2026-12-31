@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE schedules SET next_run_at = $2, last_run_at = COALESCE($3, last_run_at) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "078c3681172a4af3e7b6e56d83f9a6ea77cb108515b13180cca8b6798af801e2"
+}

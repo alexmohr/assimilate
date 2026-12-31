@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE system_events ADD CONSTRAINT test_rejects_events CHECK (false) NOT VALID",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f04a91dcf7e7e378421fc3e41ff0a79090171860f3f8e1878f5241e41f8afd9f"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE schedules SET cron_expression = 'not-a-valid-cron' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1aa7e4c6a6cb4ed8c1be9aa55b1847dda800799df931be2fe3e295a159fe9786"
+}

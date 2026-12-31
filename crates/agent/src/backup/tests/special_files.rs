@@ -702,6 +702,17 @@ fn the_patterns_file_puts_the_exclusions_around_the_includes() {
 }
 
 #[test]
+fn an_include_pattern_of_several_lines_is_not_written_beside_exclusions() {
+    let exclusions = Exclusions {
+        before_includes: Vec::new(),
+        after_includes: vec!["- pf:/b".to_owned()],
+    };
+    let written = BackupEngine::write_patterns_file(&exclusions, &["x\nR /etc".to_owned()]);
+    let error = written.map(drop).unwrap_err().to_string();
+    assert!(error.contains("holds a line break"), "{error}");
+}
+
+#[test]
 fn the_warning_names_the_first_files_and_counts_the_rest() {
     assert_eq!(special_files::warning(&[]), None);
     let paths: Vec<_> = (0..25)

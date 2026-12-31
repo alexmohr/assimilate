@@ -14,7 +14,7 @@ use std::{
 #[cfg(unix)]
 use shared::{borg::log_json::truncate_chars, hooks::HookPhase};
 use shared::{
-    host_policy::{HostPolicy, HostPolicyReport, POLICY_FILE, PolicySource},
+    host_policy::{HostPolicy, HostPolicyReport, LocationRefusal, POLICY_FILE, PolicySource},
     vm::VmSnapshotConfig,
 };
 
@@ -72,17 +72,23 @@ impl HostLimits {
     }
 
     /// Whether everything a backup of `target` does before borg runs is
-    /// allowed: its hooks, dumping databases and staging virtual machines.
+    /// allowed: its hooks, dumping databases and staging virtual machines,
+    /// and every folder it reads. The schedule's own folders were screened
+    /// when it arrived; the staging folder only joins them afterwards.
     /// Checked before any of it runs, so a refused backup changes nothing.
     pub async fn check_backup(&self, target: &BackupTarget) -> Result<(), PolicyRefusal> {
         self.check_hooks(target).await?;
         if !self.policy.database_dumps && target.database_backup.is_some() {
             return Err(PolicyRefusal::DatabaseDumpsOff);
         }
+        if let Some(config) = &target.vm_snapshot {
+            self.check_vm_staging(config)?;
+        }
         target
-            .vm_snapshot
-            .as_ref()
-            .map_or(Ok(()), |config| self.check_vm_staging(config))
+            .backup_sources
+            .iter()
+            .try_for_each(|source| self.policy.check_source(source))
+            .map_err(PolicyRefusal::Location)
     }
 
     /// Whether virtual machines may be staged as `config` says: at all, and
@@ -249,6 +255,8 @@ pub enum PolicyRefusal {
          change vm_staging_dir in the policy"
     )]
     VmStagingDir { asked: String, allowed: String },
+    #[error(transparent)]
+    Location(LocationRefusal),
 }
 
 /// Why the agent will not start: its host has a policy file it cannot use.

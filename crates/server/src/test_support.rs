@@ -790,7 +790,8 @@ pub(crate) async fn update_dependency_host_availability(
 }
 
 /// Minimal local SSH server accepting any public key and granting any
-/// `tcpip_forward` request, so code that connects over SSH - a tunnel, or the
+/// `tcpip_forward` request except for a privileged port, which sshd refuses to
+/// an ordinary user too, so code that connects over SSH - a tunnel, or the
 /// reachability probe of a repository host - can be exercised against a real
 /// SSH session instead of only through incidental background-task scheduling
 /// during unrelated tests (see #440's coverage-diff investigation for how that
@@ -819,6 +820,9 @@ impl russh::server::Handler for AcceptAllHandler {
         port: &mut u32,
         session: &mut russh::server::Session,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> {
+        if (1..1024).contains(port) {
+            return std::future::ready(Ok(false));
+        }
         if *port == 0 {
             *port = 2222;
         }

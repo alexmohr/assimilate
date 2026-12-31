@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM schedule_repos WHERE schedule_id = $1 AND repo_id <> ALL($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7dacbb9cd47b496f0c4c590df34ab4d054d86bb84f6a0355cffad4702c0fd911"
+}

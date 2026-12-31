@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES ($1, $2, $3, $4) ON CONFLICT (schedule_id, repo_id) DO UPDATE SET execution_order = EXCLUDED.execution_order, required = EXCLUDED.required",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int4",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "04d06ed5545c63cc01ad11b1e7a9a57969c78e00158cba21260f88ecf7e3b62a"
+}

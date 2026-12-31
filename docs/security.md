@@ -82,7 +82,7 @@ Some role permissions reach past any list of repositories: **Delete Repo** (the 
 
 Because several admin endpoints read or change repository content without a per-repository check, a token holding **Delete Repo** must also hold all five repository permissions; asking for it without them is refused with `400`. Likewise **View All Repos** opens every repository to a token only together with **View**. A token that reads every repository this way also sees every agent, every repository's quota settings and the hosts' wake-on-LAN addresses. Any other token sees no quota settings and no wake-on-LAN addresses, and only the agents its repositories and its own agent permissions reach.
 
-A restricted token cannot manage its owner's account: it cannot create, list or delete API tokens, change the password, set up or turn off two-factor authentication, or list and revoke sessions. Each of those answers `403`, so a leaked restricted token can never mint itself a broader one. The token list marks restricted tokens with a **Restricted** badge and says what each holds.
+A restricted token cannot manage its owner's account: it cannot create, list or delete API tokens, change the password, set up or turn off two-factor authentication, list and revoke sessions, change the owner's preferences, or list, add or remove push subscriptions. Each of those answers `403`, so a leaked restricted token can neither mint itself a broader one nor have the owner's notifications sent elsewhere. The token list marks restricted tokens with a **Restricted** badge and says what each holds.
 
 Every token can be given an expiry, restricted ones included; see [Profile](profile.md#creating-a-token). The [audit log](audit-log.md) records the permissions a restricted token was created with.
 

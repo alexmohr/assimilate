@@ -656,7 +656,7 @@ async fn list_repo_archives(
         !archive
             .get("name")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(shared::server_backup::is_server_backup)
+            .is_some_and(shared::server_backup::holds_server_backup)
     });
 
     Ok(ListedRepo {

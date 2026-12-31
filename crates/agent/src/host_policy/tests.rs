@@ -107,6 +107,28 @@ async fn hooks_off_refuses_a_backup_with_hooks_only() {
     assert!(off.check_backup(&target_with_hooks(&[], &[])).await.is_ok());
 }
 
+/// The staging folder joins a backup's sources only after the schedule was
+/// screened, and the server chooses it.
+#[tokio::test]
+async fn a_staging_folder_outside_the_sources_is_refused() {
+    let within = limits(HostPolicy {
+        sources: Some(vec!["/srv".to_owned()]),
+        ..HostPolicy::default()
+    });
+    let staging = |dir: &str| BackupTarget {
+        backup_sources: vec!["/srv/www".to_owned(), dir.to_owned()],
+        vm_snapshot: Some(VmSnapshotConfig {
+            staging_dir: dir.to_owned(),
+            ..VmSnapshotConfig::default()
+        }),
+        ..BackupTarget::default()
+    };
+
+    let refusal = within.check_backup(&staging("/etc")).await.unwrap_err();
+    assert!(refusal.to_string().contains("/etc is not"), "{refusal}");
+    assert!(within.check_backup(&staging("/srv/vms")).await.is_ok());
+}
+
 #[tokio::test]
 async fn databases_and_machines_can_be_off() {
     let target = BackupTarget {

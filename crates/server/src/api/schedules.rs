@@ -1392,8 +1392,7 @@ async fn apply_schedule_target_overrides(
     req: &UpdateScheduleRequest,
 ) -> Result<(), ApiError> {
     if let Some(agent_ids) = &req.agent_ids {
-        db::delete_schedule_targets(&mut *conn, schedule_id).await?;
-        db::insert_schedule_targets_in(conn, schedule_id, &ordered_targets(agent_ids)).await?;
+        db::replace_schedule_targets_in(conn, schedule_id, &ordered_targets(agent_ids)).await?;
         db::reset_schedule_failure_tracking_if_target_dropped(
             &mut *conn,
             schedule_id,

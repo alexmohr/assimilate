@@ -94,9 +94,10 @@ impl AuthUser {
     }
 
     /// Requires a credential that may manage the user's account: their
-    /// password, two-factor authentication, sessions and API tokens. A
-    /// restricted token may not, or it could mint itself a full token or lock
-    /// its owner out.
+    /// password, two-factor authentication, sessions, API tokens, push
+    /// subscriptions and preferences. A restricted token may not, or it could
+    /// mint itself a full token, lock its owner out, or have the owner's
+    /// notifications, about repositories it cannot see, sent to itself.
     ///
     /// # Errors
     ///
@@ -978,6 +979,7 @@ pub async fn get_preferences(
         (status = 200, description = "Updated preferences", body = UserPreferences),
         (status = 400, description = "Invalid preferences"),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "A restricted API token cannot manage the account"),
         (status = 500, description = "Internal server error"),
     )
 )]
@@ -985,12 +987,14 @@ pub async fn get_preferences(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] if the request is invalid.
+/// Returns [`ApiError::BadRequest`] if the request is invalid, and
+/// [`ApiError::Forbidden`] for a restricted API token.
 pub async fn update_preferences(
     auth: AuthUser,
     State(state): State<AppState>,
     ApiJson(preferences): ApiJson<UserPreferences>,
 ) -> Result<Json<UserPreferences>, ApiError> {
+    auth.require_account_access()?;
     db::set_user_preferences(&state.pool, auth.user_id, &preferences).await?;
     Ok(Json(preferences))
 }

@@ -46,7 +46,7 @@ Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Cr
 }
 ```
 
-`repo_permissions` takes `view`, `backup`, `modify_schedules`, `extract` and `delete`; `role_permissions` takes the permissions a role grants, in snake case (`create_agent`, `manage_tags`, ...), and only those the caller holds (`403` otherwise). `repo_ids` limits the token to those repositories; leave it out or `null` for every repository the caller can reach. A token limited to repositories cannot hold `delete_repo`, `view_all_repos`, `view_all_agents` or `upgrade_agent` (`400`), and a repository the caller cannot reach answers `404`. A restricted token cannot use the `/api/tokens`, session or two-factor endpoints (`403`). See [Security](security.md#restricted-tokens).
+`repo_permissions` takes `view`, `backup`, `modify_schedules`, `extract` and `delete`; `role_permissions` takes the permissions a role grants, in snake case (`create_agent`, `manage_tags`, ...), and only those the caller holds (`403` otherwise). `repo_ids` limits the token to those repositories; leave it out or `null` for every repository the caller can reach. A token limited to repositories cannot hold `delete_repo`, `view_all_repos`, `view_all_agents` or `upgrade_agent` (`400`), and a repository the caller cannot reach answers `404`. A restricted token cannot use the `/api/tokens`, session, two-factor or push subscription endpoints, or change preferences (`403`). See [Security](security.md#restricted-tokens).
 
 ### Session Cookie
 

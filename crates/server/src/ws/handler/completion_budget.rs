@@ -6,6 +6,9 @@
 //! a run it is waiting for, so an agent that sends them in a loop is slowed
 //! to a steady trickle; a real agent reports one per backup, check or verify
 //! it was asked to run, plus a backup's canary, far below this.
+//!
+//! A backup's rejection or cancellation ends its run as well, and wakes every
+//! caller that waits for one, so it is charged like a result.
 
 use std::{fmt, time::Duration};
 
@@ -31,6 +34,10 @@ pub(super) enum CompletionKind {
     Verify,
     /// A `CanaryVerified`.
     Canary,
+    /// A `BackupRejected`.
+    Rejection,
+    /// A `BackupCancelled`.
+    Cancellation,
 }
 
 impl From<AwaitedResult> for CompletionKind {
@@ -50,6 +57,8 @@ impl fmt::Display for CompletionKind {
             Self::Check => f.write_str("check"),
             Self::Verify => f.write_str("verify"),
             Self::Canary => f.write_str("canary"),
+            Self::Rejection => f.write_str("rejection"),
+            Self::Cancellation => f.write_str("cancellation"),
         }
     }
 }
@@ -208,6 +217,8 @@ mod tests {
         assert_eq!(CompletionKind::Check.to_string(), "check");
         assert_eq!(CompletionKind::Verify.to_string(), "verify");
         assert_eq!(CompletionKind::Canary.to_string(), "canary");
+        assert_eq!(CompletionKind::Rejection.to_string(), "rejection");
+        assert_eq!(CompletionKind::Cancellation.to_string(), "cancellation");
     }
 
     #[test]

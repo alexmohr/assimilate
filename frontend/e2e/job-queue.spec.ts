@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { Locator, Page } from '@playwright/test'
+import { demoSql } from './demoContainer'
 import { expect, loginAsAdmin, loginAsViewer, openSettingsSection, test } from './fixtures'
 import { makeQueuedJob } from '../src/test-utils/jobQueue'
 import type { JobQueueResponse } from '../src/types/generated'
@@ -80,6 +81,33 @@ test.describe('Job queue', () => {
     } finally {
       const kept = before.max_concurrent_jobs
       await saveLimit(page, kept === 0 ? '' : String(kept))
+    }
+  })
+
+  // The queue never held it, as after a restart of the server. Its host never
+  // connects in the demo, so nothing but the cancel ends it.
+  test('lists a running backup the queue lost, and cancels it', async ({ page }) => {
+    const runId = `e2e-lost-${Date.now()}`
+    demoSql(
+      `INSERT INTO backup_reports
+         (agent_id, repo_id, schedule_id, run_id, started_at, finished_at, status)
+       SELECT st.agent_id, s.repo_id, s.id, '${runId}', NOW(), NOW(), 'started'
+       FROM schedules s JOIN schedule_targets st ON st.schedule_id = s.id
+       WHERE s.name = 'Windows file server'`,
+    )
+    try {
+      await loginAsAdmin(page)
+      await page.goto('/queue')
+      const row = jobs(page, 'Running').getByRole('row').filter({ hasText: 'win-files-01' })
+      await expect(row).toHaveCount(1)
+      await expect(row).toContainText('Backup')
+      await expect(row).toContainText('Windows file server')
+
+      await row.getByRole('button', { name: /^Cancel/ }).click()
+      await expect(page.getByText('Stopping the backup')).toBeVisible()
+      await expect(page.getByRole('row').filter({ hasText: 'win-files-01' })).toHaveCount(0)
+    } finally {
+      demoSql(`DELETE FROM backup_reports WHERE run_id = '${runId}'`)
     }
   })
 

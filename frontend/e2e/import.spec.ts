@@ -3,21 +3,9 @@
 
 import { execSync } from 'node:child_process'
 
+import { demoContainer } from './demoContainer'
 import { expandAllArchiveGroups, expect, loginAsAdmin, showEveryAgent, test } from './fixtures'
 import type { Page } from '@playwright/test'
-
-/** Find the running demo server container by its compose service label. */
-function demoContainer(): string {
-  const out = execSync(
-    "docker ps --filter 'label=com.docker.compose.service=demo' --format '{{.Names}}'",
-    { timeout: 10_000 },
-  )
-    .toString()
-    .trim()
-  const name = out.split('\n').find((n) => n.trim())
-  if (!name) throw new Error('demo container not found — is the demo environment running?')
-  return name.trim()
-}
 
 /** Run a borg command inside the demo container as the borg user. */
 function borgRun(container: string, borgCmd: string): string {

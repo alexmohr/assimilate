@@ -28,12 +28,16 @@ const SQUASHED: usize = 153;
 /// The server that brings an older database to [`LAST_SQUASHED`].
 const BRIDGE: &str = "server 0.1.1010 (image ghcr.io/alexmohr/assimilate:sha-6884633)";
 
+/// Why the database could not be brought to this server's schema.
 #[derive(Debug, thiserror::Error)]
 pub enum SchemaError {
+    /// A query on the migration history failed.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
+    /// A migration failed, or the history has one this server does not know.
     #[error("migration error: {0}")]
     Migration(#[from] MigrateError),
+    /// The database did not run every squashed migration.
     #[error(
         "the database is from a version this server can no longer upgrade; nothing was changed. \
          Start {BRIDGE} on it once, then this version again. See \

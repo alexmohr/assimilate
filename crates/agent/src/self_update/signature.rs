@@ -293,6 +293,23 @@ pub(super) mod tests {
         ReleaseKey::from_pub_file(PUBLIC_KEY).unwrap()
     }
 
+    /// A Windows package of three small files, signed with a key of its own.
+    pub const PACKAGE: &[u8] = include_bytes!("testdata/windows.zip");
+    pub const PACKAGE_SIGNATURE: &[u8] = include_bytes!("testdata/windows.minisig");
+    const PACKAGE_KEY: &str = include_str!("testdata/windows.pub");
+
+    pub fn package_key() -> ReleaseKey {
+        ReleaseKey::from_pub_file(PACKAGE_KEY).unwrap()
+    }
+
+    /// A running build [`PACKAGE`] is newer than.
+    pub fn older_windows() -> BuildIdentity {
+        BuildIdentity {
+            target: Target("windows-x86_64".to_owned()),
+            ..older_x86_64()
+        }
+    }
+
     /// A running build the signed test vectors are newer than.
     pub fn older_x86_64() -> BuildIdentity {
         BuildIdentity {

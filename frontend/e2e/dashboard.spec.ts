@@ -1,8 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import type { WebSocketRoute } from '@playwright/test'
+import type { Page, WebSocketRoute } from '@playwright/test'
 import { expect, loginAsAdmin, mockRunningBackupOperation, seededAgentId, test } from './fixtures'
+
+// Opens the dashboard with the UI socket routed rather than connected, so the
+// test decides when a line arrives instead of waiting on a real borg run.
+// Every page load opens its own socket, so the newest one is the dashboard's.
+async function openWithRoutedSocket(page: Page): Promise<WebSocketRoute[]> {
+  const sockets: WebSocketRoute[] = []
+  await page.routeWebSocket('**/ws/ui', (route) => {
+    sockets.push(route)
+  })
+  await loginAsAdmin(page)
+  await page.goto('/')
+  await page.waitForLoadState('networkidle')
+  return sockets
+}
+
+async function sendLogLine(
+  page: Page,
+  sockets: WebSocketRoute[],
+  line: Record<string, unknown>,
+): Promise<void> {
+  const agentId = await seededAgentId(page, 'web-server-01')
+  sockets[sockets.length - 1].send(
+    JSON.stringify({
+      type: 'BackupLog',
+      payload: {
+        hostname: 'web-server-01',
+        agent_id: agentId,
+        repo_id: 1,
+        schedule_id: 1,
+        line: JSON.stringify(line),
+      },
+    }),
+  )
+}
 
 test.describe('Dashboard — Backups In Progress panel', () => {
   test('shows the running backup with its schedule name and a running-for timer', async ({
@@ -73,18 +107,7 @@ test.describe('Dashboard — Backups In Progress panel', () => {
     page,
   }) => {
     await mockRunningBackupOperation(page)
-    // The UI socket is routed rather than connected, so the test decides when
-    // the progress line arrives instead of waiting on a real borg run.
-    // Every page load opens its own socket, so the newest one is the
-    // dashboard's.
-    const sockets: WebSocketRoute[] = []
-    await page.routeWebSocket('**/ws/ui', (route) => {
-      sockets.push(route)
-    })
-
-    await loginAsAdmin(page)
-    await page.goto('/')
-    await page.waitForLoadState('networkidle')
+    const sockets = await openWithRoutedSocket(page)
 
     const item = page.locator('.active-backup-item', { hasText: 'server-daily' }).first()
     // The demo's history for this schedule gives an estimate, so the bar is
@@ -94,27 +117,14 @@ test.describe('Dashboard — Backups In Progress panel', () => {
     })
     await expect(item.locator('.active-backup-progress-pending')).toBeVisible()
     await expect.poll(() => sockets.length).toBeGreaterThan(0)
-    const ws = sockets[sockets.length - 1]
 
     const path = 'srv/data/photos/2026/img_0001.jpg'
-    const agentId = await seededAgentId(page, 'web-server-01')
-    ws.send(
-      JSON.stringify({
-        type: 'BackupLog',
-        payload: {
-          hostname: 'web-server-01',
-          agent_id: agentId,
-          repo_id: 1,
-          schedule_id: 1,
-          line: JSON.stringify({
-            type: 'archive_progress',
-            nfiles: 1234,
-            original_size: 5_000_000,
-            path,
-          }),
-        },
-      }),
-    )
+    await sendLogLine(page, sockets, {
+      type: 'archive_progress',
+      nfiles: 1234,
+      original_size: 5_000_000,
+      path,
+    })
 
     await expect(item.locator('.active-backup-progress-pending')).toHaveCount(0)
     await expect(item.locator('.active-backup-progress')).toContainText('1,234 files')
@@ -122,5 +132,25 @@ test.describe('Dashboard — Backups In Progress panel', () => {
     await expect(shown).toHaveAttribute('title', path)
     await expect(shown.locator('.active-backup-progress-dir')).toHaveText('srv/data/photos/2026/')
     await expect(shown.locator('.active-backup-progress-file')).toHaveText('img_0001.jpg')
+  })
+
+  test('shows the newest script line while a pre-backup command runs', async ({ page }) => {
+    await mockRunningBackupOperation(page)
+    const sockets = await openWithRoutedSocket(page)
+
+    const item = page.locator('.active-backup-item', { hasText: 'server-daily' }).first()
+    await expect(item.locator('.active-backup-progress-pending')).toBeVisible()
+    await expect.poll(() => sockets.length).toBeGreaterThan(0)
+
+    const line = 'INFO: 74% (98.4 GiB of 133.0 GiB) in 39m 52s'
+    await sendLogLine(page, sockets, {
+      type: 'hook_output',
+      phase: 'pre_backup',
+      stream: 'stdout',
+      line,
+    })
+
+    await expect(item.locator('.active-backup-progress-script')).toHaveText(line)
+    await expect(item.locator('.active-backup-progress-pending')).toHaveCount(0)
   })
 })

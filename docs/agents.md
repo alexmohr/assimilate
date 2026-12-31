@@ -366,7 +366,7 @@ The same goes for an existing `agent.log`, and for one with a second hard link t
 
 Running `assimilate-agent.exe` without `service` starts the agent in the console instead, with `BORG_SERVER_URL`, `BORG_AGENT_TOKEN` and `BORG_SERVER_KEY` read from the environment as on Linux.
 
-On Windows the agent runs [hook commands](scheduling.md#pre-and-post-backup-commands) with `cmd.exe`. [VM snapshots](vm-snapshots.md) and [database dumps](database-dumps.md) need a Linux agent: a Windows agent fails a backup that asks for either, saying why. **Deploy agent** installs on Linux only. See [Windows Hosts](windows.md) for backing up files that are in use, and what a Windows backup leaves out.
+On Windows the agent runs [hook commands](scheduling.md#pre-and-post-backup-commands) with `cmd.exe`. [VM snapshots](vm-snapshots.md) and [database dumps](database-dumps.md) need a Linux agent: a Windows agent fails a backup that asks for either, saying why. **Deploy agent** installs on Linux only; the installed service [upgrades from the web interface](windows.md#upgrade-the-agent). See [Windows Hosts](windows.md) for backing up files that are in use, and what a Windows backup leaves out.
 
 ### macOS
 
@@ -497,7 +497,8 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
     | Method | When | Credentials |
     |---|---|---|
     | **Self-update** | The host has the updater and a release key, and its [host policy](host-policy.md) allows updates | None: the agent fetches the [signed build](host-policy.md#signed-agent-updates) and the host's updater installs it |
-    | **SSH** | The host cannot update itself. The list says why: it was installed before signed updates or has no updater, its agent has no release key, it is not a Linux host with systemd, or the server's agent build is not signed | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
+    | **SSH** | The Linux or macOS host cannot update itself. The list says why: it was installed before signed updates or has no updater, its agent has no release key, it is not a Linux host with systemd, or the server's agent build is not signed | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
+    | **By hand** | A Windows host whose agent cannot update itself yet, or a server without the signed Windows agent. Windows hosts are never upgraded over SSH | Cannot be selected: run the [install command](#install-with-one-command) on the host again, with `-Force` |
     | **Locked by host** | The host's policy sets `updates = "off"` | Cannot be selected: update it on the host |
 
 3. Choose how many hosts are upgraded at once: one, two, or all.

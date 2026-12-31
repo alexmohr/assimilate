@@ -186,6 +186,21 @@ async fn connect_and_run(
     run_session(&mut sink, &mut stream, outbox, exec_cmd_tx, running_backups).await
 }
 
+/// Whether an update this agent reports as done is installed already, and
+/// only waits for a restart. Elsewhere the host's updater installs it and
+/// restarts the agent.
+const INSTALLS_ITSELF: bool = cfg!(windows);
+
+/// Ends the connection for a restart once the server knows, from `sent`,
+/// that this agent has installed an update.
+fn restart_if_updated(sent: &AgentToServer, installs_itself: bool) -> Result<(), WsError> {
+    if installs_itself && matches!(sent, AgentToServer::UpdateStaged { .. }) {
+        info!("restarting to run the build just installed");
+        return Err(WsError::RestartRequested);
+    }
+    Ok(())
+}
+
 /// Writes `json` as a text frame, giving up after [`WRITE_TIMEOUT`].
 async fn send_text<S>(sink: &mut S, json: String) -> Result<(), WsError>
 where
@@ -238,6 +253,7 @@ where
                 send_text(sink, json).await?;
                 if let Some(msg) = outbox.sent() {
                     running_backups.sent(&msg);
+                    restart_if_updated(&msg, INSTALLS_ITSELF)?;
                 }
             }
             inbound = stream.next() => {
@@ -740,9 +756,10 @@ pub enum WsError {
     /// A frame did not go out within [`WRITE_TIMEOUT`].
     #[error("a frame did not go out within {WRITE_TIMEOUT:?}")]
     WriteTimedOut,
-    /// The server asked the agent to restart: it shuts down like on a stop
-    /// request, then exits for its service manager to start it again.
-    #[error("the server asked the agent to restart")]
+    /// The server asked the agent to restart, or it installed an update: it
+    /// shuts down like on a stop request, then exits for its service manager
+    /// to start it again.
+    #[error("the agent has to restart")]
     RestartRequested,
 }
 
@@ -1228,6 +1245,21 @@ pub(crate) mod tests {
         assert!(matches!(result, Err(WsError::RestartRequested)));
         assert!(!is_fatal(&WsError::RestartRequested));
         assert_eq!(sent, Vec::<Message>::new());
+    }
+
+    #[test]
+    fn an_agent_that_installed_an_update_restarts_once_it_said_so() {
+        let updated = AgentToServer::UpdateStaged {
+            request_id: "req-1".to_owned(),
+            version: "0.9.4".to_owned(),
+        };
+
+        assert!(matches!(
+            restart_if_updated(&updated, true),
+            Err(WsError::RestartRequested)
+        ));
+        assert!(restart_if_updated(&updated, false).is_ok());
+        assert!(restart_if_updated(&AgentToServer::Pong, true).is_ok());
     }
 
     #[tokio::test]

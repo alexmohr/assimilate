@@ -90,7 +90,12 @@ let controller: UseAgentUpgradeRolloutReturn
 
 function mountDialog(
   preselect: number[] | null = null,
-  overrides: { agents?: AgentRow[]; signedAgentAvailable?: boolean; offerSsh?: boolean } = {},
+  overrides: {
+    agents?: AgentRow[]
+    signedAgentAvailable?: boolean
+    signedWindowsAgentAvailable?: boolean
+    offerSsh?: boolean
+  } = {},
 ): VueWrapper {
   scope = effectScope()
   controller = scope.run(() => useAgentUpgradeRollout()) as UseAgentUpgradeRolloutReturn
@@ -198,6 +203,28 @@ describe('UpgradeAgentsDialog', () => {
     expect(body()).not.toContain('One upgrade over SSH installs the updater')
     // One host has no pace to choose.
     expect(body()).not.toContain('Rollout pace')
+  })
+
+  it('upgrades a Windows host by itself, or says it is done by hand', async () => {
+    const windows = policyReport({ source: 'unsupported' })
+    const off = policyReport({ source: 'unsupported' }, { updates: 'off' })
+    const agents = [
+      upgradeAgent({ id: 1, hostname: 'win-01', host_policy: windows }),
+      upgradeAgent({
+        id: 2,
+        hostname: 'win-old',
+        host_policy: { ...windows, self_update: 'unsupported' },
+      }),
+      upgradeAgent({ id: 3, hostname: 'win-off', host_policy: off }),
+    ]
+    mountDialog(null, { agents, signedWindowsAgentAvailable: true })
+    await flushPromises()
+
+    expect(hostRow('win-01').textContent).toContain('Self-update')
+    expect(hostRow('win-old').textContent).toContain('By hand')
+    expect(hostRow('win-old').textContent).toContain('run the install command on the host again')
+    expect(hostRow('win-off').textContent).toContain('Locked by host')
+    expect(body()).toContain('1 of 3 hosts selected')
   })
 
   it('offers SSH in place of a self-update, but not while the rollout runs', async () => {

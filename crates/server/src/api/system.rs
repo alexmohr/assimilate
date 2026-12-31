@@ -13,7 +13,10 @@ use shared::{
 use sqlx::PgPool;
 
 use super::{
-    deploy::{agent_binary_dir, query_available_agent_version, signed_agent_available},
+    deploy::{
+        agent_binary_dir, query_available_agent_version, signed_agent_available,
+        signed_windows_agent_available,
+    },
     helpers::{self, MaxLen},
 };
 use crate::{
@@ -709,6 +712,9 @@ pub struct VersionResponse {
     /// Whether the server carries a signature beside the agent build it
     /// offers, which agents need to update themselves.
     pub signed_agent_available: bool,
+    /// Whether the server carries the signed Windows package, which Windows
+    /// agents need to update themselves.
+    pub signed_windows_agent_available: bool,
 }
 
 #[utoipa::path(
@@ -731,6 +737,7 @@ pub async fn get_version(_admin: RequireAdmin) -> Result<Json<VersionResponse>, 
     let binary_dir = agent_binary_dir().await;
     let agent_version = query_available_agent_version(&binary_dir).await;
     let signed_agent_available = signed_agent_available(&binary_dir).await;
+    let signed_windows_agent_available = signed_windows_agent_available(&binary_dir).await;
 
     let git_sha = option_env!("GIT_SHA").unwrap_or_default();
     let server_version = if git_sha.is_empty() {
@@ -750,6 +757,7 @@ pub async fn get_version(_admin: RequireAdmin) -> Result<Json<VersionResponse>, 
         server_commit_count,
         agent_version,
         signed_agent_available,
+        signed_windows_agent_available,
     }))
 }
 

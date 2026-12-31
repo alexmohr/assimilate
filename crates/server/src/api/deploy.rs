@@ -34,7 +34,7 @@ use super::{
     audit_trail::ClientIp,
     auth::AuthUser,
     helpers::{self, DomainQuery, MaxLen},
-    read_scope,
+    install, read_scope,
 };
 use crate::{
     AppState, db,
@@ -132,6 +132,20 @@ pub async fn signed_agent_available(binary_dir: &std::path::Path) -> bool {
     tokio::fs::try_exists(PathBuf::from(signature))
         .await
         .unwrap_or(false)
+}
+
+/// Whether the server carries the Windows package with its signature, which
+/// Windows agents need to update themselves.
+pub async fn signed_windows_agent_available(binary_dir: &std::path::Path) -> bool {
+    for name in [install::WINDOWS_PACKAGE, install::WINDOWS_PACKAGE_SIGNATURE] {
+        if !tokio::fs::try_exists(binary_dir.join(name))
+            .await
+            .unwrap_or(false)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Query the available agent version from the binary directory.
@@ -843,6 +857,26 @@ mod tests {
             .await
             .unwrap();
         assert!(signed_agent_available(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn a_signed_windows_agent_is_the_package_with_its_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!signed_windows_agent_available(dir.path()).await);
+
+        tokio::fs::write(dir.path().join(install::WINDOWS_PACKAGE), b"package")
+            .await
+            .unwrap();
+        assert!(!signed_windows_agent_available(dir.path()).await);
+
+        let signature = dir.path().join(install::WINDOWS_PACKAGE_SIGNATURE);
+        tokio::fs::write(signature, b"sig").await.unwrap();
+        assert!(signed_windows_agent_available(dir.path()).await);
+        // It is no binary a deploy over SSH could install.
+        assert_eq!(
+            ssh::list_agent_binaries(dir.path()).await,
+            Vec::<String>::new()
+        );
     }
 
     #[cfg(unix)]

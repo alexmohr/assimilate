@@ -13,7 +13,10 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -46,6 +49,15 @@ const DESCRIPTION: &str = "Runs Assimilate backups on this machine.";
 const ERROR_SERVICE_EXISTS: i32 = 1073;
 /// `ERROR_SERVICE_DOES_NOT_EXIST`: `uninstall` of a service that isn't there.
 const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+
+/// Whether this process is the service, which the SCM starts again after an
+/// exit, and not an agent in a console.
+static RUNNING_AS_SERVICE: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process runs as the service.
+pub fn is_running() -> bool {
+    RUNNING_AS_SERVICE.load(Ordering::Relaxed)
+}
 
 /// How long the SCM waits after each restart before starting the agent again.
 const RESTART_DELAY: Duration = Duration::from_secs(10);
@@ -354,6 +366,7 @@ fn run_service(
         "service starting"
     );
 
+    RUNNING_AS_SERVICE.store(true, Ordering::Relaxed);
     let stop = Arc::new(Notify::new());
     let handler_stop = Arc::clone(&stop);
     // `ServiceControl` is non-exhaustive, so this can't be an exhaustive

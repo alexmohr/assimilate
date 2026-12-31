@@ -763,13 +763,11 @@ api POST "/api/schedules" "{
     \"backup_sources\": [\"/etc\"]
 }" > /dev/null
 
-# The month of the yearly schedules below, which must not come up while the demo
-# runs. January, except from December until it is over: the Schedules page would
-# then list their runs, and the overlaps they cause, as coming up.
-case "$(date -u +%m)" in
-    12 | 01) YEARLY_MONTH=7 ;;
-    *) YEARLY_MONTH=1 ;;
-esac
+# The day and month for the yearly crons of schedules that must not fire
+# during a tour: the first of a month five to six months ahead. A fixed date
+# comes around once a year, and on the day before it such a schedule is due
+# with all the daily ones and shows up in the overlap notices.
+YEARLY_CRON_DATE=$(date -u -d '+182 days' '+1 %-m')
 
 # What pressing Run now on a host that is offline leaves behind: a pending
 # report the server holds until the agent reconnects. offline-due-01 never
@@ -788,7 +786,7 @@ QUEUED_RUN_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Queued run demo\",
     \"agent_ids\": [$OFFLINE_DUE_ID],
     \"repo_id\": $REPO_DAILY_ID,
-    \"cron_expression\": \"0 4 1 $YEARLY_MONTH *\",
+    \"cron_expression\": \"0 4 $YEARLY_CRON_DATE *\",
     \"enabled\": true,
     \"keep_hourly\": 0,
     \"keep_daily\": 7,
@@ -842,7 +840,7 @@ FLEET_RUNS_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Fleet nightly demo\",
     \"agent_ids\": [$DB01_ID, $MEDIA_ID],
     \"repo_id\": $REPO_DAILY_ID,
-    \"cron_expression\": \"0 5 1 $YEARLY_MONTH *\",
+    \"cron_expression\": \"0 5 $YEARLY_CRON_DATE *\",
     \"enabled\": true,
     \"keep_hourly\": 0,
     \"keep_daily\": 7,
@@ -1449,7 +1447,7 @@ WIN_FILES_ID=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc "SELEC
 WIN_FILES_POLICY='{"policy": {"updates": "signed", "hooks": "any", "restore": "anywhere",
     "database_dumps": true, "vms": true, "ssh_deploy": true, "destinations": null,
     "sources": null, "destructive": "allow"}, "source": "unsupported", "hook_scripts": [],
-    "runs_as_root": false, "user": null, "self_update": "unsupported", "release_key": null}'
+    "runs_as_root": false, "user": null, "self_update": "ready", "release_key": "RWQ3f9a2"}'
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -c \
     "UPDATE agents SET host_policy = '$WIN_FILES_POLICY' WHERE id = $WIN_FILES_ID" > /dev/null
 api POST "/api/schedules" "{

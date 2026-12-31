@@ -12,6 +12,10 @@
 //! replaces the binary and restarts the agent. An agent that has been taken
 //! over can therefore at most hand its updater a build the release key
 //! signed and that is newer than the one installed.
+//!
+//! On Windows the service runs as `LocalSystem`, which nothing on the host
+//! outranks, so there is no updater to hand the build to: the agent checks
+//! the package the same way and installs it itself ([`package`]).
 
 use std::path::Path;
 
@@ -20,6 +24,8 @@ use shared::host_policy::{HostPolicy, SelfUpdateStatus, UpdatePolicy};
 #[cfg(target_os = "linux")]
 mod apply;
 mod download;
+#[cfg(any(windows, test))]
+mod package;
 mod request;
 mod signature;
 #[cfg(target_os = "linux")]
@@ -29,6 +35,7 @@ pub use self::{request::handle_update_request, signature::ReleaseKey};
 
 /// Where the agent leaves a build for the host's updater. Created by the
 /// installer, owned by the user the agent runs as.
+#[cfg(not(windows))]
 pub const UPDATE_DIR: &str = "/var/lib/assimilate/update";
 
 /// The systemd path unit that runs the updater when a build is staged.
@@ -50,11 +57,41 @@ pub const MAX_BUILD_BYTES: u64 = 256 * 1024 * 1024;
 /// The largest signature the agent fetches or installs.
 pub const MAX_SIGNATURE_BYTES: u64 = 16 * 1024;
 
+/// What the agent runs on, as far as updating it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// Linux, where the host's updater installs a build.
+    Linux,
+    /// The Windows service, which installs its package itself.
+    #[cfg(any(windows, test))]
+    WindowsService,
+    /// Anything else, such as macOS or an agent in a Windows console, which
+    /// nothing would start again.
+    Other,
+}
+
+impl Platform {
+    /// What this agent was built for, leaving the Windows service aside.
+    const BUILT_FOR: Self = if cfg!(target_os = "linux") {
+        Self::Linux
+    } else {
+        Self::Other
+    };
+
+    /// What this agent runs on.
+    fn current() -> Self {
+        #[cfg(windows)]
+        if crate::service::is_running() {
+            return Self::WindowsService;
+        }
+        Self::BUILT_FOR
+    }
+}
+
 /// What the host has for updating the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Host {
-    /// Whether the agent runs on Linux.
-    pub linux: bool,
+    pub platform: Platform,
     /// Whether the host runs systemd; a container usually does not.
     pub systemd: bool,
     /// Whether the updater's path unit is installed.
@@ -70,7 +107,7 @@ impl Host {
                 .unwrap_or(false)
         };
         Self {
-            linux: cfg!(target_os = "linux"),
+            platform: Platform::current(),
             systemd: exists(SYSTEMD_RUNTIME_DIR).await,
             updater: exists(UPDATER_PATH_UNIT).await,
         }
@@ -79,13 +116,19 @@ impl Host {
 
 /// Whether the server can update this agent, and if not, why not.
 pub fn status(host: Host, policy: &HostPolicy, key: Option<&ReleaseKey>) -> SelfUpdateStatus {
-    if !host.linux || !host.systemd {
+    let (supported, installer) = match host.platform {
+        Platform::Linux => (host.systemd, host.updater),
+        #[cfg(any(windows, test))]
+        Platform::WindowsService => (true, true),
+        Platform::Other => (false, false),
+    };
+    if !supported {
         return SelfUpdateStatus::Unsupported;
     }
     match policy.updates {
         UpdatePolicy::Off => SelfUpdateStatus::DisabledByHost,
         UpdatePolicy::Signed if key.is_none() => SelfUpdateStatus::NoReleaseKey,
-        UpdatePolicy::Signed if !host.updater => SelfUpdateStatus::NoUpdater,
+        UpdatePolicy::Signed if !installer => SelfUpdateStatus::NoUpdater,
         UpdatePolicy::Signed => SelfUpdateStatus::Ready,
     }
 }
@@ -108,7 +151,8 @@ pub fn unavailable_reason(status: SelfUpdateStatus) -> Option<String> {
             shared::host_policy::RELEASE_KEY_FILE
         ),
         SelfUpdateStatus::Unsupported => "this agent cannot update itself on its platform (only \
-                                          Linux with systemd can); upgrade it over SSH"
+                                          Linux with systemd and the Windows service can); \
+                                          upgrade it over SSH"
             .to_owned(),
     };
     Some(reason)
@@ -181,7 +225,7 @@ mod tests {
     use super::*;
 
     const READY: Host = Host {
-        linux: true,
+        platform: Platform::Linux,
         systemd: true,
         updater: true,
     };
@@ -220,7 +264,7 @@ mod tests {
             ..READY
         };
         let macos = Host {
-            linux: false,
+            platform: Platform::Other,
             ..READY
         };
 
@@ -237,6 +281,25 @@ mod tests {
             unavailable_reason(SelfUpdateStatus::DisabledByHost)
                 .unwrap()
                 .contains("/etc/assimilate/policy.toml")
+        );
+    }
+
+    #[test]
+    fn a_windows_service_needs_a_key_and_no_updater() {
+        let key = signature::tests::key();
+        let service = Host {
+            platform: Platform::WindowsService,
+            systemd: false,
+            updater: false,
+        };
+
+        assert_eq!(
+            status(service, &HostPolicy::default(), Some(&key)),
+            SelfUpdateStatus::Ready
+        );
+        assert_eq!(
+            status(service, &HostPolicy::default(), None),
+            SelfUpdateStatus::NoReleaseKey
         );
     }
 

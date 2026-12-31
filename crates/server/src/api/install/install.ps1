@@ -81,8 +81,16 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 if ($Version -eq ('@' + 'VERSION@')) { Fail 'this script was not served by an Assimilate server' }
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Fail "unsupported architecture: $env:PROCESSOR_ARCHITECTURE" }
-if ((Get-Service -Name 'assimilate-agent' -ErrorAction SilentlyContinue) -and -not $Force) {
+$service = Get-Service -Name 'assimilate-agent' -ErrorAction SilentlyContinue
+if ($service -and -not $Force) {
     Fail 'this host already has the assimilate-agent service; use -Force to install again'
+}
+$wasRunning = $service -and $service.Status -eq 'Running'
+
+# Starts the service that was stopped to replace the agent, unless
+# `service install` does. It goes on with the token it had.
+function Resume-Agent {
+    if ($wasRunning) { Start-Service -Name 'assimilate-agent' -ErrorAction Continue }
 }
 
 $name = "assimilate-agent-$Version-x86_64-pc-windows-msvc.zip"
@@ -100,7 +108,17 @@ try {
     if ($actual -ne $expected.ToUpperInvariant()) { Fail "the SHA-256 of $name is $actual, expected $expected" }
     Write-Host '==> SHA-256 verified'
 
-    Expand-Archive (Join-Path $work $name) -DestinationPath $InstallDir -Force
+    # Windows does not let the program of a running service be overwritten.
+    if ($wasRunning) {
+        Write-Host '==> Stopping the service to replace the agent'
+        $service | Stop-Service
+    }
+    try {
+        Expand-Archive (Join-Path $work $name) -DestinationPath $InstallDir -Force
+    } catch {
+        Resume-Agent
+        throw
+    }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
@@ -113,13 +131,17 @@ Write-Host "==> Enrolling this host with $Server"
 $env:BORG_ENROLLMENT_TOKEN = $Token
 try {
     $agentToken = (& $agent --enroll --server-url $Server --server-key $ServerKey | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0 -or -not $agentToken) { Fail 'enrollment failed; create a new token in the Add agent dialog and try again' }
+    if ($LASTEXITCODE -ne 0 -or -not $agentToken) {
+        Resume-Agent
+        Fail 'enrollment failed; create a new token in the Add agent dialog and try again'
+    }
 } finally {
     Remove-Item Env:\BORG_ENROLLMENT_TOKEN -ErrorAction SilentlyContinue
 }
 
 if ($SkipService) {
     Write-Host '==> Skipping the service; the agent token was not stored'
+    Resume-Agent
     exit 0
 }
 $env:BORG_SERVER_URL = $Server
@@ -127,7 +149,10 @@ $env:BORG_SERVER_KEY = $ServerKey
 $env:BORG_AGENT_TOKEN = $agentToken
 try {
     & $agent service install
-    if ($LASTEXITCODE -ne 0) { Fail 'installing the service failed' }
+    if ($LASTEXITCODE -ne 0) {
+        Resume-Agent
+        Fail 'installing the service failed'
+    }
 } finally {
     Remove-Item Env:\BORG_SERVER_URL, Env:\BORG_SERVER_KEY, Env:\BORG_AGENT_TOKEN -ErrorAction SilentlyContinue
 }

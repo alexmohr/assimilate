@@ -960,6 +960,7 @@ onMounted(() => {
     .then((res) => {
       availableAgentVersion.value = res.agent_version
       signedAgentAvailable.value = res.signed_agent_available === true
+      signedWindowsAgentAvailable.value = res.signed_windows_agent_available === true
     })
     .catch(logger.error)
   if (authStore.canDeployAgent) void upgradeRollout.resume()
@@ -970,6 +971,7 @@ onMounted(() => {
  * page follows it, so its progress shows with the dialog closed too.
  */
 const signedAgentAvailable = ref(false)
+const signedWindowsAgentAvailable = ref(false)
 const upgradeRollout = useAgentUpgradeRollout()
 const upgradeRolloutStatus = upgradeRollout.status
 const upgradeRunning = computed(
@@ -984,7 +986,11 @@ const behindAgents = computed(() =>
 
 const upgradeableIds = computed<Set<number>>(() => {
   if (!authStore.canDeployAgent) return new Set()
-  const context = { signedAgentAvailable: signedAgentAvailable.value, canSsh: true }
+  const context = {
+    signedAgentAvailable: signedAgentAvailable.value,
+    signedWindowsAgentAvailable: signedWindowsAgentAvailable.value,
+    canSsh: true,
+  }
   return new Set(
     behindAgents.value
       .filter((agent) => upgradePlan(agent, context).kind !== 'locked')
@@ -1462,6 +1468,7 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
       :agents="behindAgents"
       :target-version="upgradeRolloutStatus?.target_version ?? availableAgentVersion"
       :signed-agent-available="signedAgentAvailable"
+      :signed-windows-agent-available="signedWindowsAgentAvailable"
       :can-ssh="authStore.canDeployAgent"
       :backing-up="backingUpIds"
       :rollout="upgradeRollout"

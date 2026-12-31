@@ -35,7 +35,7 @@ While at least one backup is running, a **Backups In Progress** panel appears ab
 
 Under each row's heading, a progress bar fills with the share of that average run that has already elapsed. It stops just short of full if a run takes longer than usual, so it never looks finished while borg is still working. Without an estimate, the bar shows a sweeping segment.
 
-Below the bar, a single line shows the files and data processed so far, plus the file currently being backed up. Until the first progress report arrives, the line says it is waiting for one. If the path is too long to fit, the directory part is shortened first, so the file name stays visible unless it is too long for the line on its own; hover over the path to see all of it. Every row stays the same height, so streaming progress doesn't make the panel jump.
+Below the bar, a single line shows the files and data processed so far, plus the file currently being backed up. While a [pre- or post-backup command](scheduling.md#pre-and-post-backup-commands) prints something, the line shows the newest line of its **Script output** instead, until borg reports progress again; the **Backup in progress** card on the agent's or the schedule's Overview has the earlier lines. Until there is either, the line says it is waiting for the first progress report. If the path is too long to fit, the directory part is shortened first, so the file name stays visible unless it is too long for the line on its own; hover over the path to see all of it. Every row stays the same height, so streaming progress doesn't make the panel jump.
 
 ## Backup Stats
 

@@ -1980,11 +1980,12 @@ describe('AgentDetailView - tab structure and settings', () => {
     async function openSelfUpdate(
       existing: Record<string, unknown> | null = null,
       agentVersion: string | null = '2.0.0',
+      hostPolicy = policyReport(),
     ): Promise<VueWrapper<ComponentPublicInstance>> {
       vi.mocked(apiClient.get).mockImplementation((url: string) => {
         if (url === '/agents')
           return Promise.resolve({
-            data: [{ ...mockAgent, agent_commit_count: 1, host_policy: policyReport() }],
+            data: [{ ...mockAgent, agent_commit_count: 1, host_policy: hostPolicy }],
           })
         if (url === '/system/version')
           return Promise.resolve({
@@ -2020,6 +2021,17 @@ describe('AgentDetailView - tab structure and settings', () => {
       const wrapper = await openSelfUpdate(null, null)
       expect(wrapper.findComponent(UpgradeAgentsDialog).exists()).toBe(false)
       expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(true)
+    })
+
+    it('shows a Windows host that is upgraded by hand, without offering SSH', async () => {
+      const wrapper = await openSelfUpdate(
+        null,
+        '2.0.0',
+        policyReport({ source: 'unsupported', self_update: 'unsupported' }),
+      )
+      const dialog = wrapper.findComponent(UpgradeAgentsDialog)
+      expect(dialog.props('offerSsh')).toBe(false)
+      expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(false)
     })
 
     it('switches to the SSH deploy when asked to', async () => {

@@ -558,7 +558,8 @@ pub enum PolicySource {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum SelfUpdateStatus {
-    /// The agent can fetch, verify and hand a new build to its updater.
+    /// The agent can fetch and verify a new build and hand it to its updater,
+    /// or on Windows install it.
     Ready,
     /// The host's policy turns updates from the server off.
     DisabledByHost,
@@ -566,7 +567,8 @@ pub enum SelfUpdateStatus {
     NoUpdater,
     /// The agent has no release key to check a build against.
     NoReleaseKey,
-    /// The agent's platform has no updater (macOS, Windows, or a container).
+    /// The agent's platform has no updater (macOS, a container, or a Windows
+    /// agent that is not the service).
     Unsupported,
 }
 
@@ -612,6 +614,14 @@ pub struct HostPolicyReport {
     /// does not say.
     #[serde(default)]
     pub vm_helper: Option<VmHelperStatus>,
+}
+
+impl HostPolicyReport {
+    /// Whether the agent runs on Windows, the one system without policy files.
+    #[must_use]
+    pub const fn is_windows(&self) -> bool {
+        matches!(self.source, PolicySource::Unsupported)
+    }
 }
 
 /// Whether `name` can name a script in [`HOOKS_DIR`]: one path component of

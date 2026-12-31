@@ -90,12 +90,12 @@ impl BuildSource for HttpSource {
     }
 }
 
-/// The build for this agent's architecture and its signature.
+/// The build for this agent's system and architecture, and its signature.
 pub async fn fetch_build(
     source: &impl BuildSource,
     arch: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), DownloadError> {
-    let query = format!("?os=linux&arch={arch}");
+    let query = format!("?os={}&arch={arch}", std::env::consts::OS);
     let build = source
         .fetch(&format!("/download/agent{query}"), super::MAX_BUILD_BYTES)
         .await?;

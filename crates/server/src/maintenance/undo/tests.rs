@@ -106,7 +106,8 @@ impl<'a> Admin<'a> {
 
     async fn put_back(&self) -> Result<StatusCode, ApiError> {
         let (state, admin, ip, repo) = self.request();
-        let started = undo_api::put_back_undone_deletes(state, admin, ip, repo).await;
+        // Boxed for the same reason as in `undo`.
+        let started = Box::pin(undo_api::put_back_undone_deletes(state, admin, ip, repo)).await;
         self.host.settled().await;
         started
     }

@@ -5,12 +5,9 @@
 //! an agent that is root takes them itself, any other asks the host's
 //! virtual machine helper to.
 
-use shared::host_policy::VmHelperStatus;
 #[cfg(target_os = "linux")]
-use shared::{
-    host_policy::{POLICY_FILE, VM_HELPER_SOCKET},
-    vm::VmBuildRequest,
-};
+use shared::host_policy::{POLICY_FILE, VM_HELPER_SOCKET};
+use shared::{host_policy::VmHelperStatus, vm::VmBuildRequest};
 
 #[cfg(target_os = "linux")]
 use crate::vm_helper::client::VmHelperClient;

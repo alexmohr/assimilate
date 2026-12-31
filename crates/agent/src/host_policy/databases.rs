@@ -12,9 +12,11 @@
 //! file of the host then needs a database that is there already, so it never
 //! creates a file in a directory that holds none.
 
-use std::fmt;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 #[cfg(unix)]
 use shared::database::{DEFAULT_DUMP_DIR, DatabaseRuntime, DumpFormat, is_absolute_posix_path};
@@ -64,6 +66,7 @@ pub struct Guard {
 }
 
 /// A database setting that is limited.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseSetting {
     PostgresqlPrograms,
@@ -75,6 +78,7 @@ pub enum DatabaseSetting {
     SqliteFile,
 }
 
+#[cfg(unix)]
 impl fmt::Display for DatabaseSetting {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

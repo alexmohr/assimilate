@@ -15,6 +15,11 @@ export type MaintenanceStoppedResponse = {
    */
   vanished_archives: Array<string>;
   /**
+   * Archives a prune would take into account although no backup run wrote
+   * them, or not at the time they are dated.
+   */
+  unreported_archives: Array<string>;
+  /**
    * Data deleted from archives that are still listed, if any was.
    */
   deleted_data: DeletedDataResponse | null;

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM repo_unreported_archives WHERE repo_id = $1 AND archive_name <> ALL($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bf8189250c8961239a0592661d44e9fbcc4ede10d8eeafb7023b1a9c74a87415"
+}

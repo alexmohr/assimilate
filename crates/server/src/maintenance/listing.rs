@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use shared::time::Timestamp;
+
 use crate::error::ApiError;
 
 /// The id borg gives an archive: lowercase hex, as `borg list --json` prints
@@ -39,13 +41,28 @@ impl BorgArchiveId {
 }
 
 /// The archives `borg list --json` printed: each name with its id, when borg
-/// printed a usable one.
+/// printed a usable one, and its time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Listing(HashMap<String, Option<BorgArchiveId>>);
+pub struct Listing(HashMap<String, Listed>);
+
+/// What a listing says about an archive.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Listed {
+    id: Option<BorgArchiveId>,
+    /// The time borg prunes the archive by.
+    archived_at: Option<Timestamp>,
+}
 
 impl FromIterator<(String, Option<BorgArchiveId>)> for Listing {
     fn from_iter<I: IntoIterator<Item = (String, Option<BorgArchiveId>)>>(archives: I) -> Self {
-        Self(archives.into_iter().collect())
+        let archives = archives.into_iter().map(|(name, id)| {
+            let listed = Listed {
+                id,
+                archived_at: None,
+            };
+            (name, listed)
+        });
+        Self(archives.collect())
     }
 }
 
@@ -80,7 +97,13 @@ impl Listing {
                         .get("id")
                         .and_then(serde_json::Value::as_str)
                         .and_then(BorgArchiveId::parse);
-                    Some((name.to_owned(), id))
+                    let archived_at = archive
+                        .get("time")
+                        .or_else(|| archive.get("start"))
+                        .and_then(serde_json::Value::as_str)
+                        // borg 1 leaves the offset out; it runs in UTC here.
+                        .and_then(Timestamp::parse_assuming_utc);
+                    Some((name.to_owned(), Listed { id, archived_at }))
                 })
                 .collect(),
         )
@@ -104,13 +127,20 @@ impl Listing {
         self.0.contains_key(name)
     }
 
+    /// The time borg prunes the archive of this name by, if it is listed with
+    /// one.
+    #[must_use]
+    pub fn archived_at(&self, name: &str) -> Option<Timestamp> {
+        self.0.get(name)?.archived_at
+    }
+
     /// The listed archives that have an id, as parallel name and id lists, for
     /// recording.
     #[must_use]
     pub fn with_ids(&self) -> (Vec<String>, Vec<BorgArchiveId>) {
         self.0
             .iter()
-            .filter_map(|(name, id)| Some((name.clone(), id.clone()?)))
+            .filter_map(|(name, listed)| Some((name.clone(), listed.id.clone()?)))
             .unzip()
     }
 
@@ -122,13 +152,15 @@ impl Listing {
         expected
             .0
             .iter()
-            .filter_map(|(name, id)| match (self.0.get(name), id) {
-                (None, _) => Some((name.clone(), Disappearance::Gone)),
-                (Some(Some(now)), Some(then)) => {
-                    (now != then).then(|| (name.clone(), Disappearance::Replaced))
-                }
-                (Some(_), _) => None,
-            })
+            .filter_map(
+                |(name, then)| match (self.0.get(name).map(|now| &now.id), &then.id) {
+                    (None, _) => Some((name.clone(), Disappearance::Gone)),
+                    (Some(Some(now)), Some(then)) => {
+                        (now != then).then(|| (name.clone(), Disappearance::Replaced))
+                    }
+                    (Some(_), _) => None,
+                },
+            )
             .collect()
     }
 
@@ -140,7 +172,7 @@ impl Listing {
         let mut named: Vec<String> = self
             .0
             .iter()
-            .filter(|(name, id)| pruned.removed(name, id.as_ref()))
+            .filter(|(name, listed)| pruned.removed(name, listed.id.as_ref()))
             .map(|(name, _)| name.clone())
             .collect();
         named.sort();
@@ -158,7 +190,8 @@ impl Listing {
             .filter(|(name, id)| {
                 self.0
                     .get(*name)
-                    .is_some_and(|now| now.as_ref().is_some_and(|now| now != *id))
+                    .and_then(|now| now.id.as_ref())
+                    .is_some_and(|now| now != *id)
             })
             .map(|(name, _)| name)
     }
@@ -435,6 +468,23 @@ mod tests {
         assert_eq!(listed.with_ids(), (vec!["a-1".to_owned()], vec![id(ID_A)]));
         assert!(listed.contains("a-2"));
         assert!(!listed.is_empty());
+    }
+
+    #[test]
+    fn the_time_is_the_one_borg_prunes_by() {
+        let json = concat!(
+            r#"{"archives":[{"name":"a","time":"2026-11-03T02:00:00.000000","start":"x"},"#,
+            r#"{"name":"b","start":"2026-11-03T02:00:00.000000+00:00"},"#,
+            r#"{"name":"c","time":"yesterday"},{"name":"d"}]}"#
+        );
+        let listed = Listing::parse(json.as_bytes()).unwrap();
+        let at = Timestamp::parse_assuming_utc("2026-11-03T02:00:00");
+        assert!(at.is_some());
+        assert_eq!(listed.archived_at("a"), at);
+        assert_eq!(listed.archived_at("b"), at);
+        for name in ["c", "d", "e"] {
+            assert_eq!(listed.archived_at(name), None, "{name}");
+        }
     }
 
     #[test]

@@ -33,6 +33,7 @@ function mount(stopped: Partial<MaintenanceStoppedResponse> = {}): VueWrapper {
       stopped: {
         since: '2026-10-19T04:31:00Z',
         vanished_archives: ['nas-1'],
+        unreported_archives: [],
         deleted_data: null,
         ...stopped,
       },
@@ -58,6 +59,18 @@ describe('RepoMaintenanceStopped', () => {
     })
     expect(wrapper.text()).toContain('Data was deleted from archives that are still listed (12')
     expect(wrapper.text()).not.toContain('These archives are gone')
+  })
+
+  it('names archives no run wrote, which there is nothing to undo about', async () => {
+    const wrapper = mount({ vanished_archives: [], unreported_archives: ['web-s3-x'] })
+    expect(wrapper.text()).toContain('no backup run wrote them')
+    expect(wrapper.text()).toContain('web-s3-x')
+    expect(wrapper.text()).not.toContain('Undo deletes')
+    expect(wrapper.text()).not.toContain('Nothing was written')
+
+    await clickButton(wrapper, 'Accept and resume')
+    expect(dialogText()).toContain('count as backups from now on')
+    expect(dialogText()).not.toContain('what is missing is gone')
   })
 
   it('shows what an undo would do before anything changes', async () => {

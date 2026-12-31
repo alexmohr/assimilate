@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO archives (repo_id, name, accepted)\n         SELECT $1, name, true FROM UNNEST($2::text[]) AS t(name)\n         ON CONFLICT (repo_id, name) DO UPDATE SET accepted = true WHERE NOT archives.accepted",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "65c356da8fd93f8ac7d6d3b06a1f8a5f9a01722e3e51083d1a389aa64ec2a26d"
+}

@@ -47,6 +47,8 @@ pub struct UnreportedDeletes {
     pub archives: Vec<String>,
     /// How many objects of archives still listed were deleted.
     pub objects: Option<i64>,
+    /// The archives no backup run accounts for, by name.
+    pub unreported: Vec<String>,
     /// When the first of it was noticed.
     pub noticed_at: Option<Timestamp>,
 }
@@ -135,18 +137,30 @@ pub async fn take_unreported(
     )
     .fetch_optional(&mut *tx)
     .await?;
+    let unreported = sqlx::query!(
+        "UPDATE repo_unreported_archives SET notified_at = NOW()
+         WHERE repo_id = $1 AND notified_at IS NULL
+         RETURNING archive_name, found_at",
+        repo_id,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
 
     let noticed_at = vanished
         .iter()
         .map(|row| row.vanished_at)
         .chain(deleted.iter().map(|row| row.found_at))
+        .chain(unreported.iter().map(|row| row.found_at))
         .min();
     let mut archives: Vec<String> = vanished.into_iter().map(|row| row.archive_name).collect();
     archives.sort();
+    let mut unreported: Vec<String> = unreported.into_iter().map(|row| row.archive_name).collect();
+    unreported.sort();
     Ok(noticed_at.is_some().then(|| UnreportedDeletes {
         archives,
         objects: deleted.map(|row| row.objects),
+        unreported,
         noticed_at,
     }))
 }
@@ -160,7 +174,9 @@ pub async fn list_unreported(pool: &PgPool) -> Result<Vec<i64>, ApiError> {
     sqlx::query_scalar!(
         r#"SELECT repo_id AS "repo_id!" FROM repo_vanished_archives WHERE notified_at IS NULL
            UNION
-           SELECT repo_id FROM repo_deleted_data WHERE notified_at IS NULL"#
+           SELECT repo_id FROM repo_deleted_data WHERE notified_at IS NULL
+           UNION
+           SELECT repo_id FROM repo_unreported_archives WHERE notified_at IS NULL"#
     )
     .fetch_all(pool)
     .await
@@ -203,7 +219,8 @@ pub async fn list_resumable(pool: &PgPool) -> Result<Vec<ResumableRow>, ApiError
         "SELECT m.repo_id, m.cron_expression FROM repo_maintenance m
          WHERE m.stopped_at IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM repo_vanished_archives v WHERE v.repo_id = m.repo_id)
-           AND NOT EXISTS (SELECT 1 FROM repo_deleted_data d WHERE d.repo_id = m.repo_id)"
+           AND NOT EXISTS (SELECT 1 FROM repo_deleted_data d WHERE d.repo_id = m.repo_id)
+           AND NOT EXISTS (SELECT 1 FROM repo_unreported_archives u WHERE u.repo_id = m.repo_id)"
     )
     .fetch_all(pool)
     .await

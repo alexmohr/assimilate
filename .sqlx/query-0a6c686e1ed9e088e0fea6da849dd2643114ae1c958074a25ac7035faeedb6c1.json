@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE schedules SET keep_hourly = 0, keep_daily = 1, keep_weekly = 0, keep_monthly = 0, keep_yearly = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "0a6c686e1ed9e088e0fea6da849dd2643114ae1c958074a25ac7035faeedb6c1"
+}

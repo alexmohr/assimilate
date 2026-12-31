@@ -20581,7 +20581,7 @@ mod undo_deletes_queries {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn every_query_reports_a_database_that_is_away(pool: PgPool) {
-        use db::undo_deletes as undo;
+        use db::{undo_deletes as undo, unreported_archives as unreported};
 
         let repo_id = append_only_repo(&pool).await;
         pool.close().await;
@@ -20591,6 +20591,20 @@ mod undo_deletes_queries {
             undo::list_unreported(&pool).await.map(drop),
             undo::list_recent_backups(&pool, repo_id, 3).await.map(drop),
             undo::list_resumable(&pool).await.map(drop),
+            unreported::list_writers(&pool, repo_id).await.map(drop),
+            unreported::accepted_at(&pool, repo_id).await.map(drop),
+            unreported::list_accepted(&pool, repo_id, &[])
+                .await
+                .map(drop),
+            unreported::list_reported(&pool, repo_id, &[])
+                .await
+                .map(drop),
+            unreported::accept(&pool, repo_id, &[], now).await,
+            unreported::record(&pool, repo_id, &[]).await,
+            unreported::retain(&pool, repo_id, &[]).await,
+            unreported::list(&pool, repo_id).await.map(drop),
+            unreported::list_repos(&pool).await.map(drop),
+            unreported::accept_noted(&pool, repo_id, &[]).await,
             undo::get_deleted_data(&pool, repo_id).await.map(drop),
             undo::record_deleted_data(&pool, repo_id, 1, 1).await,
             undo::clear_deleted_data(&pool, repo_id).await,

@@ -20001,7 +20001,7 @@ id_of() {{
     done < "$D/archives"
     printf ']}}\n'
     ;;
-  check)
+  check) cat "$D/check_adds" >> "$D/archives" 2>/dev/null || true
     [ ! -f "$D/check_removes" ] || remove "$(cat "$D/check_removes")"
     if [ -f "$D/check_exit" ]; then
       echo "fake check failure" >&2
@@ -20222,6 +20222,62 @@ esac
         let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
         assert_eq!(outcome, "stopped");
         assert!(detail.unwrap().contains("a-2"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_when_an_archive_no_run_wrote_appears_during_the_check() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-planted", &["a-1"]).await;
+        let schedule_id = add_schedule(&pool, repo_id, "ao-planted-host").await;
+        let borg = FakeRepo::new(&["a-1"]).await;
+        // Whoever holds the agents' key makes an archive up that the prune
+        // would take for one of the schedule's.
+        let planted = format!("ao-planted-host-s{schedule_id}-2026-11-03T02:00:00");
+        let added = borg.dir.path().join("check_adds");
+        tokio::fs::write(added, format!("{planted}\n"))
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "check");
+        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped");
+        assert!(detail.unwrap().contains(&planted));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL"]
+    async fn maintenance_stops_before_pruning_when_an_archive_no_run_wrote_appears() {
+        let _borg_lock = borg_binary_lock().await;
+        let _keys = KeyDir::new().await;
+        let pool = setup_pool().await;
+        clean_tables(&pool).await;
+        let repo_id = append_only_repo(&pool, "ao-slipped", &["a-1", "a-2"]).await;
+        let schedule_id = add_schedule(&pool, repo_id, "ao-slipped-host").await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        queue_deletion(&pool, repo_id, "a-2").await;
+        // Somebody makes an archive up while the queued deletion runs, after
+        // the last look.
+        let planted = format!("ao-slipped-host-s{schedule_id}-2026-11-03T02:00:00");
+        tokio::fs::write(borg.dir.path().join("delete_replaces"), &planted)
+            .await
+            .unwrap();
+        let (_app, state) = build_test_app_with_state(pool.clone());
+
+        run_maintenance(&state, repo_id).await;
+
+        let calls = borg.calls().await;
+        assert_nothing_written_after(&calls, "delete");
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!((outcome.as_str(), removed), ("stopped", 1), "{detail:?}");
+        assert!(detail.unwrap().contains(&planted));
     }
 
     #[tokio::test]

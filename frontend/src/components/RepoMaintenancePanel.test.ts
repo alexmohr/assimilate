@@ -54,6 +54,7 @@ const STOPPED = appendOnlyStatusFixture({
     stopped: {
       since: '2026-10-19T04:31:00Z',
       vanished_archives: ['nas-2026-10-17T02:00', 'nas-2026-10-18T02:00'],
+      unreported_archives: [],
       deleted_data: null,
     },
   },

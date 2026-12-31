@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_unreported_archives (repo_id, archive_name, archived_at)\n         SELECT $1, name, archived_at\n         FROM UNNEST($2::text[], $3::timestamptz[]) AS t(name, archived_at)\n         ON CONFLICT (repo_id, archive_name) DO UPDATE SET archived_at = EXCLUDED.archived_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "127e0acbca6a9bce6bf1ceb0dc9155292f94c781bde9cf2d6c8769feeb6a03e3"
+}

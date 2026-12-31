@@ -2053,6 +2053,16 @@ pub async fn delete_all_repo_archive_data(pool: &PgPool, repo_id: i64) -> Result
         .await
         .map_err(ApiError::Database)?;
 
+    // No report is left to say which archives backup runs wrote, so the next
+    // maintenance takes the repository as it is.
+    sqlx::query!(
+        "UPDATE repo_maintenance SET archives_accepted_at = NULL WHERE repo_id = $1",
+        repo_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
     gc_orphaned_archive_paths(&mut *tx, repo_id, &candidate_ids).await?;
 
     tx.commit().await.map_err(ApiError::Database)?;

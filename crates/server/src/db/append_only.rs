@@ -607,7 +607,8 @@ pub async fn finish_maintenance(
         "WITH found AS (
              SELECT $4
                  OR EXISTS (SELECT 1 FROM repo_vanished_archives WHERE repo_id = $1)
-                 OR EXISTS (SELECT 1 FROM repo_deleted_data WHERE repo_id = $1) AS stopped
+                 OR EXISTS (SELECT 1 FROM repo_deleted_data WHERE repo_id = $1)
+                 OR EXISTS (SELECT 1 FROM repo_unreported_archives WHERE repo_id = $1) AS stopped
          )
          UPDATE repo_maintenance
          SET last_run_at = $2,

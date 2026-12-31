@@ -221,14 +221,14 @@ Set the schedule under **Settings → Append-only → Maintenance**. It is a cro
 
 A run does these steps in order:
 
-1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name. It then goes through the repository's transaction log for [data deleted from archives that are still listed](#when-data-is-deleted-but-the-archives-stay).
+1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name. It then goes through the repository's transaction log for [data deleted from archives that are still listed](#when-data-is-deleted-but-the-archives-stay), and asks which backup run wrote each [new archive](#when-an-archive-has-no-backup-run).
 2. **Check.** Unless it is turned off, it runs `borg check --repository-only`. A check that finds damage, or does not finish, ends the run as **Check failed**, with nothing pruned.
 3. **Take a snapshot**, if [one is set up](#a-snapshot-before-each-maintenance-run). If the storage does not confirm it, the run ends as **Failed**, with nothing written.
 4. **Delete** the archives whose waiting time is over, and those whose deletion was [left waiting](#when-a-deletion-is-left-waiting). An archive that is still in its waiting time is not touched. Each deletion, each prune and the compact is preceded by another look (see below).
 5. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps. [Incomplete archives](scheduling.md#when-a-source-goes-away-during-a-backup) are pruned separately; while one could not be renamed yet, this step is skipped and the run ends as **Failed**.
 6. **Compact**, and record how much space it freed.
 
-A run that ends as **Check failed** or **Failed** sends the **Check failed** [notification event](notifications.md#supported-events), with the outcome and its detail as the message. A run that ends as **Stopped** found something deleted, which has the event **Archives vanished** of its own.
+A run that ends as **Check failed** or **Failed** sends the **Check failed** [notification event](notifications.md#supported-events), with the outcome and its detail as the message. A run that ends as **Stopped** found something deleted, or an archive no backup run wrote. Both have the event **Archives vanished** of their own.
 
 ### When archives vanish
 
@@ -252,16 +252,31 @@ A queued deletion never accounts for an archive that is listed under its name wi
 
 ### When data is deleted but the archives stay
 
-The agents' key can also delete single objects, and leave the archives that need them in the list. Such a deletion shows nowhere in borg's list of archives, so a run also reads the headers of what append-only connections wrote to the repository since the last run. A backup adds objects and replaces the manifest; it deletes nothing that was there before. If something else was deleted, the run stops, and **Maintenance stopped** says how many objects are gone.
+The agents' key can also delete single objects, and leave the archives that need them in the list. Such a deletion shows nowhere in borg's list of archives, so a run also reads the headers of what append-only connections wrote to the repository since the last run. A backup adds objects and replaces the manifest; it deletes nothing that was there before. What borg itself replaces does not count: the checkpoints of a long backup, and what describes an archive that is renamed. If something else was deleted, the run stops, and **Maintenance stopped** says how many objects are gone.
 
 The check needs SFTP access to the repository's files with the maintenance key. Where that does not work, maintenance runs all the same, and its result says that it could not look. The first run after turning append-only on, after an upgrade and after **Accept and resume** takes the repository as it is, and later runs compare with that.
 
+### When an archive has no backup run
+
+Which archives a prune keeps depends on their names and dates, and whoever holds the agents' key chooses both. A machine that was taken over could create archives named like a schedule's and dated a day apart, and the next prune would keep those and remove the real backups in their place. So before each prune, a run compares every archive that a schedule's retention would take into account with the backup runs. A new archive has to match a run that:
+
+- was reported for the host and the schedule in the archive's name. For a name from before schedule ids existed, any run of the host counts.
+- was under way at the time borg has for the archive, give or take an hour.
+
+The archive's time must also not lie in the future, or before the last maintenance that found nothing wrong: it was not there then. If an archive does not match, the run **stops** and prunes nothing. **Maintenance stopped** names it, and the **Archives vanished** event is sent.
+
+Archives that no schedule prunes, such as ones you create by hand under another name, are left alone and never stop a run. The first run after turning append-only on, after an upgrade and after **Reset & sync** takes the archives as they are, except for those it had already named.
+
+!!! warning "What this does not stop"
+    An agent reports its own runs, so a machine that was taken over can also report made-up runs of its own schedules. Their archives still have to be dated after the last maintenance, so they push out older backups no faster than real ones would. They cannot touch the backups of another host. Watch for backup runs you did not expect, and keep a few weekly or monthly archives in the retention.
+
 ### What to do about a stopped repository
 
-A stopped repository shows **Maintenance stopped** on its card and header. Its **Append-only** settings list what is gone, and it has no next run. The periodic sync keeps the records of archives that vanished from an append-only repository instead of dropping them, so a deletion is not forgotten.
+A stopped repository shows **Maintenance stopped** on its card and header. Its **Append-only** settings list what is gone and which archives have no backup run, and it has no next run. The periodic sync keeps the records of archives that vanished from an append-only repository instead of dropping them, so a deletion is not forgotten.
 
 - If the deletion was not intended, find out which host did it, then select **Undo deletes**. See [below](#undoing-deletes).
 - If it was intended, select **Accept and resume**. The records of those archives are removed and the schedule continues. An archive that was replaced under its name is then imported again as the archive that is there now, with its new id.
+- If an archive has no backup run, find out where it came from. [Delete](#deleting-archives) it if it is not yours: maintenance goes on by itself once every such archive is gone or queued for deletion, or once a late report accounts for it, for example from an agent that had lost its connection. If the archive is yours, such as one you made by hand under a schedule's name, select **Accept and resume**. It then counts as a backup of that schedule.
 
 !!! warning
     **Accept and resume** is the point after which the data is only really gone: the next maintenance run or archive deletion writes with full access. Undo the deletes first if they were not intended.

@@ -32,6 +32,8 @@ mod trust;
 pub use self::approvals::Approvals;
 #[cfg(target_os = "linux")]
 pub use self::approvals::{ApproveError, approve_command};
+#[cfg(unix)]
+pub use self::databases::DatabaseSetting;
 #[cfg(all(unix, test))]
 pub use self::databases::Guard;
 #[cfg(all(unix, test))]
@@ -42,10 +44,7 @@ pub use self::trust::{Expect, check_path};
 #[cfg(unix)]
 pub use self::trust::{TrustError, TrustedOwner, read_trusted};
 pub use self::{
-    approvals::DeletionRules,
-    databases::{DatabaseRules, DatabaseSetting},
-    hooks::HookRules,
-    locations::Refusals,
+    approvals::DeletionRules, databases::DatabaseRules, hooks::HookRules, locations::Refusals,
     restore::RestoreRules,
 };
 
@@ -256,6 +255,8 @@ pub enum PolicyRefusal {
     },
     #[error("this host's policy ({POLICY_FILE}) turns database dumps off")]
     DatabaseDumpsOff,
+    /// Only a Unix host has a policy file to limit them in.
+    #[cfg(unix)]
     #[error(
         "this host's policy ({POLICY_FILE}) limits hook commands, so the agent takes no database \
          setting that could run one: {setting} is refused, {problem}"

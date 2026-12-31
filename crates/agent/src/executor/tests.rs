@@ -2413,12 +2413,9 @@ mod vm_staging {
 /// backup runs no hook, dumps no database and never reaches borg.
 mod host_policy_limits {
     #[cfg(unix)]
+    use shared::{hooks::HookCommand, host_policy::HookPolicy};
     use shared::{
-        hooks::HookCommand,
-        host_policy::{HookPolicy, RestorePolicy},
-    };
-    use shared::{
-        host_policy::{HostPolicy, PolicySource},
+        host_policy::{HostPolicy, PolicySource, RestorePolicy},
         protocol::AgentToServer,
         types::BackupStatus,
     };

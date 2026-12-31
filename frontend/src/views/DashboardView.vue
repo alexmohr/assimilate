@@ -24,6 +24,7 @@ import { formatBytes, formatDuration, relativeTime } from '../utils/format'
 import { logger } from '../utils/logger'
 import { normalizeBackupStatus } from '../utils/backupStatus'
 import { parseArchiveProgress } from '../utils/archiveProgress'
+import { describeDump, runningDump, type RunningDump } from '../utils/databaseDump'
 import { newestHookLine, parseHookOutput } from '../utils/hookOutput'
 import BaseSkeleton from '../components/BaseSkeleton.vue'
 import TrendsChart from '../components/TrendsChart.vue'
@@ -97,6 +98,8 @@ interface ActiveBackup {
    * latest news from this run: borg's next progress report replaces it.
    */
   script_line: string | null
+  /** The database dump that runs right now; borg reports nothing meanwhile. */
+  dump: RunningDump | null
 }
 
 const activeBackups = ref<ActiveBackup[]>([])
@@ -187,6 +190,16 @@ function displayNameFor(backup: ActiveBackup): string {
   return backup.schedule_name ?? backup.target_name
 }
 
+// What the row says instead of borg's progress, if anything. A running dump goes
+// first: the script line may be left from a pre-backup command that is done.
+function activityFor(backup: ActiveBackup): { label: string; text: string } | null {
+  if (backup.dump !== null) {
+    return { label: 'Dumping', text: describeDump(backup.dump, now.value) }
+  }
+  if (backup.script_line !== null) return { label: 'Script output', text: backup.script_line }
+  return null
+}
+
 // The file name is the part worth keeping when a path does not fit, so the
 // directory ellipsizes and the file name stays whole.
 function splitPath(path: string): { dir: string; file: string } {
@@ -249,6 +262,7 @@ function mergeActiveBackups(operations: DashboardOperation[]): void {
       schedule_name: operation.schedule_name,
       progress: existing?.progress ?? null,
       script_line: existing ? knownScriptLine(existing, operation) : cachedScriptLine(operation),
+      dump: existing?.dump ?? null,
     }
   })
 }
@@ -307,10 +321,13 @@ function dropActiveBackup(agentId: number, targetName: string): void {
   )
 }
 onMessage('BackupStarted', (payload) => {
-  const exists = activeBackups.value.some(
+  const running = activeBackups.value.find(
     (b) => b.agent_id === payload.agent_id && b.target_name === payload.target_name,
   )
-  if (!exists) {
+  if (running) {
+    // A new run, or a reconnect, which replays a dump that is still running.
+    running.dump = null
+  } else {
     activeBackups.value.push({
       agent_id: payload.agent_id,
       hostname: payload.hostname,
@@ -321,14 +338,22 @@ onMessage('BackupStarted', (payload) => {
       schedule_name: null,
       progress: null,
       script_line: null,
+      dump: null,
     })
   }
   fetchAll().catch(logger.error)
 })
+function activeBackupInto(agentId: number, repoId: number): ActiveBackup | undefined {
+  return activeBackups.value.find((b) => b.agent_id === agentId && b.repo_id === repoId)
+}
+// Repeated every few seconds while a dump runs, so a row that was not there yet
+// for one report gets the next.
+onMessage('DatabaseDump', (payload) => {
+  const backup = activeBackupInto(payload.agent_id, payload.repo_id)
+  if (backup) backup.dump = runningDump(payload.dump, backup.dump)
+})
 onMessage('BackupLog', (payload) => {
-  const backup = activeBackups.value.find(
-    (b) => b.agent_id === payload.agent_id && b.repo_id === payload.repo_id,
-  )
+  const backup = activeBackupInto(payload.agent_id, payload.repo_id)
   if (!backup) return
   const progress = parseArchiveProgress(payload.line)
   if (progress !== null) {
@@ -695,14 +720,14 @@ async function fetchOverview(): Promise<void> {
               />
             </div>
             <div
-              v-if="backup.script_line !== null"
+              v-if="activityFor(backup) !== null"
               class="active-backup-progress"
             >
-              <span class="active-backup-progress-stat">Script output</span>
+              <span class="active-backup-progress-stat">{{ activityFor(backup)!.label }}</span>
               <span
                 class="active-backup-progress-script"
-                :title="backup.script_line"
-                >{{ backup.script_line }}</span
+                :title="activityFor(backup)!.text"
+                >{{ activityFor(backup)!.text }}</span
               >
             </div>
             <div

@@ -667,6 +667,55 @@ describe('DashboardView success ring', () => {
     expect(wrapper.find(script).text()).toBe('cleaning up')
   })
 
+  it('shows a running database dump until it ends, ahead of an older script line', async () => {
+    vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
+    const wrapper = await renderDashboard()
+    const line = (): string => wrapper.find('.active-backup-progress').text()
+    const report = async (agentId: number, phase: string, bytes = 0): Promise<void> => {
+      wsHandlers['DatabaseDump']({
+        hostname: 'web-server-01',
+        agent_id: agentId,
+        schedule_id: 7,
+        repo_id: 3,
+        dump: {
+          source: { runtime: 'docker', namespace: '', name: 'influxdb' },
+          database: 'instance',
+          phase,
+          elapsed_secs: 2170,
+          bytes,
+        },
+      })
+      await flushPromises()
+    }
+
+    pushLog(hookLine('quiesced'))
+    await report(6, 'preparing')
+    expect(line()).toBe('Script outputquiesced')
+
+    await report(5, 'preparing')
+    expect(line()).toMatch(/^Dumpinginfluxdb \/ instance, preparing for 21\d\ds$/)
+
+    // A refetch keeps the dump that is shown.
+    wsHandlers['AgentConnected']({})
+    await flushPromises()
+    await report(5, 'sending', 4096)
+    expect(line()).toMatch(/^Dumpinginfluxdb \/ instance, 4096B in 21\d\ds$/)
+
+    await report(5, 'finished', 4096)
+    expect(line()).toBe('Script outputquiesced')
+
+    // The end of a dump can be missed while the page is disconnected.
+    await report(5, 'preparing')
+    wsHandlers['BackupStarted']({
+      hostname: 'web-server-01',
+      agent_id: 5,
+      target_name: 'server-daily',
+      started_at: '2026-06-01T10:01:00Z',
+    })
+    await flushPromises()
+    expect(line()).toBe('Script outputquiesced')
+  })
+
   it('shows what a script printed before the page was opened', async () => {
     vi.mocked(apiClient.get).mockImplementation(dashboardWithBackups())
     hookCache.push(

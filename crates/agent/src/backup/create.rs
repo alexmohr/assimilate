@@ -137,6 +137,7 @@ impl BackupEngine {
         if exclusions.is_empty() {
             return Self::write_include_patterns_file(include_patterns);
         }
+        shared::borg::env::check_patterns(include_patterns)?;
         let mut file = tempfile::NamedTempFile::new()?;
         exclusions
             .before_includes

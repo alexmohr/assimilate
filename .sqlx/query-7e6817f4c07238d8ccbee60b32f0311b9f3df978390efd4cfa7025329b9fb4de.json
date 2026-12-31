@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE schedules ADD CONSTRAINT test_rejects_runs CHECK (last_run_at IS NULL) NOT VALID",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "7e6817f4c07238d8ccbee60b32f0311b9f3df978390efd4cfa7025329b9fb4de"
+}

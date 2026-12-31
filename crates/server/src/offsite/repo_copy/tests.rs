@@ -444,6 +444,29 @@ async fn a_run_copies_what_is_new_and_leaves_the_target_its_own_retention(pool: 
     assert_eq!(calls.matches("export-tar").count(), 1, "{calls}");
 }
 
+/// The target may be open to people who may not read the server's backups,
+/// so a copy leaves them, and the leftover of an interrupted one, out.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn the_servers_own_backups_are_not_copied(pool: PgPool) {
+    let run = Run::new(pool).await;
+    let repos = &run.repos;
+    repos.create_archive("a", "web-1", MORNING).await;
+    for backup in [
+        "assimilate-server:2026",
+        "incomplete:assimilate-server:2026",
+    ] {
+        repos.create_archive("a", backup, EVENING).await;
+    }
+
+    let row = run.copy().await;
+
+    assert_eq!(row.last_error, None);
+    assert_eq!(row.last_outcome, Some(OffsiteCopyOutcome::Ok));
+    assert_eq!(repos.names("b").await, ["web-1"]);
+    assert_eq!(row.copied_archives, 1);
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn an_archive_that_cannot_be_copied_does_not_keep_the_others_back(pool: PgPool) {

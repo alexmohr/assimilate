@@ -78,7 +78,9 @@ echo "<Admin key from the System page>" >> ~/.ssh/authorized_keys
 
 ### SSH host key
 
-Each tunnel pins the SSH host key of the machine it connects to, separately from the keys on the [SSH Host Keys](ssh-host-keys.md) page. The first connection pins the key the host presents. After that, the server connects only while the host presents that key.
+Each tunnel pins the SSH host key of the machine it connects to, separately from the keys on the [SSH Host Keys](ssh-host-keys.md) page. Before the first connection, the server reads the key the host presents and pins it. After that, the server connects only while the host presents that key.
+
+If the server cannot read a key, for example because the host is unreachable or presents only a host certificate, it does not open the tunnel. The tunnel stays **Reconnecting** and the server tries to read the key again before each attempt. The server log has the reason.
 
 When the host presents another key, the tunnel stops with the **Error** status and a message with both fingerprints. It does not retry until you accept the new key:
 
@@ -98,7 +100,7 @@ Each tunnel has one of the following statuses:
 | Status | Meaning |
 |--------|---------|
 | **Connected** | SSH session is active; remote port forwarding is bound |
-| **Reconnecting** | Session dropped; server is waiting before retrying |
+| **Reconnecting** | Session dropped, or the host could not be reached or its [SSH host key](#ssh-host-key) read; server is waiting before retrying |
 | **Disconnected** | Tunnel is disabled or has not been started |
 | **Error** | A non-recoverable error occurred (e.g., auth failure, invalid port, or a [changed SSH host key](#ssh-host-key)) |
 

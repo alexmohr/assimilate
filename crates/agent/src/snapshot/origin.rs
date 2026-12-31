@@ -170,7 +170,7 @@ async fn origins_of(
             .await
             .map_err(Skip::Unsupported),
         Err(_) if mount.fstype.parse::<NoDataFs>().is_ok() => Err(Skip::Pseudo),
-        Err(_) if mount.source.starts_with("/dev/") => lvm_origin(mount, tools)
+        Err(_) if is_on_block_device(mount).await => lvm_origin(mount, tools)
             .await
             .map(|origin| vec![origin])
             .map_err(Skip::Unsupported),
@@ -178,6 +178,51 @@ async fn origins_of(
         // a FUSE filesystem, has no snapshot to take here.
         Err(_) => Err(Skip::Unsupported(not_snapshottable(mount, ""))),
     }
+}
+
+/// Whether `mount` is a filesystem on the block device its source names.
+///
+/// Anyone may mount a FUSE filesystem and give it any source and subtype, so
+/// neither is taken at its word: root would snapshot a volume of that user's
+/// choice, and hand `mount` a type that runs a program of theirs.
+async fn is_on_block_device(mount: &Mount) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    if !mount.source.starts_with("/dev/") || mount.fstype.parse::<BlockFs>().is_err() {
+        return false;
+    }
+    // A name that is gone, such as one of a volume renamed while mounted,
+    // is left for `lvs` to refuse.
+    tokio::fs::metadata(&mount.source)
+        .await
+        .map_or(true, |node| {
+            let device = node.rdev();
+            (nix::sys::stat::major(device), nix::sys::stat::minor(device)) == mount.device
+        })
+}
+
+/// The filesystems that live on a block device and are mounted by the kernel
+/// itself, so a snapshot of their volume can be mounted without a helper
+/// program.
+#[derive(Debug, Clone, Copy, strum_macros::EnumString)]
+#[strum(serialize_all = "lowercase")]
+enum BlockFs {
+    Ext2,
+    Ext3,
+    Ext4,
+    Xfs,
+    F2fs,
+    Jfs,
+    Reiserfs,
+    Nilfs2,
+    Bcachefs,
+    Erofs,
+    Squashfs,
+    Ntfs3,
+    Exfat,
+    Vfat,
+    Udf,
+    Iso9660,
 }
 
 /// Why `mount` cannot be snapshotted, followed by `detail`.
@@ -242,8 +287,8 @@ enum UuidCheckedFs {
     Xfs,
 }
 
-/// The filesystems snapshotted by their own tools; every other one on a
-/// block device is tried as an LVM volume.
+/// The filesystems snapshotted by their own tools; a [`BlockFs`] is tried as
+/// an LVM volume.
 #[derive(Debug, Clone, Copy, strum_macros::EnumString)]
 #[strum(serialize_all = "lowercase")]
 enum DiskFs {
@@ -404,6 +449,7 @@ mod tests {
             point: PathBuf::from(point),
             fstype: fstype.to_owned(),
             source: source.to_owned(),
+            device: (0, 0),
         }
     }
 
@@ -626,6 +672,34 @@ mod tests {
                 " is not an absolute path"
             ]
         );
+    }
+
+    /// Any user can mount a FUSE filesystem that claims to be on a volume.
+    #[tokio::test]
+    async fn a_mount_that_only_claims_to_be_on_a_volume_never_reaches_lvm() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = fake::tools(dir.path(), "  vg0:root:-wi-ao----").await;
+        for line in [
+            "1 0 0:50 / /data rw - fuse./tmp/evil /dev/vg0/root rw",
+            "1 0 0:50 / /data rw - fuse /dev/vg0/root rw",
+            "1 0 0:50 / /data rw - fuseblk /dev/vg0/root rw",
+            // The device exists, and is not the one the mount reads.
+            "1 0 253:7 / /data rw - ext4 /dev/null rw",
+        ] {
+            let found = find(&["/data".to_owned()], &MountTable::parse(line), &tools).await;
+            assert_eq!(found.origins, [], "{line}");
+            let reason = &found.unsnapshottable.first().unwrap().reason;
+            assert!(
+                reason.ends_with("is not on ZFS, btrfs or an LVM volume"),
+                "{reason}"
+            );
+        }
+        assert_eq!(fake::calls(dir.path()).await, Vec::<String>::new());
+
+        // `/dev/null` stands in for a volume: the kernel's number for it is 1:3.
+        let table = MountTable::parse("1 0 1:3 / /data rw - ext4 /dev/null rw");
+        let found = find(&["/data".to_owned()], &table, &tools).await;
+        assert_eq!(found.origins.len(), 1, "{found:?}");
     }
 
     #[tokio::test]

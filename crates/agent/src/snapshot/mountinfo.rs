@@ -20,8 +20,11 @@ pub struct Mount {
     pub point: PathBuf,
     /// The filesystem type, such as `zfs`, `btrfs` or `ext4`.
     pub fstype: String,
-    /// What is mounted: a ZFS dataset name, or a block device.
+    /// What is mounted: a ZFS dataset name, or a block device. Whoever
+    /// mounted a FUSE filesystem chose this text and part of the type.
     pub source: String,
+    /// The major and minor number of the device the kernel reads it from.
+    pub device: (u64, u64),
 }
 
 /// Every mount of the host, in the kernel's order.
@@ -105,7 +108,8 @@ impl MountTable {
 fn parse_line(line: &str) -> Option<Mount> {
     let (before, after) = line.split_once(" - ")?;
     let mut fields = before.split(' ');
-    let root = fields.nth(3)?;
+    let (major, minor) = fields.nth(2)?.split_once(':')?;
+    let root = fields.next()?;
     let mount_point = fields.next()?;
     let mut after = after.split(' ');
     let fstype = after.next()?;
@@ -115,6 +119,7 @@ fn parse_line(line: &str) -> Option<Mount> {
         point: PathBuf::from(unescape(mount_point)),
         fstype: fstype.to_owned(),
         source: unescape(source),
+        device: (major.parse().ok()?, minor.parse().ok()?),
     })
 }
 
@@ -154,6 +159,8 @@ mod tests {
 51 22 253:2 / /mnt/with\\040space rw - xfs /dev/mapper/vg0-x rw
 52 22 0:21 / /proc rw shared:5 - proc proc rw
 garbage line without a separator
+60 22 253 / /mnt/garbled rw - ext4 /dev/x rw
+61 22 253:x / /mnt/garbled rw - ext4 /dev/x rw
 ";
 
     #[test]
@@ -189,6 +196,8 @@ garbage line without a separator
         assert_eq!(mount("/srv/tank/media/x").source, "tank/data/media");
         assert_eq!(mount("/srv/tank/docs").source, "tank/data");
         assert_eq!(mount("/var/lib/postgresql/16").source, "/dev/mapper/vg0-pg");
+        assert_eq!(mount("/var/lib/postgresql/16").device, (253, 1));
+        assert_eq!(mount("/mnt/garbled").point, Path::new("/"));
         assert_eq!(
             mount("/homework").point,
             Path::new("/"),

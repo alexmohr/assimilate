@@ -45,7 +45,7 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9ok
 | `vm_domains` | A list of libvirt domain names | Any domain | The only virtual machines that may be staged. An empty list allows none. Needed for the [virtual machine helper](#virtual-machines-without-root). |
 | `ssh_deploy` | `true`, `false` | `true` | Whether the server may deploy the agent over SSH. |
 | `destinations` | A list of repository hosts | Any host | Where backups may go. See [Where backups go](#where-backups-go). An empty list allows none. |
-| `sources` | A list of absolute folders | Any folder | Which folders a schedule may back up. A schedule with a backup path outside all of them is refused. An empty list allows none. |
+| `sources` | A list of absolute folders | Any folder | Which folders a schedule may back up. A schedule with a backup path outside all of them is refused, and so is a backup that stages virtual machines in a folder outside them. An empty list allows none. |
 | `destructive` | `allow`, `approve`, `off` | `allow` | Whether the agent deletes archives when the server asks. `approve` needs a Linux agent. See [Approving deletions on the host](#approving-deletions-on-the-host). |
 
 The agent refuses to start when the file is unsafe or wrong, rather than run without the limits it asks for:
@@ -105,7 +105,7 @@ A server that can choose where backups go can send a host's files anywhere, `/et
 
 Each `[[destinations]]` entry names a `host`, and optionally a `port`, a `user` and a `path`. A repository matches an entry when its host is the entry's host, compared without regard to case, and every other field the entry sets matches too. A `path` matches the folder itself and everything inside it, compared by whole folders: `/srv/borg` allows `/srv/borg/web` but not `/srv/borg-other`.
 
-When a new configuration arrives from the server, the agent takes out every repository at a destination its host does not list, and every schedule with a backup path outside `sources`. Nothing the agent runs later reaches them. A backup, check, dry run, restore or deletion that names one fails, and its run says which rule refused it. Creating a repository at an unlisted destination fails the same way.
+When a new configuration arrives from the server, the agent takes out every repository at a destination its host does not list, and every schedule with a backup path outside `sources`. It also takes out every schedule with an include or exclude pattern that holds a line break, because borg would read the second line as a rule of its own, which can name another folder to back up. Nothing the agent runs later reaches them. A backup, check, dry run, restore or deletion that names one fails, and its run says which rule refused it. Creating a repository at an unlisted destination fails the same way.
 
 `host_key` pins the SSH host key of a destination. The agent then trusts that key for the repository host and ignores the one the server sends, so a server that changes the repository's host key cannot point a backup at a machine pretending to be the repository host. Copy the key from the repository host's `/etc/ssh/ssh_host_ed25519_key.pub`, or from `ssh-keyscan`, and check it there.
 
@@ -132,7 +132,7 @@ Whoever controls the server can delete a host's archives. With `destructive = "a
 
 4. Within an hour, ask for the same deletion from the server again. It goes ahead.
 
-The id is worked out from the repository and the archives, so an approval lets through only the deletion it names. The approval is a file in `/etc/assimilate/approvals.d`, owned by root and writable by no one else; the agent ignores an approval that anyone else can write. Requests wait in `/var/lib/assimilate/approvals`.
+The id is worked out from the repository and the archives, and the approval records a full checksum of the two as they were shown. It lets through only that deletion. A deletion is refused, and cannot be approved, if a name in it holds control or invisible characters, because the terminal could then show something else than what is deleted. The approval is a file in `/etc/assimilate/approvals.d`, owned by root and writable by no one else; the agent ignores an approval that anyone else can write. Requests wait in `/var/lib/assimilate/approvals`.
 
 This covers archives the server asks the agent to delete. Pruning by a schedule's retention rules still runs with each backup. To keep a host from deleting backups at all, also make the repository [append-only](append-only.md), which its host enforces.
 

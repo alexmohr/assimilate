@@ -1731,6 +1731,93 @@ async fn catch_up_still_applies_when_only_the_primary_repository_is_disabled(poo
     );
 }
 
+/// Saving a schedule sends its whole host and repository lists, usually
+/// unchanged. That must not drop the catch-ups those hosts are owed.
+#[sqlx::test(migrations = "./migrations")]
+async fn saving_a_schedule_keeps_the_catch_ups_it_owes(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
+    mark_schedule_hosts_intermittent(&pool, schedule.id).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    let other = db::insert_agent(&pool, "other-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true), (offsite.id, true)])
+        .await
+        .unwrap();
+    db::insert_schedule_targets(&pool, schedule.id, &[(other.id, 1)])
+        .await
+        .unwrap();
+    let missed = Timestamp::now().trunc_subsecs(6);
+    for agent_id in [agent.id, other.id] {
+        db::catch_up::mark_catch_up_pending(&pool, schedule.id, agent_id, missed)
+            .await
+            .unwrap();
+    }
+    for repo_id in [repo.id, offsite.id] {
+        db::catch_up::mark_repo_catch_up_pending(&pool, schedule.id, repo_id, missed, None)
+            .await
+            .unwrap();
+    }
+
+    // The same lists in another order, then without the second of each.
+    let mut conn = pool.acquire().await.unwrap();
+    db::replace_schedule_targets_in(&mut conn, schedule.id, &[(other.id, 0), (agent.id, 1)])
+        .await
+        .unwrap();
+    db::replace_schedule_repos(&pool, schedule.id, &[(offsite.id, true), (repo.id, false)])
+        .await
+        .unwrap();
+    let agents = || async {
+        sqlx::query_as::<_, (i64, i32, Option<Timestamp>)>(
+            "SELECT agent_id, execution_order, catch_up_pending_for FROM schedule_targets WHERE \
+             schedule_id = $1 ORDER BY execution_order",
+        )
+        .bind(schedule.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let repos = || async {
+        sqlx::query_as::<_, (i64, i32, bool, Option<Timestamp>)>(
+            "SELECT repo_id, execution_order, required, catch_up_pending_for FROM schedule_repos \
+             WHERE schedule_id = $1 ORDER BY execution_order",
+        )
+        .bind(schedule.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        agents().await,
+        [(other.id, 0, Some(missed)), (agent.id, 1, Some(missed))]
+    );
+    assert_eq!(
+        repos().await,
+        [
+            (offsite.id, 0, true, Some(missed)),
+            (repo.id, 1, false, Some(missed))
+        ]
+    );
+
+    db::replace_schedule_targets_in(&mut conn, schedule.id, &[(agent.id, 0)])
+        .await
+        .unwrap();
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true)])
+        .await
+        .unwrap();
+    assert_eq!(agents().await, [(agent.id, 0, Some(missed))]);
+    assert_eq!(repos().await, [(repo.id, 0, true, Some(missed))]);
+
+    // One that is taken out and put back starts afresh.
+    db::replace_schedule_targets_in(&mut conn, schedule.id, &[(agent.id, 0), (other.id, 1)])
+        .await
+        .unwrap();
+    assert_eq!(
+        agents().await,
+        [(agent.id, 0, Some(missed)), (other.id, 1, None)]
+    );
+}
+
 /// Clearing is unconditional and per agent: whether the miss ran or was skipped,
 /// it must not be reconsidered on the next reconnect.
 #[sqlx::test(migrations = "./migrations")]
@@ -2928,6 +3015,14 @@ async fn advance_schedule_run_reports_failure_for_an_invalid_cron(pool: PgPool) 
         fetched.next_run_at, schedule.next_run_at,
         "a failed advance must leave next_run_at untouched"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_schedule_that_is_gone_has_no_next_run_to_settle(pool: PgPool) {
+    let settled = db::settle_next_run(&pool, i64::MAX, &TimeZone::UTC, None)
+        .await
+        .unwrap();
+    assert_eq!(settled, None);
 }
 
 #[sqlx::test(migrations = "./migrations")]

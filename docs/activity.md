@@ -97,6 +97,7 @@ System events record significant server-side occurrences:
 - Backup failures and warnings
 - Configuration changes
 - A schedule auto-disabled after repeated failures to reach its agent, and its automatic re-enable once that agent reconnects (see [Agents](agents.md))
+- A schedule that stops running because its cron expression can no longer be read (see [Scheduling](scheduling.md)), recorded as the same kind of event as an auto-disabled schedule
 - A [catch-up run](scheduling.md#catch-up-runs) started for an occurrence a host missed while it was unreachable
 - A backup reported as [skipped rather than failed](scheduling.md#hosts-that-are-not-always-online) because a host marked as not always online was away — either the agent being offline, or the repository's host not answering SSH
 - A backup that failed because an agent that is expected to always be online was not connected — the only record of a run that never started

@@ -135,7 +135,7 @@ A directory after four runs of a qcow2 domain and one run of a shut off domain:
 
 ## Let a schedule stage them
 
-On the [schedule](scheduling.md#sources), open **Settings → Sources** and leave **Virtual machines** on, or turn it off to leave them out of that schedule. The staging directory joins that schedule's sources automatically, so it never has to be listed by hand.
+On the [schedule](scheduling.md#sources), open **Settings → Sources** and leave **Virtual machines** on, or turn it off to leave them out of that schedule. The staging directory joins that schedule's sources automatically, so it never has to be listed by hand. If the host's [policy](host-policy.md) has a `sources` list, the staging directory must be inside one of its folders.
 
 The host decides which domains are backed up; each schedule decides whether it takes them. That is what lets one host serve schedules that want the virtual machines and schedules that do not. A schedule that takes virtual machines on a host that includes none shows a warning on the schedule page, and the host's **Virtual machines** section lists the schedules asking.
 

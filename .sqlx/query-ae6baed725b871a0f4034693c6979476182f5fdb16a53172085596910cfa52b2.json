@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_copies (repo_id, target_repo_id, enabled, after_backup, cron_expression) VALUES ($1, $2, false, false, '0 5 * * *')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae6baed725b871a0f4034693c6979476182f5fdb16a53172085596910cfa52b2"
+}

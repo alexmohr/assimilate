@@ -13,6 +13,11 @@
 //! [`APPROVAL_LIFETIME`] then goes ahead. The server can write neither
 //! directory's trusted half: the pending request is only what the admin is
 //! shown, checked against the id before it is approved.
+//!
+//! The id is short, so whoever controls the server can find a harmless
+//! deletion that shares one with a harmful one. The approval therefore holds
+//! the [`deletion_digest`] of what the admin was shown, and lets nothing else
+//! through.
 
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
@@ -21,7 +26,9 @@ use shared::host_policy::DestructivePolicy;
 #[cfg(all(unix, any(target_os = "linux", test)))]
 use shared::host_policy::is_approval_id;
 #[cfg(unix)]
-use shared::host_policy::{APPROVALS_DIR, PENDING_APPROVALS_DIR, approval_id};
+use shared::host_policy::{
+    APPROVALS_DIR, PENDING_APPROVALS_DIR, approval_id, deletion_digest, is_deceptive,
+};
 #[cfg(unix)]
 use tracing::warn;
 
@@ -121,6 +128,12 @@ pub enum DeletionRefusal {
     #[cfg(unix)]
     #[error("the approval for this deletion is not trusted: {0}")]
     Untrusted(TrustError),
+    #[cfg(unix)]
+    #[error(
+        "the repository or an archive name holds control or invisible characters, so an admin \
+         could not see what they approve"
+    )]
+    Deceptive,
 }
 
 /// What an admin's approval says: which deletion, and until when.
@@ -129,6 +142,8 @@ pub enum DeletionRefusal {
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub id: String,
+    /// The [`deletion_digest`] of the deletion the admin was shown.
+    pub digest: String,
     /// Seconds since the Unix epoch.
     pub expires_at: i64,
 }
@@ -153,6 +168,14 @@ impl PendingDeletion {
     #[must_use]
     pub fn matches_id(&self) -> bool {
         approval_id(&self.repo, &self.archives) == self.id
+    }
+}
+
+#[cfg(unix)]
+impl PendingDeletion {
+    /// Whether the admin would see something else than what is deleted.
+    fn is_deceptive(&self) -> bool {
+        is_deceptive(&self.repo) || self.archives.iter().any(|name| is_deceptive(name))
     }
 }
 
@@ -190,6 +213,11 @@ pub enum ApproveError {
     NotPending(String),
     #[error("the request waiting as {0} is not the deletion that id names, so it is not approved")]
     Mismatch(String),
+    #[error(
+        "the request waiting as {0} holds control or invisible characters, so it cannot be shown \
+         as it is and is not approved"
+    )]
+    Deceptive(String),
     #[error("could not read the request {}: {error}", path.display())]
     Read {
         path: PathBuf,
@@ -229,19 +257,26 @@ impl Approvals {
     /// recorded for the admin to see.
     async fn check(&self, repo: &str, archives: &[String]) -> Result<(), DeletionRefusal> {
         let id = approval_id(repo, archives);
-        let approval = read_trusted(&self.approved.join(&id), self.owner, MAX_APPROVAL_BYTES)
-            .await
-            .map_err(DeletionRefusal::Untrusted)?
-            .and_then(|bytes| serde_json::from_slice::<Approval>(&bytes).ok());
-        if approval.is_some_and(|approval| approval.id == id && approval.expires_at > now()) {
-            return Ok(());
-        }
         let request = PendingDeletion {
             id: id.clone(),
             repo: repo.to_owned(),
             archives: archives.to_vec(),
             requested_at: now(),
         };
+        if request.is_deceptive() {
+            return Err(DeletionRefusal::Deceptive);
+        }
+        let approval = read_trusted(&self.approved.join(&id), self.owner, MAX_APPROVAL_BYTES)
+            .await
+            .map_err(DeletionRefusal::Untrusted)?
+            .and_then(|bytes| serde_json::from_slice::<Approval>(&bytes).ok());
+        if approval.is_some_and(|approval| {
+            approval.id == id
+                && approval.digest == deletion_digest(repo, archives)
+                && approval.expires_at > now()
+        }) {
+            return Ok(());
+        }
         if let Err(error) = self.record(&request).await {
             warn!(%error, id, "could not record a deletion waiting for approval");
         }
@@ -262,7 +297,7 @@ impl Approvals {
 
     #[cfg(any(target_os = "linux", test))]
     /// The deletions waiting for approval, oldest first. One that cannot be
-    /// read is left out.
+    /// read, or shown as it is, is left out.
     pub async fn pending(&self) -> Vec<PendingDeletion> {
         let Ok(mut entries) = tokio::fs::read_dir(&self.pending).await else {
             return Vec::new();
@@ -272,6 +307,7 @@ impl Approvals {
             let name = entry.file_name();
             if name.to_str().is_some_and(is_approval_id)
                 && let Ok(request) = self.read_pending(&entry.path()).await
+                && !request.is_deceptive()
             {
                 found.push(request);
             }
@@ -293,6 +329,9 @@ impl Approvals {
         let request = self.read_pending(&self.pending.join(id)).await?;
         if request.id != id || !request.matches_id() {
             return Err(ApproveError::Mismatch(id.to_owned()));
+        }
+        if request.is_deceptive() {
+            return Err(ApproveError::Deceptive(id.to_owned()));
         }
         Ok(request)
     }
@@ -329,6 +368,7 @@ impl Approvals {
         let lifetime = i64::try_from(APPROVAL_LIFETIME.as_secs()).unwrap_or(i64::MAX);
         let approval = Approval {
             id: request.id.clone(),
+            digest: deletion_digest(&request.repo, &request.archives),
             expires_at: now().saturating_add(lifetime),
         };
         let path = self.approved.join(&request.id);
@@ -586,6 +626,7 @@ mod tests {
         let id = approval_id(REPO, &archives());
         let expired = Approval {
             id: id.clone(),
+            digest: deletion_digest(REPO, &archives()),
             expires_at: now().saturating_sub(1),
         };
         crate::tests::files::write(
@@ -598,6 +639,71 @@ mod tests {
         assert!(matches!(
             approve_rules(&host).check(REPO, &archives()).await,
             Err(DeletionRefusal::NeedsApproval { .. })
+        ));
+    }
+
+    /// Whoever controls the server can find two deletions with the same short
+    /// id, so an approval found by its id must also be of this deletion.
+    #[tokio::test]
+    async fn an_approval_of_another_deletion_with_the_same_id_does_not_count() {
+        let host = host().await;
+        let harmful = archives();
+        let harmless = PendingDeletion {
+            id: approval_id(REPO, &harmful),
+            repo: REPO.to_owned(),
+            archives: vec!["web-2020-01-01".to_owned()],
+            requested_at: now(),
+        };
+        host.approvals.approve(&harmless).await.unwrap();
+
+        assert!(matches!(
+            approve_rules(&host).check(REPO, &harmful).await,
+            Err(DeletionRefusal::NeedsApproval { .. })
+        ));
+    }
+
+    /// An approval of an agent that did not record a digest yet.
+    #[tokio::test]
+    async fn an_approval_that_does_not_say_what_it_is_for_does_not_count() {
+        let host = host().await;
+        let id = approval_id(REPO, &archives());
+        let old = serde_json::json!({ "id": id, "expires_at": now().saturating_add(60) });
+        crate::tests::files::write(
+            &host.approvals.approved.join(&id),
+            serde_json::to_vec(&old).unwrap(),
+            0o644,
+        )
+        .await;
+
+        assert!(matches!(
+            approve_rules(&host).check(REPO, &archives()).await,
+            Err(DeletionRefusal::NeedsApproval { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_deletion_an_admin_could_not_read_is_refused() {
+        let host = host().await;
+        let hidden = vec!["web-1\u{1b}[2K\rweb-old".to_owned()];
+        let refusal = approve_rules(&host).check(REPO, &hidden).await.unwrap_err();
+        assert!(matches!(refusal, DeletionRefusal::Deceptive), "{refusal}");
+        assert_eq!(host.approvals.pending().await, Vec::new());
+
+        // Nor if something else than the agent wrote the request.
+        let id = approval_id(REPO, &hidden);
+        host.approvals
+            .record(&PendingDeletion {
+                id: id.clone(),
+                repo: REPO.to_owned(),
+                archives: hidden,
+                requested_at: now(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(host.approvals.pending().await, Vec::new());
+        assert!(matches!(
+            host.approvals.request(&id).await,
+            Err(ApproveError::Deceptive(_))
         ));
     }
 

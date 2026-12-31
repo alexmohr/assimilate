@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use shared::{
-    database::{DatabaseBackupConfig, is_valid_dump_dir},
-    protocol::AgentToServer,
-};
+use shared::{database::DatabaseBackupConfig, protocol::AgentToServer};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -39,8 +36,9 @@ pub(super) async fn prepare_dumps(
         return Ok(None);
     }
     // The agent removes and creates directories there, so it checks what the
-    // server checked when it was set.
-    if !is_valid_dump_dir(&config.dump_dir) {
+    // server checked when it was set. Elsewhere it creates no pipes at all.
+    #[cfg(unix)]
+    if !shared::database::is_valid_dump_dir(&config.dump_dir) {
         return Err(format!(
             "the dump directory {:?} is not one the agent creates dump pipes in",
             config.dump_dir
@@ -570,6 +568,7 @@ mod tests {
         assert!(reason.contains("/nonexistent/kubeconfig"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn dump_pipes_are_not_created_just_anywhere() {
         let target = BackupTarget {

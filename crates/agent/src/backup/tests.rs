@@ -1555,6 +1555,17 @@ mod database_dumps {
             "{logs}"
         );
 
+        let mut append_only = test_target();
+        append_only.pruning = Pruning::Server;
+        let ((), logs) = crate::tests::logs::logs_while(
+            deleted.delete_checkpoint(&append_only, "host-2026-10-15T00:00:00"),
+        )
+        .await;
+        assert!(
+            !logs.contains("Deleted the checkpoint archive"),
+            "maintenance prunes it: {logs}"
+        );
+
         let none_there = BackupEngine::with_config(
             mock_borg_path(),
             vec![("MOCK_BORG_FAIL".to_owned(), "1".to_owned())],

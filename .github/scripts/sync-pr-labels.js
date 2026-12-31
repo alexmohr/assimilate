@@ -890,7 +890,8 @@ async function announceMainUpdated(github, core, owner, repo) {
 
 // `pending` is true only for states where nothing has actually failed and
 // we're purely still waiting on other work to finish (CI hasn't concluded
-// yet, or every other check hasn't reached a conclusion). Publishing those
+// yet, every other check hasn't reached a conclusion, or everything is green
+// and only an approval is missing). Publishing those
 // as a completed "failure" check is misleading - it reads as "this PR is
 // broken" when the honest state is "not done yet" - and it's exactly what a
 // required check being red during a perfectly normal CI run looks like to a
@@ -1270,6 +1271,9 @@ module.exports = async ({
             `\`${REVIEW_VERDICT_LABELS.APPROVED.name}\` label applied by ${TRUSTED_AUTOMATION_LOGIN}.`
           : "CI is green, but this PR comes from a fork or a non-collaborator, so the automated " +
             "review's label cannot approve it — needs a native approving review from someone with write access.";
+        // Nothing failed: the PR waits for a person, so the gate blocks
+        // without a red X. Every Dependabot PR sits here until it is approved.
+        pending = true;
       }
     } else {
       // Not "nothing to review yet" in quite the same sense as the

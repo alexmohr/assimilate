@@ -490,6 +490,10 @@ approving review from a person with write access, and the auto-merge needs
 that approval to be of the current head commit. The automated review still
 posts its findings on them.
 
+While every check is green and only the approval is missing, `PR Merge Gate`
+shows as pending, not failed. It still blocks the merge when it is a required
+check. A red gate means that something needs fixing.
+
 The automated reviewer cannot run `gh pr review` or `gh pr edit`. It hands its
 verdict to `.github/scripts/review-verdict.js`, which accepts only the pull
 request under review, only the two verdict labels and a review body without

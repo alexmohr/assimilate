@@ -513,8 +513,10 @@ re-checked, that needs a new commit (or, for coverage, a fresh CI run).
 
 `pr-status-labels.yml` (via `sync-pr-labels.js`) publishes its verdict as a
 check run named `PR Merge Gate` on the head commit — `success` only when the
-status is `ready to merge`, `failure` otherwise, with a summary explaining
-why. Labels alone are advisory (nothing stops a human from clicking "Merge"
+status is `ready to merge`, `in_progress` while nothing has failed and the PR
+is only waiting (for CI, for another check, or for an approval once everything
+is green), `failure` otherwise, with a summary explaining why. An `in_progress`
+gate blocks a required-check merge just like a failed one. Labels alone are advisory (nothing stops a human from clicking "Merge"
 on a red-labeled PR); `PR Merge Gate` makes the verdict machine-enforceable
 once it is added as a **required status check** in the repo's ruleset
 (Settings → Rules → Rulesets → `main` → Require status checks to pass → add

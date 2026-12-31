@@ -6,6 +6,7 @@ import limits from '../../../testdata/parity/hooks.json'
 import {
   MAX_HOOK_COMMAND_TIMEOUT_SECONDS,
   commandPreview,
+  commandsMissingFrom,
   hookCommand,
   opensCommands,
   sameCommands,
@@ -48,6 +49,19 @@ describe('hookCommands', () => {
     expect(sameCommands([a, b], [b, a])).toBe(false)
     expect(sameCommands([a], [a, b])).toBe(false)
     expect(sameCommands([hookCommand('a', NaN)], [hookCommand('a', NaN)])).toBe(true)
+  })
+
+  it('finds the commands another list does not have, by their text alone', () => {
+    const other = [hookCommand('dump', 600)]
+    const list = [hookCommand(' dump\n'), hookCommand('dump --all'), hookCommand('sync')]
+    expect(commandsMissingFrom(other, list)).toEqual([list[1], list[2]])
+    expect(commandsMissingFrom([], list)).toEqual(list)
+  })
+
+  it('matches each copy of a command with one copy only', () => {
+    const [sync, dump] = [hookCommand('sync'), hookCommand('dump')]
+    expect(commandsMissingFrom([sync], [sync, dump, sync])).toEqual([dump, sync])
+    expect(commandsMissingFrom([sync, sync], [sync])).toEqual([])
   })
 
   it('knows the link that opens the commands', () => {

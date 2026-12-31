@@ -74,6 +74,18 @@ async function saveOwnFiles(page: Page, own: Locator, id: number): Promise<unkno
   return saved.request().postDataJSON()
 }
 
+/** Saves the settings page and returns the schedule as the server stored it. */
+async function saveChanges(page: Page, id: number): Promise<unknown> {
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (resp) => resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
+    ),
+    page.getByRole('button', { name: 'Save changes' }).click(),
+  ])
+  expect(saved.ok()).toBe(true)
+  return saved.json()
+}
+
 test.describe('Schedule sources', () => {
   test('a schedule takes each host files, then sets only /home of its own', async ({ page }) => {
     await loginAsAdmin(page)
@@ -110,6 +122,36 @@ test.describe('Schedule sources', () => {
       const usedBy = await openSettingsSection(page, 'Used by')
       const row = usedBy.locator('tr', { has: page.getByRole('link', { name }) })
       await expect(row).toContainText('/home')
+    } finally {
+      expect((await page.request.delete(`/api/schedules/${id}`)).ok()).toBe(true)
+    }
+  })
+
+  // media-store-01 has commands of its own (seed-demo.sh).
+  test("own files can keep running the host's commands", async ({ page }) => {
+    await loginAsAdmin(page)
+    const id = await pausedSchedule(
+      page,
+      `e2e own files host commands ${Date.now()}`,
+      { files_mode: 'own', backup_sources: ['/srv'] },
+      ['media-store-01'],
+    )
+    try {
+      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
+      const sources = await openSettingsSection(page, 'Sources')
+      const warning = sources.getByTestId('unused-host-commands')
+      await expect(warning).toContainText('Backup commands of the host will not run')
+      const table = sources.locator('.data-table')
+      await expect(table).toContainText('None')
+
+      await sources.getByRole('switch', { name: "Also run each host's backup commands" }).click()
+      await expect(warning).toHaveCount(0)
+      await expect(table).toContainText('2 pre, 1 post')
+
+      expect(await saveChanges(page, id)).toMatchObject({
+        files_mode: 'own',
+        run_host_commands_with_own_files: true,
+      })
     } finally {
       expect((await page.request.delete(`/api/schedules/${id}`)).ok()).toBe(true)
     }
@@ -178,15 +220,7 @@ test.describe('Schedule sources', () => {
       await sources.getByRole('switch', { name: 'Databases' }).click()
       await expect(sources.locator('.data-table')).toContainText('database sources')
 
-      const [saved] = await Promise.all([
-        page.waitForResponse(
-          (resp) =>
-            resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
-        ),
-        page.getByRole('button', { name: 'Save changes' }).click(),
-      ])
-      expect(saved.ok()).toBe(true)
-      expect((await saved.json()) as Record<string, unknown>).toMatchObject({
+      expect(await saveChanges(page, id)).toMatchObject({
         files_mode: 'off',
         database_backup_enabled: true,
       })

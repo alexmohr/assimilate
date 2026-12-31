@@ -31,8 +31,9 @@ macro_rules! query_schedule_rows {
                    cron_expression, enabled, canary_enabled, vm_snapshot_enabled, \
                    database_backup_enabled, fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
                    lvm_snapshot_percent, files_mode AS \"files_mode: ScheduleFilesMode\", \
-                   run_host_commands, last_run_at, next_run_at, exclude_patterns_raw, \
-                   include_patterns_raw, file_change_patterns_raw, ignore_global_excludes, \
+                   run_host_commands, run_host_commands_with_own_files, last_run_at, \
+                   next_run_at, exclude_patterns_raw, include_patterns_raw, \
+                   file_change_patterns_raw, ignore_global_excludes, \
                    keep_hourly, keep_daily, keep_weekly, keep_monthly, keep_yearly, \
                    compact_enabled, rate_limit_kbps, pre_backup_commands AS \
                    \"pre_backup_commands: HookCommands\", post_backup_commands AS \
@@ -93,6 +94,7 @@ macro_rules! write_schedule_row {
             $p.files_mode.to_string(),
             $p.run_host_commands,
             $p.restore_test_interval_days,
+            $p.run_host_commands_with_own_files,
         )
     };
 }
@@ -109,8 +111,9 @@ macro_rules! query_aliased_schedule_rows {
              s.cron_expression, s.enabled, s.canary_enabled, s.vm_snapshot_enabled, \
              s.database_backup_enabled, s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
              s.lvm_snapshot_percent, s.files_mode AS \"files_mode: ScheduleFilesMode\", \
-             s.run_host_commands, s.last_run_at, s.next_run_at, s.exclude_patterns_raw, \
-             s.include_patterns_raw, s.file_change_patterns_raw, s.ignore_global_excludes, \
+             s.run_host_commands, s.run_host_commands_with_own_files, s.last_run_at, \
+             s.next_run_at, s.exclude_patterns_raw, s.include_patterns_raw, \
+             s.file_change_patterns_raw, s.ignore_global_excludes, \
              s.keep_hourly, s.keep_daily, s.keep_weekly, s.keep_monthly, s.keep_yearly, \
              s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \
              \"pre_backup_commands: HookCommands\", s.post_backup_commands AS \
@@ -203,6 +206,8 @@ pub struct ScheduleRow {
     pub files_mode: ScheduleFilesMode,
     /// Whether a schedule taking each host's files runs the hosts' commands.
     pub run_host_commands: bool,
+    /// Whether a schedule with its own files also runs the hosts' commands.
+    pub run_host_commands_with_own_files: bool,
     /// When the schedule last ran.
     pub last_run_at: Option<Timestamp>,
     /// When the schedule is next due.
@@ -538,6 +543,8 @@ pub struct ScheduleParams<'a> {
     pub files_mode: ScheduleFilesMode,
     /// Whether a schedule taking each host's files runs the hosts' commands.
     pub run_host_commands: bool,
+    /// Whether a schedule with its own files also runs the hosts' commands.
+    pub run_host_commands_with_own_files: bool,
     /// Raw exclude pattern text.
     pub exclude_patterns_raw: &'a str,
     /// Raw include pattern text, rescuing paths from a broader exclude.
@@ -604,6 +611,7 @@ impl<'a> ScheduleParams<'a> {
             lvm_snapshot_percent: i16::from(shared::snapshot::DEFAULT_LVM_SNAPSHOT_PERCENT),
             files_mode: ScheduleFilesMode::Host,
             run_host_commands: true,
+            run_host_commands_with_own_files: false,
             exclude_patterns_raw: "",
             include_patterns_raw: "",
             file_change_patterns_raw: "",
@@ -666,9 +674,9 @@ pub async fn insert_schedule_in(
          owner_id, hook_timeout_seconds, missed_backup_threshold, vm_snapshot_enabled, \
          catch_up_min_lead_minutes, wake_override, include_patterns_raw, database_backup_enabled, \
          fs_snapshot, lvm_snapshot_percent, files_mode, run_host_commands, \
-         restore_test_interval_days) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, \
-         $13, $14, $15, $16, $17, $18, 'sequential', $19, $20, $21, $22, $23, $24, $25, $26, $27, \
-         $28, $29, $30, $31, $32) RETURNING ",
+         restore_test_interval_days, run_host_commands_with_own_files) VALUES ($1, $2, $3, $4, \
+         $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'sequential', $19, $20, \
+         $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33) RETURNING ",
         params,
         [repo_id, params.name, params.schedule_type.to_string(),],
         [owner_id,],
@@ -731,7 +739,8 @@ pub async fn update_schedule(
          enabled IS DISTINCT FROM $4 THEN true ELSE failure_streak_pure_connectivity END, \
          include_patterns_raw = $24, database_backup_enabled = $25, fs_snapshot = $26, \
          lvm_snapshot_percent = $27, files_mode = $28, run_host_commands = $29, \
-         restore_test_interval_days = $30 WHERE id = $1 RETURNING ",
+         restore_test_interval_days = $30, run_host_commands_with_own_files = $31 WHERE id = $1 \
+         RETURNING ",
         params,
         [id, params.name,],
         [],

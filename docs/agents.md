@@ -759,7 +759,7 @@ Everything the agent backs up, as collapsible sections. A [schedule](scheduling.
 
 | Section | Contents |
 |---------|----------|
-| **Files** | Backup paths, exclude patterns, include patterns (exceptions to the excludes), file change patterns, and pre/post-backup commands, as one form saved in a single request. **Edit** keeps the same rows, and each opens to its field in place; changed rows are marked **Edited**. A schedule's own files use exactly the same form. Commands carry their own optional per-command timeout — see [Pre- and Post-Backup Commands](scheduling.md#pre-and-post-backup-commands) |
+| **Files** | Backup paths, exclude patterns, include patterns (exceptions to the excludes), file change patterns, and pre/post-backup commands, as one form saved in a single request. **Edit** keeps the same rows, and each opens to its field in place; changed rows are marked **Edited**. A schedule's own files use exactly the same form, and replace this host's for that schedule; it can still [run the host's commands](scheduling.md#commands-of-the-host-and-of-the-schedule). Commands carry their own optional per-command timeout — see [Pre- and Post-Backup Commands](scheduling.md#pre-and-post-backup-commands) |
 | **Virtual machines** | Admins only. Staging this host's libvirt/QEMU domains before a backup, which domains are included, and what each may occupy — see [VM Snapshots](vm-snapshots.md) |
 | **Databases** | Admins only. The database servers on this host, which sources are dumped — see [Database Dumps](database-dumps.md) |
 | **Used by** | Every backup schedule that targets this host, and what it takes: all of the host's files, its own paths, or none, and whether it backs up virtual machines and databases |

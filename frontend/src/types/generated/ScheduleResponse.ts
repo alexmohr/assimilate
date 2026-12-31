@@ -193,4 +193,9 @@ export type ScheduleResponse = {
    * Commands to run after the backup.
    */
   post_backup_commands: Array<HookCommand>;
+  /**
+   * Whether a schedule with its own files also runs the hosts' pre- and
+   * post-backup commands.
+   */
+  run_host_commands_with_own_files: boolean;
 };

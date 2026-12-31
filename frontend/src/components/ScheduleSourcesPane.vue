@@ -5,6 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { TriangleAlert } from '@lucide/vue'
 import BaseSegmented, { type SegmentedOption } from './BaseSegmented.vue'
 import FileSourcesSection from './FileSourcesSection.vue'
 import SourceNotSetUp from './SourceNotSetUp.vue'
@@ -19,10 +20,13 @@ import {
   type HostSources,
 } from '../composables/useHostSources'
 import { useAuthStore } from '../stores/auth'
+import { listSeparator } from '../utils/format'
+import { commandsMissingFrom } from '../utils/hookCommands'
 import { parseLines } from '../utils/validation'
 import type { ScheduleSourcesSection } from '../utils/scheduleSources'
 import type { AgentRow } from '../types/agent'
 import type { FileSet } from '../types/fileSet'
+import type { HookCommand } from '../types/generated'
 import type { HostHookTarget } from '../utils/hostPolicy'
 import type {
   ScheduleAgentOverrides,
@@ -238,18 +242,68 @@ function filesFor(agent: AgentRow): string[] {
   }
 }
 
+/** The commands of the schedule's own files on one host. */
+function ownCommands(agent: AgentRow): { pre: HookCommand[]; post: HookCommand[] } {
+  const { usePerAgentCmds, perAgentPreCmds, perAgentPostCmds } = overrides.value
+  return usePerAgentCmds
+    ? { pre: perAgentPreCmds[agent.id] ?? [], post: perAgentPostCmds[agent.id] ?? [] }
+    : { pre: form.value.pre_backup_commands, post: form.value.post_backup_commands }
+}
+
+/**
+ * Hosts with commands that do not run because this schedule has its own files.
+ * A command does run as often as the schedule has a copy of it.
+ */
+const hostsWithUnusedCommands = computed<AgentRow[]>(() =>
+  form.value.files_mode === 'own' && !form.value.run_host_commands_with_own_files
+    ? targetAgents.value.filter((agent) => {
+        const own = ownCommands(agent)
+        return (
+          commandsMissingFrom(own.pre, agent.default_pre_backup_commands).length > 0 ||
+          commandsMissingFrom(own.post, agent.default_post_backup_commands).length > 0
+        )
+      })
+    : [],
+)
+
+function sourcesLink(agent: AgentRow): string {
+  return `/agents/${encodeURIComponent(agent.hostname)}?tab=sources`
+}
+
+function commandCounts(agent: AgentRow): { pre: number; post: number } {
+  const hostPre = agent.default_pre_backup_commands
+  const hostPost = agent.default_post_backup_commands
+  if (form.value.files_mode === 'host') return { pre: hostPre.length, post: hostPost.length }
+  const own = ownCommands(agent)
+  if (!form.value.run_host_commands_with_own_files) {
+    return { pre: own.pre.length, post: own.post.length }
+  }
+  return {
+    pre: hostPre.length + commandsMissingFrom(hostPre, own.pre).length,
+    post: hostPost.length + commandsMissingFrom(hostPost, own.post).length,
+  }
+}
+
 function commandsFor(agent: AgentRow): { text: string; muted: boolean } {
   if (form.value.files_mode === 'off') return { text: 'None', muted: true }
-  const own = form.value.files_mode === 'own'
-  if (!own && !form.value.run_host_commands) return { text: 'Skipped', muted: true }
-  const pre = own ? form.value.pre_backup_commands.length : agent.default_pre_backup_commands.length
-  const post = own
-    ? form.value.post_backup_commands.length
-    : agent.default_post_backup_commands.length
+  if (form.value.files_mode === 'host' && !form.value.run_host_commands) {
+    return { text: 'Skipped', muted: true }
+  }
+  const { pre, post } = commandCounts(agent)
   return pre + post === 0
     ? { text: 'None', muted: true }
     : { text: `${pre} pre, ${post} post`, muted: false }
 }
+
+/** Whose excludes, patterns and commands apply, below the table. */
+const rulesHint = computed(() => {
+  if (form.value.files_mode === 'host') {
+    return "Each host's own excludes, patterns and commands apply, as set on its Sources tab."
+  }
+  return form.value.run_host_commands_with_own_files
+    ? "This schedule's own excludes and patterns replace each host's. The commands of both run."
+    : "This schedule's own excludes, patterns and commands replace each host's."
+})
 
 /** Mirrors what the server assembles for each host, so nobody has to guess. */
 const preview = computed<HostPreview[]>(() =>
@@ -268,7 +322,7 @@ const preview = computed<HostPreview[]>(() =>
     return {
       id: agent.id,
       label: props.agentLabel(agent.id),
-      link: `/agents/${encodeURIComponent(agent.hostname)}?tab=sources`,
+      link: sourcesLink(agent),
       files,
       filesNote,
       commands: commands.text,
@@ -338,6 +392,22 @@ const preview = computed<HostPreview[]>(() =>
         </PaneRow>
 
         <PaneRow
+          v-if="form.files_mode === 'own'"
+          title="Also run each host's backup commands"
+          help="running the hosts' commands with own files"
+        >
+          <template #help>
+            Runs the pre- and post-backup commands each host lists in its Sources tab around this
+            schedule's own: the host's pre-backup commands first, its post-backup commands last. A
+            command that both have runs once.
+          </template>
+          <ToggleSwitch
+            v-model="form.run_host_commands_with_own_files"
+            label="Also run each host's backup commands"
+          />
+        </PaneRow>
+
+        <PaneRow
           v-if="form.files_mode === 'own' && agentIds.length > 1"
           title="Different paths per host"
           help="splitting the paths by host"
@@ -357,6 +427,30 @@ const preview = computed<HostPreview[]>(() =>
         kind="files"
         :hosts="hostsWithoutFiles"
       />
+
+      <div
+        v-if="hostsWithUnusedCommands.length > 0"
+        class="notice-bar unused-commands"
+        role="status"
+        data-testid="unused-host-commands"
+      >
+        <TriangleAlert :size="16" />
+        <div class="notice-bar-text">
+          <span class="notice-bar-title">Backup commands of the host will not run</span>
+          <span>
+            With its own files, this schedule leaves out the pre- and post-backup commands set on
+            <template
+              v-for="(host, i) in hostsWithUnusedCommands"
+              :key="host.id"
+            >
+              <RouterLink :to="sourcesLink(host)">{{ agentLabel(host.id) }}</RouterLink>{{
+                listSeparator(i, hostsWithUnusedCommands.length, '.')
+              }}
+            </template>
+            Turn on "Also run each host's backup commands" if the backup needs them.
+          </span>
+        </div>
+      </div>
 
       <div
         v-if="form.files_mode === 'own'"
@@ -554,11 +648,7 @@ const preview = computed<HostPreview[]>(() =>
         v-if="form.files_mode !== 'off'"
         class="field-hint"
       >
-        {{
-          form.files_mode === 'own'
-            ? "This schedule's own excludes, patterns and commands replace each host's."
-            : "Each host's own excludes, patterns and commands apply, as set on its Sources tab."
-        }}
+        {{ rulesHint }}
         Global excludes apply unless Advanced turns them off.
       </span>
     </section>
@@ -572,6 +662,10 @@ const preview = computed<HostPreview[]>(() =>
 </template>
 
 <style scoped>
+.unused-commands {
+  margin-top: var(--space-5);
+}
+
 .own-files {
   margin-top: var(--space-5);
 }

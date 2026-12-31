@@ -39,7 +39,7 @@ impl std::fmt::Display for HookPhase {
     }
 }
 
-/// Whose file set a run's hook commands come from: the two are never combined.
+/// Whose file set a hook command comes from.
 #[derive(
     Debug,
     Clone,
@@ -61,6 +61,19 @@ pub enum HookSource {
     Host,
     /// The schedule's own files, which replace the host's.
     Schedule,
+}
+
+/// Where each command of a run is defined, for a run that takes commands from
+/// both the host and the schedule. Each list is as long as the run's list of
+/// commands for that phase, and in the same order.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookCommandSources {
+    /// Where each pre-backup command is defined.
+    #[serde(default)]
+    pub pre_backup: Vec<HookSource>,
+    /// Where each post-backup command is defined.
+    #[serde(default)]
+    pub post_backup: Vec<HookSource>,
 }
 
 /// Which stream of a hook a line of output came from.

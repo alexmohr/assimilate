@@ -1119,6 +1119,10 @@ api PUT "/api/agents/media-store-01/dependencies" "{\"dependency_host_ids\": [$F
 # shows on their schedules as inherited "from backup server localhost".
 api PUT "/api/repo-hosts/$LOCALHOST_REPO_HOST_ID/dependencies" "{\"dependency_host_ids\": [$FILES_01_ID]}" > /dev/null
 
+# media-store-01 has commands of its own, and this schedule has its own files:
+# it runs both (docs/scheduling.md#commands-of-the-host-and-of-the-schedule),
+# and the umount that both have only once. The weekly media schedule leaves the
+# host's commands out, so its Sources settings warn about them.
 MEDIA_SHARE_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Media share nightly\",
     \"agent_ids\": [$MEDIA_ID],
@@ -1131,6 +1135,7 @@ MEDIA_SHARE_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"keep_monthly\": 6,
     \"pre_backup_commands\": [{\"command\": \"mount /mnt/media && mountpoint -q /mnt/media\", \"timeout_seconds\": null}],
     \"post_backup_commands\": [{\"command\": \"umount /mnt/media\", \"timeout_seconds\": null}],
+    \"run_host_commands_with_own_files\": true,
     \"backup_sources\": [\"/mnt/media\"]
 }" | jq -r '.id')
 api PUT "/api/schedules/$MEDIA_SHARE_SCHEDULE_ID/dependencies" "{

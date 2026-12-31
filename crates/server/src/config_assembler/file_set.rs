@@ -7,10 +7,12 @@
 //! patterns, file change patterns and the commands that run around the
 //! backup. A schedule takes that set as it is, defines its own set of the
 //! same fields that replaces the host's as a whole, or reads no files at all
-//! (see [`ScheduleFilesMode`]). Nothing from the two is ever combined.
+//! (see [`ScheduleFilesMode`]). The paths, excludes and patterns of the two
+//! are never combined. The commands are only where a schedule with its own
+//! files asks for the host's too (see [`FileSet::with_host_commands`]).
 
 use shared::{
-    hooks::HookCommand,
+    hooks::{HookCommand, HookCommandSources, HookSource},
     types::{FileChangePattern, ScheduleFilesMode},
 };
 use sqlx::PgPool;
@@ -27,6 +29,8 @@ pub(super) struct FileSet {
     pub file_change_patterns: Vec<FileChangePattern>,
     pub pre_backup_commands: Vec<HookCommand>,
     pub post_backup_commands: Vec<HookCommand>,
+    /// Where each command is defined, when they come from both sets.
+    pub command_sources: Option<HookCommandSources>,
 }
 
 /// A schedule's own values for one host: the host's per-host override where
@@ -54,6 +58,7 @@ impl FileSet {
             ),
             pre_backup_commands: agent.default_pre_backup_commands.0.clone(),
             post_backup_commands: agent.default_post_backup_commands.0.clone(),
+            command_sources: None,
         }
     }
 
@@ -90,6 +95,7 @@ impl FileSet {
             ),
             pre_backup_commands,
             post_backup_commands,
+            command_sources: None,
         }
     }
 
@@ -98,6 +104,40 @@ impl FileSet {
         Self {
             pre_backup_commands: Vec::new(),
             post_backup_commands: Vec::new(),
+            ..self
+        }
+    }
+
+    /// The same set with the host's commands around its own: the host's
+    /// pre-backup commands run first and its post-backup commands last, so
+    /// what the host prepares is there for the schedule's commands and is
+    /// only undone after them.
+    pub(super) fn with_host_commands(self, agent: &db::AgentRow) -> Self {
+        let (host_pre, own_pre) = merge_repeats(
+            &agent.default_pre_backup_commands.0,
+            self.pre_backup_commands,
+        );
+        let (host_post, own_post) = merge_repeats(
+            &agent.default_post_backup_commands.0,
+            self.post_backup_commands,
+        );
+        let sources = |source, commands: &[HookCommand]| vec![source; commands.len()];
+        let command_sources = HookCommandSources {
+            pre_backup: [
+                sources(HookSource::Host, &host_pre),
+                sources(HookSource::Schedule, &own_pre),
+            ]
+            .concat(),
+            post_backup: [
+                sources(HookSource::Schedule, &own_post),
+                sources(HookSource::Host, &host_post),
+            ]
+            .concat(),
+        };
+        Self {
+            pre_backup_commands: [host_pre, own_pre].concat(),
+            post_backup_commands: [own_post, host_post].concat(),
+            command_sources: Some(command_sources),
             ..self
         }
     }
@@ -120,6 +160,32 @@ impl FileSet {
     }
 }
 
+/// Takes out of `own` every command that `host` has too, so it runs once, in
+/// the host's place. Each copy on the host stands in for one in `own`: a
+/// command `own` has more often keeps the copies beyond the host's. A timeout
+/// the schedule sets on such a command wins over the host's.
+/// `commandsMissingFrom` in `frontend/src/utils/hookCommands.ts` matches them
+/// the same way.
+fn merge_repeats(
+    host: &[HookCommand],
+    mut own: Vec<HookCommand>,
+) -> (Vec<HookCommand>, Vec<HookCommand>) {
+    let mut host = host.to_vec();
+    let mut unmatched: Vec<&mut HookCommand> = host.iter_mut().collect();
+    own.retain(|command| {
+        let Some(index) = unmatched
+            .iter()
+            .position(|h| h.command.trim() == command.command.trim())
+        else {
+            return true;
+        };
+        let repeated = unmatched.remove(index);
+        repeated.timeout_seconds = command.timeout_seconds.or(repeated.timeout_seconds);
+        false
+    });
+    (host, own)
+}
+
 /// The file set `schedule` reads on `agent`.
 pub(super) async fn resolve(
     pool: &PgPool,
@@ -129,10 +195,15 @@ pub(super) async fn resolve(
     match schedule.files_mode {
         ScheduleFilesMode::Host if schedule.run_host_commands => Ok(FileSet::of_host(agent)),
         ScheduleFilesMode::Host => Ok(FileSet::of_host(agent).without_commands()),
-        ScheduleFilesMode::Own => Ok(FileSet::of_schedule(
-            schedule,
-            own_overrides(pool, schedule.id, agent.id).await?,
-        )),
+        ScheduleFilesMode::Own => {
+            let overrides = own_overrides(pool, schedule.id, agent.id).await?;
+            let files = FileSet::of_schedule(schedule, overrides);
+            Ok(if schedule.run_host_commands_with_own_files {
+                files.with_host_commands(agent)
+            } else {
+                files
+            })
+        }
         ScheduleFilesMode::Off => Ok(FileSet::default()),
     }
 }

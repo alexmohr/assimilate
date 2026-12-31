@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use shared::{
     archive_names::ArchiveGlob,
     borg::CommandLine,
-    hooks::{HookCommand, HookSource},
+    hooks::{HookCommand, HookCommandSources, HookSource},
     provider::RemoteBorg,
     prune::Retention,
     types::{Compression, FileChangePattern, IncompleteArchives},
@@ -70,6 +70,8 @@ pub struct BackupTarget {
     pub hook_timeout_seconds: u32,
     /// Where the commands above are defined, unless the server did not say.
     pub hook_source: Option<HookSource>,
+    /// Where each of them is, when the host's and the schedule's both run.
+    pub hook_command_sources: Option<HookCommandSources>,
     /// Display name of the schedule; empty when it has none.
     pub schedule_name: String,
     pub skip_targets: Vec<String>,
@@ -140,6 +142,7 @@ impl Default for BackupTarget {
             post_backup_commands: Vec::new(),
             hook_timeout_seconds: 60,
             hook_source: None,
+            hook_command_sources: None,
             schedule_name: String::new(),
             skip_targets: Vec::new(),
             exclude_patterns: Vec::new(),

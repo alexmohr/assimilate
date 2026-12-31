@@ -6511,6 +6511,54 @@ async fn test_schedule_update_persists_hook_timeout_seconds(pool: sqlx::PgPool) 
     assert_eq!(persisted, 300);
 }
 
+/// A schedule with its own files runs the hosts' commands only once asked to,
+/// whatever `run_host_commands` says, and an update that leaves the option out
+/// keeps it.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_schedule_with_own_files_runs_host_commands_only_when_asked(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+
+    let agent_id = insert_test_agent(&pool, "own-files-host").await;
+    let repo_id = insert_test_repo(&pool, "own-files-repo").await;
+    let resp = oneshot(
+        &mut app,
+        json_request(
+            "POST",
+            "/api/schedules",
+            Some(json!({
+                "agent_ids": [agent_id],
+                "repo_id": repo_id,
+                "cron_expression": "0 3 * * *",
+                "enabled": false,
+                "files_mode": "own",
+                "run_host_commands": true,
+                "backup_sources": ["/data"],
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let created = body_json(resp).await;
+    assert_eq!(
+        created.get("run_host_commands_with_own_files").unwrap(),
+        false
+    );
+
+    let uri = format!("/api/schedules/{}", created.get("id").unwrap());
+    for change in [
+        json!({ "cron_expression": "0 3 * * *", "run_host_commands_with_own_files": true }),
+        json!({ "cron_expression": "0 4 * * *" }),
+    ] {
+        let resp = oneshot(&mut app, json_request("PUT", &uri, Some(change))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let updated = body_json(resp).await;
+        assert_eq!(
+            updated.get("run_host_commands_with_own_files").unwrap(),
+            true
+        );
+    }
+}
+
 /// A schedule's filesystem snapshot mode and LVM snapshot size are taken on
 /// create, kept by an update that leaves them out, and a size outside 1-100
 /// percent is refused.
@@ -8657,6 +8705,54 @@ async fn test_import_config_round_trip_preserves_hosts_sharing_a_hostname(pool: 
             Some("b.example.com".to_string())
         ]
     );
+}
+
+/// The option to run the hosts' commands with own files survives a round trip,
+/// and an export from before it existed starts none of them.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_import_config_keeps_whether_own_files_run_host_commands(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let agent_id = insert_test_agent(&pool, "own-commands-host").await;
+    let repo_id = insert_test_repo(&pool, "own-commands-repo").await;
+    let schedule_id = insert_test_schedule(&pool, agent_id, repo_id).await;
+    sqlx::query(
+        "UPDATE schedules SET name = 'exported', files_mode = 'own', \
+         run_host_commands_with_own_files = TRUE WHERE id = $1",
+    )
+    .bind(schedule_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let export = get_json(&mut app, "/api/config/export").await;
+
+    for (option, expected) in [(Some(true), true), (None, false)] {
+        let mut payload = export.clone();
+        let schedule = payload
+            .pointer_mut("/schedules/0")
+            .and_then(Value::as_object_mut)
+            .unwrap();
+        assert_eq!(
+            schedule.remove("run_host_commands_with_own_files"),
+            Some(json!(true))
+        );
+        if let Some(option) = option {
+            schedule.insert("run_host_commands_with_own_files".to_owned(), json!(option));
+        }
+        let name = format!("imported {expected}");
+        schedule.insert("name".to_owned(), json!(name));
+
+        let result = import_config(&mut app, payload).await;
+
+        assert_eq!(result.get("schedules_created").unwrap(), 1);
+        let imported: bool = sqlx::query_scalar(
+            "SELECT run_host_commands_with_own_files FROM schedules WHERE name = $1",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(imported, expected);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

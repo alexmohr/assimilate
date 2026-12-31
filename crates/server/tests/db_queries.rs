@@ -1564,6 +1564,7 @@ fn test_schedule_params(name: &str) -> ScheduleParams<'_> {
         lvm_snapshot_percent: 10,
         files_mode: shared::types::ScheduleFilesMode::Host,
         run_host_commands: true,
+        run_host_commands_with_own_files: false,
     }
 }
 
@@ -21851,6 +21852,8 @@ async fn the_files_mode_migration_keeps_every_backup_reading_the_same_files(pool
     // carries the host excludes, patterns and commands it used to inherit.
     let paths = by_name("fm-paths");
     assert_eq!(paths.files_mode, ScheduleFilesMode::Own);
+    // An upgrade starts no command of the host on a schedule with its own files.
+    assert!(!paths.run_host_commands_with_own_files);
     assert_eq!(
         db::list_backup_sources_for_schedule(&pool, paths.id)
             .await

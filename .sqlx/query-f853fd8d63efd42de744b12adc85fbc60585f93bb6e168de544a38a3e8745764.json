@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE repo_hosts SET ssh_host = $2, ssh_port = $3 WHERE id = $1 RETURNING id, ssh_host, ssh_port, ssh_host_key, machine_id, provider AS \"provider: HostProvider\"",
+  "query": "UPDATE repo_hosts SET ssh_host = $2, ssh_port = $3, provider = $4 WHERE id = $1 RETURNING id, ssh_host, ssh_port, ssh_host_key, machine_id, provider AS \"provider: HostProvider\"",
   "describe": {
     "columns": [
       {
@@ -74,7 +74,8 @@
       "Left": [
         "Int8",
         "Text",
-        "Int4"
+        "Int4",
+        "Text"
       ]
     },
     "nullable": [
@@ -86,5 +87,5 @@
       false
     ]
   },
-  "hash": "9eb63d503a460574f40875966352a4a7840829f57cee08cc58f5fd339c13fba6"
+  "hash": "f853fd8d63efd42de744b12adc85fbc60585f93bb6e168de544a38a3e8745764"
 }

@@ -3,6 +3,7 @@
 
 import { apiClient } from './client'
 import type {
+  HostProvider,
   RepoHostDependenciesBody,
   RepoHostKeyResponse,
   ProviderPreset,
@@ -14,6 +15,8 @@ export type RepoHost = RepoHostResponse
 export interface UpdateRepoHostRequest {
   ssh_host: string
   ssh_port: number
+  /** Left out, the host keeps the provider it has. */
+  provider?: HostProvider
 }
 
 export async function listRepoHosts(): Promise<RepoHost[]> {

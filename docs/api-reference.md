@@ -211,7 +211,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `POST` | `/api/repos/{repo_id}/key/change-passphrase` | Change the repository passphrase |
 | `POST` | `/api/repos/{repo_id}/migrate-encryption` | Migrate the repository to a new encryption mode |
 | `GET` | `/api/repo-hosts` | List every [repository host](repository-hosts.md) with its repositories (admin only) |
-| `GET` / `PUT` / `DELETE` | `/api/repo-hosts/{repo_host_id}` | Get a repository host, change its hostname and SSH port, or remove it once no repository uses it (admin only) |
+| `GET` / `PUT` / `DELETE` | `/api/repo-hosts/{repo_host_id}` | Get a repository host, change its hostname, SSH port and [provider](repository-hosts.md#provider) (`provider`, kept when left out), or remove it once no repository uses it (admin only) |
 | `GET` / `PUT` | `/api/repo-hosts/{repo_host_id}/dependencies` | Get or set the [dependency hosts](dependency-hosts.md#requiring-a-dependency) every backup to the host requires (admin only) |
 | `POST` | `/api/repo-hosts/{repo_host_id}/ssh-host-key/scan` | Scan the key the host presents (admin only) |
 | `POST` | `/api/repo-hosts/{repo_host_id}/ssh-host-key` | Pin a key for every repository on the host (admin only) |

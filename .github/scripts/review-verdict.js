@@ -12,12 +12,18 @@
 //
 // This script replaces both grants and is split in two halves:
 //
-// 1. `recordVerdict` (the CLI below) runs inside the reviewer's step. It
+// 1. `recordVerdict` and `recordComment` (the CLI below) run inside the
+//    reviewer's step. `recordComment` keeps one finding about one line of the
+//    diff; `recordVerdict` hands in the review itself. It
 //    accepts exactly one PR number - the one the workflow put in
 //    REVIEW_PR_NUMBER - one of the two verdict labels, and a body read from
 //    stdin or from a file inside `review-scratch/`. It talks to no API and
 //    holds no token of its own: it only checks the arguments and writes the
 //    verdict to REVIEW_VERDICT_DIR, outside the workspace.
+//
+//    The reviewer's inline comments used to be posted straight to the PR by an
+//    MCP tool, with nothing looking at the text (#1122); they now take the
+//    same way as the verdict.
 //
 // 2. `publishRecordedVerdict` runs in a later step, after "Restore scripts
 //    from default branch" has put the trusted copy of this file back. It
@@ -30,6 +36,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { parseArgs } = require("node:util");
 
+const { verdictArtifactName } = require("./lib/review-provenance.js");
 const { REVIEW_VERDICT_LABELS, ensureLabelExists } = require("./sync-pr-labels.js");
 
 // The only labels the reviewer may set, keyed by the exact name it passes.
@@ -44,6 +51,12 @@ const VERDICT_BY_LABEL = new Map(
 // anything else on the machine.
 const SCRATCH_DIR = "review-scratch";
 const VERDICT_FILE = "verdict.json";
+const COMMENTS_FILE = "comments.json";
+
+// The first argument that turns the command into one inline comment.
+const COMMENT_COMMAND = "comment";
+const MAX_COMMENTS = 50;
+const MAX_PATH_LENGTH = 500;
 
 // GitHub rejects a review body over 65536 characters; stay clear of it.
 const MAX_BODY_LENGTH = 60000;
@@ -144,6 +157,43 @@ function validateRecord(record, fixedPrNumber) {
   };
 }
 
+// One inline comment, fully validated: a file of the PR, a line of its new
+// version and a body held to the same rules as the review's.
+function validateComment(comment) {
+  if (comment === null || typeof comment !== "object") {
+    throw new VerdictError("an inline comment is not an object.");
+  }
+  const { path: file, line } = comment;
+  const badPath =
+    typeof file !== "string" ||
+    file === "" ||
+    file.length > MAX_PATH_LENGTH ||
+    /[\0-\x1f`]/.test(file) ||
+    path.isAbsolute(file) ||
+    file.split("/").includes("..");
+  if (badPath) {
+    throw new VerdictError("an inline comment needs the path of a changed file, relative to the repository.");
+  }
+  if (SECRET_PATTERNS.some((pattern) => pattern.test(file))) {
+    throw new VerdictError("the path contains something shaped like a credential; refusing to post it.");
+  }
+  if (!Number.isSafeInteger(line) || line < 1) {
+    throw new VerdictError("an inline comment needs a line number of the new version of the file.");
+  }
+  return { path: file, line, body: validateBody(comment.body) };
+}
+
+// The inline comments kept in `verdictDir`, fully validated.
+function readComments(verdictDir) {
+  const file = path.join(path.dirname(verdictFilePath(verdictDir)), COMMENTS_FILE);
+  if (!fs.existsSync(file)) return [];
+  const comments = JSON.parse(fs.readFileSync(file, "utf-8"));
+  if (!Array.isArray(comments) || comments.length > MAX_COMMENTS) {
+    throw new VerdictError(`the inline comments are not a list of at most ${MAX_COMMENTS}.`);
+  }
+  return comments.map(validateComment);
+}
+
 function verdictFilePath(verdictDir) {
   if (typeof verdictDir !== "string" || !path.isAbsolute(verdictDir)) {
     throw new VerdictError("REVIEW_VERDICT_DIR is not set to an absolute path - this script only runs inside the review job.");
@@ -185,35 +235,90 @@ function recordVerdict({ argv, env, workspace, readStdin }) {
   return file;
 }
 
+// Keeps one inline comment, which is posted along with the verdict. Usage:
+//
+//   node .github/scripts/review-verdict.js comment <pr> <path> <line> < body
+//
+// `argv` is what follows `comment`. Returns the path the comments are kept in.
+function recordComment({ argv, env, readStdin }) {
+  if (argv.length !== 3) {
+    throw new VerdictError("expected exactly three arguments after comment: <pr> <path> <line>.");
+  }
+  const [pr, file, line] = argv;
+  parseFixedPrNumber(pr, env.REVIEW_PR_NUMBER);
+  const comment = validateComment({ path: file, line: Number(line), body: readStdin() });
+  const comments = readComments(env.REVIEW_VERDICT_DIR);
+  if (comments.length === MAX_COMMENTS) {
+    throw new VerdictError(`there are already ${MAX_COMMENTS} inline comments; put the rest in the review body.`);
+  }
+  fs.mkdirSync(env.REVIEW_VERDICT_DIR, { recursive: true });
+  const target = path.join(env.REVIEW_VERDICT_DIR, COMMENTS_FILE);
+  fs.writeFileSync(target, JSON.stringify([...comments, comment]));
+  return target;
+}
+
+// Posts the review with its inline comments. GitHub refuses the whole review
+// (422) if one of them is on a line the diff does not show; the findings then
+// go into the body, as far as they fit, rather than being lost.
+async function createReview(github, review, comments) {
+  if (comments.length === 0) {
+    await github.rest.pulls.createReview(review);
+    return;
+  }
+  try {
+    await github.rest.pulls.createReview({
+      ...review,
+      comments: comments.map((comment) => ({ ...comment, side: "RIGHT" })),
+    });
+  } catch (err) {
+    if (err.status !== 422) throw err;
+    const body = [review.body, ...comments.map((c) => `**\`${c.path}:${c.line}\`**\n\n${c.body}`)].join("\n\n");
+    await github.rest.pulls.createReview({ ...review, body: body.slice(0, MAX_BODY_LENGTH) });
+  }
+}
+
 // The privileged half: posts a recorded verdict as a Comment-type review
-// pinned to `headSha`, then swaps the verdict label. Returns whether
+// pinned to `headSha`, then swaps the verdict label. `onPublished` is told the
+// name of the artifact that proves it (see lib/review-provenance.js). Returns whether
 // anything was published. A missing record is a reviewer that reached no
 // verdict; an invalid one is refused with a warning. Either way nothing is
 // posted, and the "Sync claude-review-failed signal" step that runs next sees
 // no review for this commit and marks the PR accordingly.
-async function publishRecordedVerdict({ github, core, owner, repo, prNumber, headSha, verdictDir }) {
+async function publishRecordedVerdict({
+  github,
+  core,
+  owner,
+  repo,
+  prNumber,
+  headSha,
+  verdictDir,
+  onPublished = () => {},
+}) {
   const file = verdictFilePath(verdictDir);
   if (!fs.existsSync(file)) {
     core.info(`PR #${prNumber}: the reviewer recorded no verdict - nothing to publish.`);
     return false;
   }
   let record;
+  let comments;
   try {
     record = validateRecord(JSON.parse(fs.readFileSync(file, "utf-8")), prNumber);
+    comments = readComments(verdictDir);
   } catch (err) {
     if (!(err instanceof VerdictError) && !(err instanceof SyntaxError)) throw err;
     core.warning(`PR #${prNumber}: refusing the recorded verdict: ${err.message}`);
     return false;
   }
 
-  await github.rest.pulls.createReview({
+  const review = {
     owner,
     repo,
     pull_number: record.pr,
     commit_id: headSha,
     event: "COMMENT",
     body: record.body,
-  });
+  };
+  await createReview(github, review, comments);
   await ensureLabelExists(github, owner, repo, record.label);
   await github.rest.issues.addLabels({ owner, repo, issue_number: record.pr, labels: [record.label.name] });
   for (const other of VERDICT_BY_LABEL.values()) {
@@ -223,6 +328,7 @@ async function publishRecordedVerdict({ github, core, owner, repo, prNumber, hea
     });
   }
   core.info(`PR #${prNumber}: published the reviewer's verdict (${record.label.name}).`);
+  onPublished(verdictArtifactName(record.label.name, record.pr, headSha));
   return true;
 }
 
@@ -231,23 +337,29 @@ module.exports = {
   VERDICT_BY_LABEL,
   SCRATCH_DIR,
   MAX_BODY_LENGTH,
+  MAX_COMMENTS,
   parseFixedPrNumber,
   parseVerdictLabel,
   resolveBodyFile,
   validateBody,
   recordVerdict,
+  recordComment,
   publishRecordedVerdict,
 };
 
 if (require.main === module) {
   try {
-    const file = recordVerdict({
-      argv: process.argv.slice(2),
-      env: process.env,
-      workspace: process.env.GITHUB_WORKSPACE || process.cwd(),
-      readStdin: () => fs.readFileSync(0, "utf-8"),
-    });
-    console.log(`Recorded the verdict in ${file}; the workflow publishes it once this step ends.`);
+    const argv = process.argv.slice(2);
+    const env = process.env;
+    const readStdin = () => fs.readFileSync(0, "utf-8");
+    if (argv[0] === COMMENT_COMMAND) {
+      const file = recordComment({ argv: argv.slice(1), env, readStdin });
+      console.log(`Recorded the comment in ${file}; the workflow publishes it with the verdict.`);
+    } else {
+      const workspace = env.GITHUB_WORKSPACE || process.cwd();
+      const file = recordVerdict({ argv, env, workspace, readStdin });
+      console.log(`Recorded the verdict in ${file}; the workflow publishes it once this step ends.`);
+    }
   } catch (err) {
     if (!(err instanceof VerdictError)) throw err;
     console.error(`review-verdict: ${err.message}`);

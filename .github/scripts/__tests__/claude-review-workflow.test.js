@@ -582,3 +582,32 @@ test("without the diff the reviewer is told to give no verdict", () => {
   assert.match(missing.slice(0, 400), /do not run `review-verdict\.js`/);
   assert.match(missing.slice(0, 400), /could not read the diff/);
 });
+
+test("the reviewer's only shell command is the verdict wrapper (#1122)", () => {
+  assert.deepEqual(
+    allowedTools().filter((entry) => entry.startsWith("Bash") || entry.startsWith("mcp__")),
+    [VERDICT_TOOL],
+  );
+  assert.match(step("Run Claude review"), /^ +CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"$/m);
+  assert.doesNotMatch(WORKFLOW, /^ +id-token:/m);
+});
+
+test("the prompt records an inline comment through the wrapper (#1122)", () => {
+  const prompt = step("Run Claude review");
+  const command = prompt.match(/^ +node \.github\/scripts\/review-verdict\.js comment (\$\{\{ [^}]+ \}\}) \S+ \d+ <<'(\w+)'$/m);
+  assert.ok(command, "the prompt no longer shows the comment command");
+  assert.equal(command[1], "${{ steps.resolve.outputs.pr_number }}");
+  assert.match(prompt, new RegExp(`^ +${command[2]}$`, "m"), "the heredoc is closed");
+});
+
+test("a published verdict leaves a proof on its run (#1122)", () => {
+  const publish = step("Publish the reviewer's verdict");
+  assert.match(publish, /^ +id: publish$/m);
+  assert.match(publish, /core\.setOutput\("artifact", artifact\)/);
+  const file = publish.match(/^ +PROOF_FILE: (.+)$/m);
+  assert.ok(file, "the publish step does not write the proof");
+  const proof = step("Record that this run published the verdict");
+  assert.match(proof, /if: steps\.publish\.outputs\.artifact != ''/);
+  assert.match(proof, /name: \$\{\{ steps\.publish\.outputs\.artifact \}\}/);
+  assert.ok(proof.includes(`path: ${file[1]}`), "another file is uploaded");
+});

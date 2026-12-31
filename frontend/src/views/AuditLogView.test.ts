@@ -350,6 +350,25 @@ describe('AuditLogView', () => {
       expect(mockGet).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps the filtered entries when the unfiltered ones arrive after them', async () => {
+      let answerFirst: (response: unknown) => void = () => {}
+      mockGet.mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+      const wrapper = mountView('admin')
+      await flushPromises()
+
+      mockGet.mockResolvedValueOnce({ data: { items: [AUDIT_ENTRIES[2]], total: 1 } })
+      await wrapper.find('.action-filter').setValue('restore_files')
+      const apply = wrapper.findAll('button').find((b) => b.text() === 'Apply')
+      await apply!.trigger('click')
+      await flushPromises()
+      answerFirst({ data: { items: AUDIT_ENTRIES, total: 3 } })
+      await flushPromises()
+
+      const rows = wrapper.findAll('.log-row')
+      expect(rows).toHaveLength(1)
+      expect(rows[0]!.text()).toContain('operator1')
+    })
+
     it('re-fetches and resets filters when Clear button is clicked', async () => {
       mockGet.mockResolvedValue({ data: { items: [], total: 0, page: 1, per_page: 25 } })
 

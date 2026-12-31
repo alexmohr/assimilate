@@ -26,7 +26,7 @@ const isAdmin = computed(() => authStore.isAdmin)
 
 const entries = ref<AuditEntry[]>([])
 const total = ref(0)
-const { loading, error, run } = useAsyncAction()
+const { loading, error, runLatest } = useAsyncAction()
 const expandedId = ref<number | null>(null)
 
 const filters = reactive({
@@ -42,7 +42,7 @@ const perPage = ref(25)
 const perPageOptions = [10, 25, 50]
 
 async function fetchAuditLog(): Promise<void> {
-  await run(async () => {
+  await runLatest(async (isCurrent) => {
     const res = await getAuditLog({
       page: page.value,
       per_page: perPage.value,
@@ -51,6 +51,7 @@ async function fetchAuditLog(): Promise<void> {
       from: filters.from,
       to: filters.to,
     })
+    if (!isCurrent()) return
     entries.value = res.items
     total.value = Number(res.total)
   })

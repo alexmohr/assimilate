@@ -3,7 +3,7 @@
 
 //! What the job queue records in the reports of the runs it holds.
 
-use shared::time::Timestamp;
+use shared::{time::Timestamp, types::ScheduleType};
 use sqlx::PgPool;
 
 use crate::error::ApiError;
@@ -154,6 +154,68 @@ pub async fn settle_interrupted(pool: &PgPool, now: Timestamp) -> Result<u64, Ap
     .await
     .map_err(ApiError::Database)?;
     Ok(settled.rows_affected())
+}
+
+/// A backup, check or verify an agent has and has not reported the end of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentJobRow {
+    /// Key of its backup report, or of its `repo_jobs` row for a check or
+    /// verify.
+    pub id: i64,
+    /// What it does.
+    pub kind: ScheduleType,
+    /// The run it belongs to, if that is known.
+    pub run_id: Option<String>,
+    /// The agent that has it.
+    pub agent_id: i64,
+    /// Host name of that agent.
+    pub hostname: String,
+    /// The repository it uses.
+    pub repo_id: i64,
+    /// Name of that repository.
+    pub repo_name: String,
+    /// The host the repository is on.
+    pub repo_host_id: i64,
+    /// Address of that host.
+    pub repo_host: String,
+    /// The schedule it belongs to, if that is known.
+    pub schedule_id: Option<i64>,
+    /// Whether the server started it by itself. Assumed of a check whose run
+    /// is not on record any more.
+    pub automatic: bool,
+    /// When it was asked for or joined the queue, else when it started.
+    pub queued_at: Timestamp,
+    /// When its agent started it, or got it for a check or verify.
+    pub started_at: Timestamp,
+}
+
+/// Every backup, check and verify the agents have, oldest first. The database
+/// knows of them when the queue, which a restart empties, does not.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn agent_jobs(pool: &PgPool) -> Result<Vec<AgentJobRow>, ApiError> {
+    sqlx::query_as!(
+        AgentJobRow,
+        "SELECT j.id AS \"id!\", j.kind AS \"kind!: ScheduleType\", j.run_id, j.agent_id AS \
+         \"agent_id!\", a.hostname, j.repo_id AS \"repo_id!\", r.name AS repo_name, h.id AS \
+         repo_host_id, h.ssh_host AS repo_host, j.schedule_id, j.automatic AS \"automatic!\", \
+         j.queued_at AS \"queued_at!: Timestamp\", j.started_at AS \"started_at!: Timestamp\" \
+         FROM (SELECT id, 'backup' AS kind, run_id, agent_id, repo_id, schedule_id, automatic, \
+         COALESCE(queued_at, started_at) AS queued_at, started_at FROM backup_reports WHERE \
+         status = 'started' UNION ALL SELECT rj.id, rj.kind, o.run_id, rj.agent_id, rj.repo_id, \
+         o.schedule_id, COALESCE(o.automatic, true), COALESCE(o.requested_at, rj.sent_at), \
+         rj.sent_at FROM repo_jobs rj LEFT JOIN LATERAL (SELECT c.run_id, c.schedule_id, \
+         c.automatic, c.requested_at FROM open_check_runs c JOIN schedules s ON s.id = \
+         c.schedule_id AND s.schedule_type = rj.kind WHERE c.agent_id = rj.agent_id AND c.repo_id \
+         = rj.repo_id AND c.sent_at IS NOT NULL ORDER BY c.sent_at LIMIT 1) o ON true WHERE \
+         rj.kind IN ('check', 'verify')) j JOIN agents a ON a.id = j.agent_id JOIN repos r ON \
+         r.id = j.repo_id JOIN repo_hosts h ON h.id = r.repo_host_id ORDER BY j.started_at, j.id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
 }
 
 /// The name of a schedule, and the repository that decides who may see it.

@@ -3,21 +3,16 @@
 
 import { execSync } from 'node:child_process'
 
-import { expandAllArchiveGroups, expect, loginAsAdmin, showEveryAgent, test } from './fixtures'
-import type { Page } from '@playwright/test'
-
-/** Find the running demo server container by its compose service label. */
-function demoContainer(): string {
-  const out = execSync(
-    "docker ps --filter 'label=com.docker.compose.service=demo' --format '{{.Names}}'",
-    { timeout: 10_000 },
-  )
-    .toString()
-    .trim()
-  const name = out.split('\n').find((n) => n.trim())
-  if (!name) throw new Error('demo container not found — is the demo environment running?')
-  return name.trim()
-}
+import { demoContainer } from './demoContainer'
+import {
+  expandAllArchiveGroups,
+  expect,
+  loginAsAdmin,
+  seededIdByName,
+  showEveryAgent,
+  test,
+} from './fixtures'
+import type { Locator, Page } from '@playwright/test'
 
 /** Run a borg command inside the demo container as the borg user. */
 function borgRun(container: string, borgCmd: string): string {
@@ -41,6 +36,14 @@ async function navigateToRepo(page: Page, repoName: string, tab?: string): Promi
   if (tab) {
     await page.getByRole('tab', { name: tab, exact: true }).click()
   }
+}
+
+/** Starts a resync from the repository's page and returns its button. */
+async function startResync(page: Page): Promise<Locator> {
+  const resyncBtn = page.getByRole('button', { name: /sync now/i })
+  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
+  await resyncBtn.click()
+  return resyncBtn
 }
 
 test('repos page shows all seeded repositories', async ({ page }) => {
@@ -148,15 +151,12 @@ test('Cancel Import button appears when repo is in importing state', async ({ pa
 
   // Trigger a sync to get the repo into importing state, then immediately check for the button.
   // We use the API directly so we can check the UI before it completes.
-  const reposRes = await page.request.get('/api/repos')
-  const repos = (await reposRes.json()) as Array<{ id: number; name: string }>
-  const repo = repos.find((r) => r.name === 'server-daily')
-  if (!repo) throw new Error('server-daily repo not found')
+  const repoId = await seededIdByName(page, '/api/repos', 'server-daily')
 
   // Start a sync in the background (don't await response)
-  page.request.post(`/api/repos/${repo.id}/sync`).catch(() => undefined)
+  page.request.post(`/api/repos/${repoId}/sync`).catch(() => undefined)
 
-  await page.goto(`/repos/${repo.id}`)
+  await page.goto(`/repos/${repoId}`)
 
   // Either Cancel import (if caught mid-sync) or Sync now (already done) must be visible.
   // Both take the header's primary slot, so we assert at least one is there.
@@ -176,15 +176,12 @@ test('Cancel Import cancels a live resync under borg lock contention', async ({ 
   const container = demoContainer()
   const lockFile = '/backup/repos/server-daily/lock.exclusive'
 
-  const reposRes = await page.request.get('/api/repos')
-  const repos = (await reposRes.json()) as Array<{ id: number; name: string }>
-  const repo = repos.find((r) => r.name === 'server-daily')
-  if (!repo) throw new Error('server-daily repo not found')
+  const repoId = await seededIdByName(page, '/api/repos', 'server-daily')
 
   dockerExec(container, `touch ${lockFile}`)
 
   try {
-    await page.goto(`/repos/${repo.id}`)
+    await page.goto(`/repos/${repoId}`)
 
     const resyncBtn = page.getByRole('button', { name: /sync now/i })
     await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
@@ -221,9 +218,7 @@ test('full resync completes and preserves archives', async ({ page }) => {
   await navigateToRepo(page, 'server-daily')
 
   // Wait for the page to settle and button to be ready
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  const resyncBtn = await startResync(page)
 
   // The request resolves quickly on CI, so the transient "Syncing..." label is
   // not a stable contract. Assert the accepted action via toast and the final
@@ -243,9 +238,7 @@ test('full resync preserves unmatched-banner', async ({ page }) => {
   await loginAsAdmin(page)
   await navigateToRepo(page, 'server-daily')
 
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  await startResync(page)
 
   await expect(page.getByText('Sync started.')).toBeVisible({ timeout: 120_000 })
 
@@ -258,20 +251,15 @@ test('broken repo resync does not navigate to /error page', async ({ page }) => 
   await loginAsAdmin(page)
 
   // Navigate to a repo then break its path via API to provoke a sync failure
-  const reposRes = await page.request.get('/api/repos')
-  const repos = (await reposRes.json()) as Array<{ id: number; name: string }>
-  const repo = repos.find((r) => r.name === 'server-daily')
-  if (!repo) throw new Error('server-daily repo not found')
+  const repoId = await seededIdByName(page, '/api/repos', 'server-daily')
 
   // Patch the repo to an invalid path
-  await page.request.put(`/api/repos/${repo.id}`, {
+  await page.request.put(`/api/repos/${repoId}`, {
     data: { repo_path: '/nonexistent/broken/path' },
   })
 
-  await page.goto(`/repos/${repo.id}`)
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  await page.goto(`/repos/${repoId}`)
+  await startResync(page)
 
   // The sync request is accepted immediately - "Sync started." toast must appear
   // and the page must stay on the repo detail view, never redirecting to /error
@@ -279,7 +267,7 @@ test('broken repo resync does not navigate to /error page', async ({ page }) => 
   await expect(page).not.toHaveURL(/\/error/)
 
   // Restore the repo path
-  await page.request.put(`/api/repos/${repo.id}`, {
+  await page.request.put(`/api/repos/${repoId}`, {
     data: { repo_path: '/backup/repos/server-daily' },
   })
 })
@@ -310,9 +298,7 @@ test('status badge text shows importing phase verb during resync', async ({ page
   await loginAsAdmin(page)
   await navigateToRepo(page, 'server-daily')
 
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  await startResync(page)
 
   // While importing the badge text must match "Importing..." or "Importing X/Y"
   const statusBadge = page.locator('.repo-status-badge')
@@ -326,9 +312,7 @@ test('import-status-msg appears with live status text during resync', async ({ p
   await loginAsAdmin(page)
   await navigateToRepo(page, 'server-daily')
 
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  await startResync(page)
 
   // WebSocket ImportProgress messages must populate the status message element
   const statusMsg = page.locator('.import-status-msg')
@@ -352,9 +336,7 @@ test('import-progress bar appears when archive count is known', async ({ page })
   await loginAsAdmin(page)
   await navigateToRepo(page, 'server-daily')
 
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  await startResync(page)
 
   // Progress bar only renders when import_total > 0; server-daily has archives so it must appear.
   // Scoped to the header's import bar: the repositories list's quota bars use the same
@@ -370,9 +352,7 @@ test('import badge count starts at 1 not 0', async ({ page }) => {
   await loginAsAdmin(page)
   await navigateToRepo(page, 'server-daily')
 
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  await startResync(page)
 
   // Wait for the badge to show a numeric count (import_total > 0)
   const statusBadge = page.locator('.repo-status-badge')
@@ -392,9 +372,7 @@ test('status badge shows Enabled and no importing elements after resync complete
   await loginAsAdmin(page)
   await navigateToRepo(page, 'server-daily')
 
-  const resyncBtn = page.getByRole('button', { name: /sync now/i })
-  await expect(resyncBtn).toBeVisible({ timeout: 60_000 })
-  await resyncBtn.click()
+  await startResync(page)
 
   // Wait for the importing phase to begin then complete
   const statusBadge = page.locator('.repo-status-badge')

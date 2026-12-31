@@ -62,6 +62,8 @@ Cancelling needs permission to modify schedules on the repository, the same as c
 
 The queue is kept in memory. When the server restarts, a scheduled run that was still waiting is closed: as **skipped** if its schedule is due again and starts anew, otherwise as **failed** with the reason. A **Run now** that was waiting joins the queue again once its agent reconnects. A check or verify that was waiting is dropped without a record unless it was started with **Run now**.
 
+Jobs that already run are not affected: agents carry on with them while the server is away. The **Queue** page keeps listing them under **Running**, but they no longer count towards the limits, so until they end more jobs can run than a limit allows. The same goes for a job whose agent was disconnected for more than five minutes.
+
 ## Metrics
 
 `assimilate_job_queue_waiting`, `assimilate_job_queue_oldest_wait_seconds` and `assimilate_last_run_queue_seconds` report how many jobs wait, for what and for how long. See [Prometheus Metrics](metrics.md#server).

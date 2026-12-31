@@ -24,7 +24,7 @@ use super::{
 use crate::{
     AppState, db,
     error::ApiError,
-    job_queue::{CancelScope, JobSpec, ListedJob, Withdrawal, policy::JobLimits},
+    job_queue::{CancelScope, JobSpec, ListedJob, Withdrawal, policy::JobLimits, unqueued},
     ws::stopped_backup,
 };
 
@@ -114,17 +114,20 @@ fn job_response(job: ListedJob, schedule_name: Option<String>, allowed: bool) ->
 )]
 /// # Errors
 ///
-/// Returns an error if the caller's permissions or the schedules' names
-/// cannot be read.
+/// Returns an error if the caller's permissions, the jobs the agents run or the
+/// schedules' names cannot be read.
 pub async fn list_jobs(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<JobQueueResponse>, ApiError> {
     let visible = Visible::to(&state, &auth).await?;
     let queue = state.repo_lock.jobs();
-    let listed: Vec<_> = queue
-        .list()
+    let queued = queue.list();
+    // The running ones come first, as in the queue's own list.
+    let listed: Vec<_> = unqueued::list(&state.pool, &queued)
+        .await?
         .into_iter()
+        .chain(queued)
         .filter(|job| visible.allows(&job.spec))
         .collect();
 
@@ -183,9 +186,12 @@ pub async fn cancel_job(
     // One the caller cannot see is as unknown as in `list_jobs`.
     let visible = Visible::to(&state, &auth).await?;
     let queue = state.repo_lock.jobs();
-    let job = queue
-        .list()
+    let queued = queue.list();
+    let unqueued = unqueued::list(&state.pool, &queued).await?;
+    let outside_queue = unqueued.iter().any(|job| job.id == id);
+    let job = queued
         .into_iter()
+        .chain(unqueued)
         .find(|job| job.id == id && visible.allows(&job.spec))
         .ok_or_else(unknown)?;
     let repo_id = job.spec.repo.id;
@@ -193,7 +199,7 @@ pub async fn cancel_job(
     let agent_id = cancellable_on(&job).ok_or_else(fixed)?;
 
     // It may have started, or ended, since it was looked up.
-    if stop(queue.withdraw(id), &job.spec.kind)? {
+    if outside_queue || stop(queue.withdraw(id), &job.spec.kind)? {
         stop_running(&state, agent_id, repo_id).await?;
     } else {
         state.ui_broadcast.send(ServerToUi::DataChanged);

@@ -100,7 +100,7 @@ The `seed-demo.sh` script populates every documented scenario:
 * **Notifications**: Webhook, email and ntfy channels with rules for failures, warnings, and agent events; the email channel sends a weekly summary report
 * **Prometheus metrics**: `/metrics` enabled, with `192.0.2.0/24` allowed to scrape without a token; no API token is seeded, so the token list keeps its empty state
 * **Single sign-on**: the settings of a made-up provider with two group mappings, left off because the server only turns it on once the provider answers
-* **Job limits**: at most 8 jobs at the same time on the server, so the Queue page names a limit; nothing in the demo reaches it, and the screenshot script makes up the waiting jobs it shows
+* **Job limits**: at most 8 jobs at the same time on the server, so the Queue page names a limit; nothing in the demo reaches it, and the screenshot script makes up the waiting jobs it shows. The seeded in-progress backup of `web-server-01` is on that page as a running job the queue does not hold, as after a server restart; cancelling it there also ends it on the dashboard
 * **SSH tunnels**: A reverse tunnel configured for `media-store-01`
 * **SSH host keys**: the demo container's own sshd pinned as `demo`, `localhost` and `127.0.0.1` (port 22) before any repository is added; any other loopback address of it (`127.0.0.2`) stays unpinned, for the host key confirmation dialog
 * **Restore tests**: `Web server dual-target` tests its archives every 30 days and passed in both repositories (**Verified restorable**); the media store's weekly schedule failed its latest test after an earlier pass, for the failed badge and its Needs attention finding

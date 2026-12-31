@@ -1,0 +1,125 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT j.id AS \"id!\", j.kind AS \"kind!: ScheduleType\", j.run_id, j.agent_id AS \"agent_id!\", a.hostname, j.repo_id AS \"repo_id!\", r.name AS repo_name, h.id AS repo_host_id, h.ssh_host AS repo_host, j.schedule_id, j.automatic AS \"automatic!\", j.queued_at AS \"queued_at!: Timestamp\", j.started_at AS \"started_at!: Timestamp\" FROM (SELECT id, 'backup' AS kind, run_id, agent_id, repo_id, schedule_id, automatic, COALESCE(queued_at, started_at) AS queued_at, started_at FROM backup_reports WHERE status = 'started' UNION ALL SELECT rj.id, rj.kind, o.run_id, rj.agent_id, rj.repo_id, o.schedule_id, COALESCE(o.automatic, true), COALESCE(o.requested_at, rj.sent_at), rj.sent_at FROM repo_jobs rj LEFT JOIN LATERAL (SELECT c.run_id, c.schedule_id, c.automatic, c.requested_at FROM open_check_runs c JOIN schedules s ON s.id = c.schedule_id AND s.schedule_type = rj.kind WHERE c.agent_id = rj.agent_id AND c.repo_id = rj.repo_id AND c.sent_at IS NOT NULL ORDER BY c.sent_at LIMIT 1) o ON true WHERE rj.kind IN ('check', 'verify')) j JOIN agents a ON a.id = j.agent_id JOIN repos r ON r.id = j.repo_id JOIN repo_hosts h ON h.id = r.repo_host_id ORDER BY j.started_at, j.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!: ScheduleType",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "run_id",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "agent_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "repo_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "repo_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repos",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "repo_host_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "repo_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "ssh_host"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "automatic!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "queued_at!: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "started_at!: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      false,
+      null,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "7819ca9080ddc0980ad3151131364c042573dcc2fbe42351f4487618aa0a951a"
+}

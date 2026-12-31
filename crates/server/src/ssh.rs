@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use std::{
+    io::SeekFrom,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,8 +13,8 @@ use russh::{
     keys::{PrivateKey, PublicKey, PublicKeyOrCertificate, key::PrivateKeyWithHashAlg},
 };
 use russh_sftp::{
-    client::{SftpSession, fs::File},
-    protocol::{FileAttributes, OpenFlags},
+    client::{SftpSession, error::Error as SftpError, fs::File},
+    protocol::{FileAttributes, OpenFlags, StatusCode},
 };
 use serde::{Deserialize, Serialize};
 use shared::{
@@ -21,7 +22,7 @@ use shared::{
     responses::DeployStep,
     ssh_host_keys::SshHostKeyScan,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tracing::{info, warn};
 
 use self::agent_unit::AgentUnit;
@@ -749,6 +750,50 @@ async fn exec_command_with_input(
     Ok((exit_status.unwrap_or(0), stdout, stderr))
 }
 
+/// How often [`exec_until_done`] asks whether the host is still there.
+const PING_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(10)
+};
+
+/// How long the host may take to answer that.
+const PING_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(30)
+};
+
+/// Runs a command that may take hours without printing anything, and waits
+/// for its end however long that is, as long as the host answers. Returns the
+/// exit status and what the command wrote to standard error.
+///
+/// # Errors
+///
+/// Returns [`SshError::Exec`] if the host stops answering, or the connection
+/// ends before the host reported how the command went.
+pub(crate) async fn exec_until_done(
+    session: &client::Handle<SshClientHandler>,
+    command: &str,
+) -> Result<(u32, String), SshError> {
+    let done = exec_to_end(session, command, None);
+    tokio::pin!(done);
+    let (status, _stdout, stderr) = loop {
+        match tokio::time::timeout(PING_INTERVAL, &mut done).await {
+            Ok(ended) => break ended?,
+            // The answer also keeps the session from being closed as inactive.
+            Err(_) => tokio::time::timeout(PING_TIMEOUT, session.send_ping())
+                .await
+                .map_err(|_| SshError::Exec("the host stopped answering".to_owned()))?
+                .map_err(|e| SshError::Exec(format!("the connection ended: {e}")))?,
+        }
+    };
+    let status = status.ok_or_else(|| {
+        SshError::Exec("the connection ended before the host said how the command went".to_owned())
+    })?;
+    Ok((status, stderr))
+}
+
 /// [`exec_command_with_input`], with `None` as the exit status of a command
 /// whose connection ended before the host reported one.
 async fn exec_to_end(
@@ -995,29 +1040,45 @@ async fn deploy_key_sftp(
         tracing::debug!(error = %e, "sftp create_dir .ssh failed (may already exist)");
     }
 
+    // Only a missing file is an empty one. Any other failure leaves the keys in
+    // it unknown, so nothing is written.
     let existing = match sftp.read(".ssh/authorized_keys").await {
-        Ok(data) => String::from_utf8_lossy(&data).into_owned(),
+        Ok(data) => data,
+        Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+            Vec::new()
+        }
         Err(e) => {
-            tracing::debug!(error = %e, "reading .ssh/authorized_keys failed (may not exist)");
-            String::new()
+            return Err(SshError::Sftp(format!(
+                "failed to read authorized_keys: {e}"
+            )));
         }
     };
 
-    if existing.contains(public_key) {
+    if String::from_utf8_lossy(&existing).contains(public_key) {
         return Ok(());
     }
 
-    let new_content = if existing.is_empty() {
-        format!("{public_key}\n")
+    let separator = if existing.is_empty() || existing.ends_with(b"\n") {
+        ""
     } else {
-        format!("{}\n{public_key}\n", existing.trim_end())
+        "\n"
     };
 
-    let file = sftp
-        .create(".ssh/authorized_keys")
+    // The key goes after what the file holds, which is never truncated: a
+    // write that fails half way leaves the other keys as they were.
+    let mut file = sftp
+        .open_with_flags(
+            ".ssh/authorized_keys",
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::APPEND,
+        )
         .await
         .map_err(|e| SshError::Sftp(format!("failed to open authorized_keys: {e}")))?;
-    write_and_close(file, new_content.as_bytes())
+    let end = u64::try_from(existing.len())
+        .map_err(|e| SshError::Sftp(format!("authorized_keys is too large: {e}")))?;
+    file.seek(SeekFrom::Start(end))
+        .await
+        .map_err(|e| SshError::Sftp(format!("failed to open authorized_keys: {e}")))?;
+    write_and_close(file, format!("{separator}{public_key}\n").as_bytes())
         .await
         .map_err(|e| SshError::Sftp(format!("failed to save authorized_keys: {e}")))
 }

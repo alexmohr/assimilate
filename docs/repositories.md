@@ -298,7 +298,9 @@ This means borg will only accept a repository relocation **once**, immediately a
 The repository's **Settings → Danger zone** offers two ways to get rid of it, both admin-only and both behind a confirmation:
 
 - **Remove repository** removes it from Assimilate — the database record, the stored passphrase and its backup reports. Its schedules are **disabled** and lose their repository link, to be reassigned or deleted by hand. The remote borg repository and its archives are **not** touched.
-- **Delete repository** does the same and also deletes the repository from the remote filesystem with `rm -rf`. This cannot be undone. Before anything is deleted, the server checks on the host that the path holds a borg repository. If the repository is gone already, or the path is a symbolic link or some other directory, nothing is deleted and the message says so; use **Remove repository** to remove only its entry.
+- **Delete repository** does the same and also deletes the repository from the remote filesystem with `rm -rf`. This cannot be undone. Before anything is deleted, the server checks on the host that the path holds a borg repository. If the repository is gone already, or the path is a symbolic link or some other directory, nothing is deleted and the message says so; use **Remove repository** to remove only its entry. A repository that is busy, with a sync or [maintenance](append-only.md) for example, is refused as well.
+
+    A large repository can take the host hours to delete. The page then says that the deletion goes on, and the repository stays in the list, and busy, until its data is gone. If the host fails to delete it, or the connection to it ends, the repository stays in the list and the server log says why.
 
 ## Borg Console
 

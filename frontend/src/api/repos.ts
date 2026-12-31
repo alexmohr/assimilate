@@ -87,8 +87,14 @@ export async function deleteRepo(id: number): Promise<void> {
   await apiClient.delete(`/repos/${id}`)
 }
 
-export async function destroyRepo(id: number): Promise<void> {
-  await apiClient.post(`/repos/${id}/destroy`)
+/** Whether a repository's data is gone, or its host is still deleting it. */
+export type DestroyOutcome = 'deleted' | 'deleting'
+
+const HTTP_ACCEPTED = 202
+
+export async function destroyRepo(id: number): Promise<DestroyOutcome> {
+  const { status } = await apiClient.post(`/repos/${id}/destroy`)
+  return status === HTTP_ACCEPTED ? 'deleting' : 'deleted'
 }
 
 export async function syncRepo(id: number): Promise<void> {

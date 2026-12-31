@@ -954,12 +954,15 @@ pub async fn delete_repo(
         ("repo_id" = i64, Path, description = "Repository ID"),
     ),
     responses(
+        (status = 202, description = "The host is still deleting the repository; its record is \
+            removed once that has finished"),
         (status = 204, description = "Destroyed"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Not found"),
-        (status = 409, description = "There is no borg repository at its path on the host, so \
-            nothing was deleted; `DELETE /api/repos/{repo_id}` removes only the record"),
+        (status = 409, description = "There is no borg repository at its path on the host \
+            (`DELETE /api/repos/{repo_id}` then removes only the record), or the repository is \
+            busy or already being deleted; nothing was deleted"),
         (status = 500, description = "Failed to delete from disk"),
     )
 )]
@@ -969,10 +972,13 @@ pub async fn delete_repo(
 /// and then removes the database record. This action is irreversible. Nothing is deleted, on disk
 /// or from the database, unless the directory borg uses for the repository is there and is one.
 ///
+/// A deletion that takes long goes on in the background: the answer is then `202`, and the
+/// repository stays on record, and busy, until its directory is gone.
+///
 /// # Errors
 ///
 /// Returns an error if:
-/// - [`ApiError::Conflict`]: there is no repository at its path
+/// - [`ApiError::Conflict`]: there is no repository at its path, or it is busy
 /// - [`ApiError::AdminActionFailed`]: the host cannot be reached or refuses
 pub async fn destroy_repo(
     State(state): State<AppState>,
@@ -980,10 +986,25 @@ pub async fn destroy_repo(
     ip: ClientIp,
     Path(repo_id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
+    destroy_answering_within(DESTROY_ANSWER_WITHIN, state, &admin, ip, repo_id).await
+}
+
+/// How long [`destroy_repo`] waits for the host before it answers that the
+/// deletion is still going on.
+const DESTROY_ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+async fn destroy_answering_within(
+    answer_within: Duration,
+    state: AppState,
+    admin: &AuthUser,
+    ip: ClientIp,
+    repo_id: i64,
+) -> Result<StatusCode, ApiError> {
     let conn = db::get_repo_connection(&state.pool, repo_id).await?;
     let repo = db::get_repo_with_stats(&state.pool, repo_id).await?;
-    // Removing the directory under a running maintenance run would corrupt it.
-    let _maintenance = super::append_only::lock_if_append_only(&state, repo_id).await?;
+    // Nothing may use the directory while it is being removed, and a second
+    // request must not take what is half gone for no repository at all.
+    let lock = super::append_only::lock_unless_busy(&state, repo_id).await?;
 
     let path = locate_repository_on_disk(&conn, &repo).await?;
     let command = format!("rm -rf {}", shell_escape(&path));
@@ -998,7 +1019,7 @@ pub async fn destroy_repo(
     // is on record; one that cannot be recorded deletes nothing.
     audit_trail::try_record(
         &state.pool,
-        Actor::new(&admin, ip),
+        Actor::new(admin, ip),
         Some(AuditTarget::Repo(repo_id)),
         AuditEvent::DestroyRepo {
             name: repo.name.clone(),
@@ -1008,25 +1029,64 @@ pub async fn destroy_repo(
     )
     .await?;
 
-    run_ssh_command(
-        &conn.ssh_user,
-        &conn.ssh_host,
-        conn.ssh_port,
-        &command,
-        repo.ssh_host_key.clone(),
-    )
-    .await
-    .map_err(|e| {
-        error!(repo_id, error = %e, "failed to destroy repository on disk");
-        ApiError::AdminActionFailed(format!("{DESTROY_FAILED}: {e}"))
-    })?;
+    // A task of its own, so that neither a slow host nor a caller that hangs
+    // up leaves a repository on record whose data is partly gone.
+    let (done, outcome) = tokio::sync::oneshot::channel();
+    let tracker = state.background_task_tracker.clone();
+    tracker.spawn_tracked(async move {
+        let _lock = lock;
+        let destroyed = destroy_and_forget(&state, repo_id, &conn, &repo, &command).await;
+        match &destroyed {
+            Ok(()) => info!(repo_id, "repository destroyed successfully"),
+            Err(e) => error!(repo_id, error = %e, "failed to destroy repository"),
+        }
+        // Nobody listens once the request was answered.
+        done.send(destroyed).ok();
+    });
+    match tokio::time::timeout(answer_within, outcome).await {
+        Ok(destroyed) => destroyed
+            .unwrap_or_else(|e| Err(ApiError::Internal(format!("destroying ended early: {e}"))))
+            .map(|()| StatusCode::NO_CONTENT),
+        Err(_) => Ok(StatusCode::ACCEPTED),
+    }
+}
 
+/// Runs `command`, which deletes `repo` from its host, and then removes its
+/// record.
+async fn destroy_and_forget(
+    state: &AppState,
+    repo_id: i64,
+    conn: &db::RepoConnectionRow,
+    repo: &db::RepoWithStatsRow,
+    command: &str,
+) -> Result<(), ApiError> {
+    delete_on_host(conn, repo.ssh_host_key.clone(), command)
+        .await
+        .map_err(|e| ApiError::AdminActionFailed(format!("{DESTROY_FAILED}: {e}")))?;
     db::delete_repo(&state.pool, repo_id).await?;
     crate::ssh::remove_pinned_known_hosts(repo_id).await;
-    super::append_only::forget_repository_path(&state, &conn.ssh_host, &conn.ssh_user).await;
+    super::append_only::forget_repository_path(state, &conn.ssh_host, &conn.ssh_user).await;
+    Ok(())
+}
 
-    info!(repo_id, "repository destroyed successfully");
-    Ok(StatusCode::NO_CONTENT)
+/// Runs `command` until it ends: deleting a large repository can take hours.
+async fn delete_on_host(
+    conn: &db::RepoConnectionRow,
+    host_key: Option<String>,
+    command: &str,
+) -> Result<(), String> {
+    let port = u16::try_from(conn.ssh_port).map_err(|e| format!("invalid SSH port: {e}"))?;
+    let session = crate::ssh::connect_with_key(&conn.ssh_host, &conn.ssh_user, port, host_key)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (exit_status, stderr) = crate::ssh::exec_until_done(&session, command)
+        .await
+        .map_err(|e| e.to_string())?;
+    if exit_status == 0 {
+        Ok(())
+    } else {
+        Err(stderr)
+    }
 }
 
 /// The directory of `repo` for a command that deletes it, once the host has

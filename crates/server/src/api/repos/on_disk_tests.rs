@@ -6,7 +6,7 @@
 use super::*;
 use crate::{
     borg::acquire_test_binary_gate,
-    ssh::append_only_tests::{Fixture, HostOptions},
+    ssh::append_only_tests::{Fixture, HostOptions, Unreported},
     test_support::{TEST_CLIENT_IP, build_test_state, insert_auth_user, install_fake_borg},
 };
 
@@ -198,6 +198,70 @@ async fn a_repository_the_host_fails_to_delete_stays_on_record(pool: PgPool) {
         "{error:?}"
     );
     assert_eq!(stored.host.commands(), ["rm -rf '/backups/web'"]);
+    assert!(stored.is_stored().await);
+}
+
+const FILES: [(&str, &str); 2] = [
+    ("/backups/web/config", CONFIG),
+    ("/backups/web/data/0/1", "x"),
+];
+
+const IDLE_WITHIN: Duration = Duration::from_secs(30);
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires DATABASE_URL"]
+async fn a_deletion_that_takes_long_goes_on_after_the_answer(pool: PgPool) {
+    let stored = Stored::new(pool, "/backups/web", &FILES).await;
+    stored.host.fault(|f| f.hang_commands = true);
+
+    let answer = stored
+        .host
+        .scoped(Box::pin(destroy_answering_within(
+            // Long enough for the connection to have been checked meanwhile.
+            Duration::from_secs(1),
+            stored.state.clone(),
+            &stored.admin,
+            TEST_CLIENT_IP,
+            stored.repo_id,
+        )))
+        .await;
+
+    assert_eq!(answer.unwrap(), StatusCode::ACCEPTED);
+    assert!(stored.is_stored().await);
+    let again = stored.destroy().await.unwrap_err();
+    assert!(
+        matches!(&again, ApiError::Conflict(m) if m.contains("busy")),
+        "{again:?}"
+    );
+
+    stored.host.finish_commands().await;
+    let tracker = &stored.state.background_task_tracker;
+    assert!(tracker.wait_until_idle(IDLE_WITHIN).await);
+    assert_eq!(stored.host.commands(), ["rm -rf '/backups/web'"]);
+    assert!(!stored.is_stored().await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires DATABASE_URL"]
+async fn a_deletion_whose_end_the_host_does_not_report_keeps_the_record(pool: PgPool) {
+    let stored = Stored::new(pool, "/backups/web", &FILES).await;
+    stored.host.fault(|f| f.exit_unreported = Some(Unreported));
+
+    let error = stored.destroy().await.unwrap_err().to_string();
+
+    assert!(error.contains("the connection ended before"), "{error}");
+    assert!(stored.is_stored().await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires DATABASE_URL"]
+async fn a_host_that_stops_answering_ends_the_wait_for_the_deletion(pool: PgPool) {
+    let stored = Stored::new(pool, "/backups/web", &FILES).await;
+    stored.host.fault(|f| f.freeze_on_command = true);
+
+    let error = stored.destroy().await.unwrap_err().to_string();
+
+    assert!(error.contains("the host stopped answering"), "{error}");
     assert!(stored.is_stored().await);
 }
 

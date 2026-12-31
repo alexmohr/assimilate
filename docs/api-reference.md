@@ -111,7 +111,7 @@ A backup schedule's `files_mode` decides whose files it reads: `host` (each host
 
 ### Updating a Schedule
 
-`PUT /api/schedules/{id}` takes `cron_expression` and changes only the fields the request sends. Every other field, `enabled`, `ignore_global_excludes` and `file_change_patterns_raw` included, keeps the schedule's current value when it is left out, so renaming a disabled schedule leaves it disabled. List fields such as `agent_ids`, `backup_sources` and the per-agent overrides replace the whole list when sent; send an empty string or list to clear one.
+`PUT /api/schedules/{id}` takes `cron_expression` and changes only the fields the request sends. Every other field, `enabled`, `ignore_global_excludes` and `file_change_patterns_raw` included, keeps the schedule's current value when it is left out, so renaming a disabled schedule leaves it disabled. List fields such as `agent_ids`, `backup_sources` and the per-agent overrides replace the whole list when sent; send an empty string or list to clear one. A per-agent override that names an agent the schedule does not run on is refused with `400`, on `POST /api/schedules` too, and an agent that is taken off the schedule loses its overrides.
 
 A save moves the schedule's next run only when it changes when the schedule fires: a different `cron_expression`, or `enabled` turning on or off. Turning a schedule on or off this way also resets its failure count and auto-disable state. Any other edit keeps the next run where it was, so a run that is already due still starts.
 
@@ -148,9 +148,9 @@ For full request/response schemas, use the [interactive explorer](#interactive-a
 | `GET` | `/api/users` | List all users |
 | `POST` | `/api/users` | Create a user |
 | `PUT` | `/api/users/{id}/role` | Change a user's built-in role |
-| `PUT` | `/api/users/{id}/password` | Reset a user's password; signs the user out of every session, and deletes their API tokens with `revoke_api_tokens` |
+| `PUT` | `/api/users/{id}/password` | Reset a user's password; signs the user out of every session, and deletes their API tokens with `revoke_api_tokens`. Refused with `400` for your own account: use `/api/auth/change-password` |
 | `DELETE` | `/api/users/{id}` | Delete a user |
-| `GET` / `PUT` / `DELETE` | `/api/users/{id}/sso` | How a user's account is linked to the [single sign-on](sso.md) provider; link it to a `subject` there; or unlink it and end the user's sessions |
+| `GET` / `PUT` / `DELETE` | `/api/users/{id}/sso` | How a user's account is linked to the [single sign-on](sso.md) provider; link it to a `subject` there; or unlink it and end the user's sessions. Linking and unlinking your own account here is refused with `400`: use `/api/auth/sso/link` and `/api/auth/sso/account` |
 
 ### API Tokens
 
@@ -195,7 +195,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `GET` | `/api/repos/stats` | List repositories with storage statistics |
 | `POST` | `/api/repos/init` | Initialize a new borg repository on the agent |
 | `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}` | Get, update, or delete a repository record |
-| `POST` | `/api/repos/{repo_id}/destroy` | Delete the repository's directory on its host (`rm -rf`) and its record. `409` if there is no borg repository at its path; nothing is deleted then |
+| `POST` | `/api/repos/{repo_id}/destroy` | Delete the repository's directory on its host (`rm -rf`) and its record. `202` if the host is still deleting after 30 seconds; the record is removed once it has finished. `409` if there is no borg repository at its path, or the repository is busy; nothing is deleted then |
 | `POST` | `/api/repos/{repo_id}/sync` | Sync archive metadata from the repository |
 | `POST` | `/api/repos/{repo_id}/rescan` | Rebuild the searchable archive file index |
 | `POST` | `/api/repos/{repo_id}/reset-and-sync` | Clear cached metadata and re-sync |

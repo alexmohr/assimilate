@@ -163,11 +163,17 @@ describe('repos api', () => {
   })
 
   it('destroys a repo', async () => {
-    vi.mocked(apiClient.post).mockResolvedValue({})
+    vi.mocked(apiClient.post).mockResolvedValue({ status: 204 })
 
-    await destroyRepo(12)
+    expect(await destroyRepo(12)).toBe('deleted')
 
     expect(apiClient.post).toHaveBeenCalledWith('/repos/12/destroy')
+  })
+
+  it('tells a repo that is still being deleted from one that is gone', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ status: 202 })
+
+    expect(await destroyRepo(12)).toBe('deleting')
   })
 
   it('syncs a repo', async () => {

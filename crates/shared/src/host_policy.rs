@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::ToSchema;
 
+use crate::repo_address::RepoAddressError;
+
 /// Where the agent reads its policy from. Root-owned and writable by no one
 /// else, like the directory holding it.
 pub const POLICY_FILE: &str = "/etc/assimilate/policy.toml";
@@ -358,6 +360,10 @@ fn is_plain_folder(path: &str) -> bool {
 /// Why a repository or a schedule is refused by the host's policy.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LocationRefusal {
+    #[error("the agent does not connect to a repository whose {0}")]
+    /// The SSH user, host or path is not one: `ssh` could take it for an
+    /// option. Refused whatever the policy says.
+    Address(#[from] RepoAddressError),
     #[error(
         "this host's policy ({POLICY_FILE}) does not list {location} among the destinations it \
          backs up to"

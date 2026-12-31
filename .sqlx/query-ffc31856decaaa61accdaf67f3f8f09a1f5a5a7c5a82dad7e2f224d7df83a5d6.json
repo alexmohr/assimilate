@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE repo_maintenance SET archives_accepted_at = $2 WHERE repo_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ffc31856decaaa61accdaf67f3f8f09a1f5a5a7c5a82dad7e2f224d7df83a5d6"
+}

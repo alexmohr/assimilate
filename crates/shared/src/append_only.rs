@@ -181,6 +181,9 @@ pub struct MaintenanceStoppedResponse {
     /// Archives that are gone from borg although Assimilate did not delete
     /// them.
     pub vanished_archives: Vec<String>,
+    /// Archives a prune would take into account although no backup run wrote
+    /// them, or not at the time they are dated.
+    pub unreported_archives: Vec<String>,
     /// Data deleted from archives that are still listed, if any was.
     pub deleted_data: Option<DeletedDataResponse>,
 }

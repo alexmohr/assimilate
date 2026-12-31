@@ -232,7 +232,7 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `PUT` | `/api/repos/{repo_id}/append-only/certificates` | Turn a [certificate for each job](append-only.md#a-certificate-for-each-job) on or off for the repository's SSH login (admin only) |
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule and how long deleted archives are kept (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now (admin only) |
-| `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept vanished archives and resume a stopped repository (admin only) |
+| `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept vanished archives and archives without a backup run, and resume a stopped repository (admin only) |
 | `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}/offsite-copy` | Get, set or remove the repository's [offsite copy](offsite-copies.md). `GET` returns `null` if there is none, and never the secret access key (admin only) |
 | `POST` | `/api/repos/{repo_id}/offsite-copy/run` | Copy the repository now. `accept_changes` copies one that lost data (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/undo-deletes/plan` | Say what [undoing deletes](append-only.md#undoing-deletes) would do, without changing anything (admin only) |

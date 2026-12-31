@@ -79,6 +79,8 @@ pub mod summary_reports;
 pub mod tags;
 /// Reported deletes on append-only repositories, and undoing them.
 pub mod undo_deletes;
+/// Archives of append-only repositories no backup run accounts for.
+pub mod unreported_archives;
 /// Queries for a host's virtual-machine staging settings and its domains.
 pub mod vms;
 

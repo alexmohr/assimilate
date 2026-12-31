@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT repo_id AS \"repo_id!\" FROM repo_vanished_archives WHERE notified_at IS NULL\n           UNION\n           SELECT repo_id FROM repo_deleted_data WHERE notified_at IS NULL\n           UNION\n           SELECT repo_id FROM repo_unreported_archives WHERE notified_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "791bd634bcc6784c755433c6d07edbae57c4806e747a4cf0c01a6f07e4888c71"
+}

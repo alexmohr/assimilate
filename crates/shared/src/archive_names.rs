@@ -152,6 +152,29 @@ fn after_schedule_id(rest: &str) -> Option<&str> {
         .strip_prefix('-')
 }
 
+/// The name an archive had before it was set aside, or `name` itself.
+#[must_use]
+pub fn original_name(name: &str) -> &str {
+    name.strip_prefix(SET_ASIDE_PREFIX).unwrap_or(name)
+}
+
+/// Whether [`schedule_glob`] matches `name`.
+#[must_use]
+pub fn matches_schedule(hostname: &str, schedule_id: i64, name: &str) -> bool {
+    name.strip_prefix(hostname)
+        .and_then(|rest| rest.strip_prefix("-s"))
+        .and_then(|rest| rest.strip_prefix(schedule_id.to_string().as_str()))
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// Whether [`legacy_glob`] matches `name`.
+#[must_use]
+pub fn matches_legacy(hostname: &str, name: &str) -> bool {
+    name.strip_prefix(hostname)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(starts_with_date)
+}
+
 /// Whether `name` has the shape [`archive_name`] gives an archive `hostname`
 /// wrote: `<host>-s<schedule id>-<timestamp>` or `<host>-<timestamp>`.
 ///
@@ -346,5 +369,32 @@ mod tests {
         assert!(!borg_matches("db-?", "db-/"));
         assert!(!borg_matches("db-?", "db-"));
         assert!(!borg_matches("db-?", "db-12"));
+    }
+
+    #[test]
+    fn a_name_is_matched_like_the_pattern_of_its_prune() {
+        for name in [
+            "db-s12-2026-11-03T02:00:00",
+            "db-s12-anything",
+            "db-s1-2026-11-03T02:00:00",
+            "db-s12",
+            "db-2026-11-03T02:00:00",
+            "db-2026",
+            "db-2-s12-2026-11-03T02:00:00",
+            "web-db-s12-2026-11-03T02:00:00",
+        ] {
+            assert_eq!(
+                matches_schedule("db", 12, name),
+                borg_matches(&schedule_glob("db", 12), name),
+                "{name}"
+            );
+            assert_eq!(
+                matches_legacy("db", name),
+                borg_matches(&legacy_glob("db"), name),
+                "{name}"
+            );
+        }
+        assert_eq!(original_name(&set_aside_name("db-1")), "db-1");
+        assert_eq!(original_name("db-1"), "db-1");
     }
 }

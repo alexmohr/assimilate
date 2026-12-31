@@ -6,7 +6,7 @@
 
 use shared::time::Timestamp;
 
-use super::{next_cron_run, repo_alert};
+use super::{next_cron_run, repo_alert, unreported};
 use crate::{
     AppState,
     db::{
@@ -27,34 +27,50 @@ fn minute(at: Timestamp) -> String {
     at.strftime("%Y-%m-%d %H:%M UTC")
 }
 
-/// What the alert says: what is gone, when that was noticed, and the backups
-/// that wrote to the repository last, whose hosts are where to look first.
-fn message(found: &UnreportedDeletes, backups: &[RecentBackupRow]) -> String {
-    let archives = match found.archives.len() {
-        0 => None,
-        1 => Some("1 archive is".to_owned()),
-        n => Some(format!("{n} archives are")),
+fn counted(archives: usize) -> String {
+    match archives {
+        1 => "1 archive is".to_owned(),
+        n => format!("{n} archives are"),
     }
-    .map(|count| {
-        let named: Vec<&str> = found
-            .archives
-            .iter()
-            .take(ARCHIVES_NAMED)
-            .map(String::as_str)
-            .collect();
-        let more = match found.archives.len().saturating_sub(named.len()) {
-            0 => String::new(),
-            n => format!(" and {n} more"),
-        };
+}
+
+/// The first of `archives`, and how many more there are.
+fn some_of(archives: &[String]) -> String {
+    let named: Vec<&str> = archives
+        .iter()
+        .take(ARCHIVES_NAMED)
+        .map(String::as_str)
+        .collect();
+    let more = match archives.len().saturating_sub(named.len()) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!("{}{more}", named.join(", "))
+}
+
+/// What the alert says: what is gone or was slipped in, when that was noticed,
+/// and the backups that wrote to the repository last, whose hosts are where to
+/// look first.
+fn message(found: &UnreportedDeletes, backups: &[RecentBackupRow]) -> String {
+    let archives = (!found.archives.is_empty()).then(|| {
         format!(
-            "{count} gone from the repository, and not because of Assimilate: {}{more}.",
-            named.join(", ")
+            "{} gone from the repository, and not because of Assimilate: {}.",
+            counted(found.archives.len()),
+            some_of(&found.archives)
         )
     });
     let objects = found.objects.map(|objects| {
         format!(
             "Data was deleted from archives that are still listed, although Assimilate did not \
              delete it ({objects} objects)."
+        )
+    });
+    let unreported = (!found.unreported.is_empty()).then(|| {
+        format!(
+            "{} named like a schedule's, but no backup run wrote them, or not at the time they \
+             are dated, so pruning could remove real backups in their place: {}.",
+            counted(found.unreported.len()),
+            some_of(&found.unreported)
         )
     });
     let noticed = found
@@ -67,12 +83,23 @@ fn message(found: &UnreportedDeletes, backups: &[RecentBackupRow]) -> String {
             .collect();
         format!("Last backups: {}.", backups.join(", "))
     });
-    let next = "Maintenance is stopped until an admin undoes the deletes or accepts them.";
-    [archives, objects, noticed, backups, Some(next.to_owned())]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let next = if archives.is_some() || objects.is_some() {
+        "Maintenance is stopped until an admin undoes the deletes or accepts them."
+    } else {
+        "Maintenance is stopped until an admin deletes or accepts these archives."
+    };
+    [
+        archives,
+        objects,
+        unreported,
+        noticed,
+        backups,
+        Some(next.to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 /// Alerts the repository's notification channels to deletes noticed there
@@ -92,11 +119,13 @@ async fn try_announce(state: &AppState, repo_id: i64) -> Result<(), ApiError> {
         return Ok(());
     };
     let archives = found.archives.len();
+    let unreported = found.unreported.len();
     tracing::warn!(
         repo_id,
         archives,
         objects = found.objects,
-        "something deleted from an append-only repository"
+        unreported,
+        "something deleted from or slipped into an append-only repository"
     );
     let event = repo_alert(
         EventType::ArchivesVanished,
@@ -122,6 +151,9 @@ pub async fn sweep(state: &AppState) {
             }
         }
         Err(e) => tracing::error!(error = %e, "failed to look for deletes to report"),
+    }
+    if let Err(e) = unreported::look_for_late_reports(&state.pool).await {
+        tracing::error!(error = %e, "failed to look for late reports");
     }
     if let Err(e) = resume_restored(state).await {
         tracing::error!(error = %e, "failed to resume maintenance where nothing is missing");
@@ -158,6 +190,7 @@ mod tests {
         let found = UnreportedDeletes {
             archives: vec!["web-1".to_owned()],
             objects: None,
+            unreported: Vec::new(),
             noticed_at: Some(at(5)),
         };
         let backups = [RecentBackupRow {
@@ -177,6 +210,7 @@ mod tests {
         let found = UnreportedDeletes {
             archives: (10..22).map(|n| format!("a-{n}")).collect(),
             objects: None,
+            unreported: Vec::new(),
             noticed_at: Some(at(5)),
         };
         let text = message(&found, &[]);
@@ -191,6 +225,7 @@ mod tests {
         let found = UnreportedDeletes {
             archives: Vec::new(),
             objects: Some(4),
+            unreported: Vec::new(),
             noticed_at: Some(at(5)),
         };
         let text = message(&found, &[]);
@@ -199,5 +234,22 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("(4 objects)"), "{text}");
+    }
+
+    #[test]
+    fn an_alert_about_archives_no_run_wrote_says_what_to_do_with_them() {
+        let found = UnreportedDeletes {
+            archives: Vec::new(),
+            objects: None,
+            unreported: vec!["web-s3-a".to_owned(), "web-s3-b".to_owned()],
+            noticed_at: Some(at(5)),
+        };
+        assert_eq!(
+            message(&found, &[]),
+            "2 archives are named like a schedule's, but no backup run wrote them, or not at the \
+             time they are dated, so pruning could remove real backups in their place: web-s3-a, \
+             web-s3-b. Noticed 2026-12-25 03:05 UTC. Maintenance is stopped until an admin \
+             deletes or accepts these archives."
+        );
     }
 }

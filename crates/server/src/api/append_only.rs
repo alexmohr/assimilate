@@ -48,7 +48,7 @@ use crate::{
         append_only::{DEFAULT_MAINTENANCE_CRON, LoginRepoRow, RecordLoginError},
     },
     error::{ApiError, ApiJson},
-    maintenance::deletion,
+    maintenance::{deletion, unreported},
     ssh::{
         self,
         append_only::{Access, CheckResult, KeysEdit, Login, SetupError},
@@ -269,6 +269,9 @@ async fn maintenance_response(
         Some(since) => Some(MaintenanceStoppedResponse {
             since,
             vanished_archives: db::append_only::list_vanished(&state.pool, repo_id).await?,
+            unreported_archives: unreported::names_of(
+                db::unreported_archives::list(&state.pool, repo_id).await?,
+            ),
             deleted_data: db::undo_deletes::get_deleted_data(&state.pool, repo_id)
                 .await?
                 .map(|row| DeletedDataResponse {
@@ -802,11 +805,22 @@ async fn forget_repo_maintenance(state: &AppState, repo_id: i64) -> Result<(), A
 }
 
 /// Accepts that the archives marked as vanished are gone: their records are
-/// removed along with the marks. Returns the names.
+/// removed along with the marks. Returns the names. Archives no run accounts
+/// for are accepted as well.
 async fn forget_vanished(state: &AppState, repo_id: i64) -> Result<Vec<String>, ApiError> {
     let vanished = db::append_only::list_vanished(&state.pool, repo_id).await?;
     db::delete_archive_records_by_names(&state.pool, repo_id, &vanished).await?;
     db::append_only::clear_all_vanished(&state.pool, repo_id).await?;
+    let unreported =
+        unreported::names_of(db::unreported_archives::list(&state.pool, repo_id).await?);
+    db::unreported_archives::accept_noted(&state.pool, repo_id, &unreported).await?;
+    if !unreported.is_empty() {
+        tracing::info!(
+            repo_id,
+            ?unreported,
+            "accepted archives no backup run reported"
+        );
+    }
     // Data deleted so far is accepted too, so the next look starts afresh.
     db::undo_deletes::clear_deleted_data(&state.pool, repo_id).await?;
     db::undo_deletes::set_scanned(&state.pool, repo_id, None).await?;
@@ -828,7 +842,8 @@ async fn forget_vanished(state: &AppState, repo_id: i64) -> Result<Vec<String>, 
     )
 )]
 /// Accept that the archives which vanished, or data deleted from others, are
-/// gone and let maintenance run again (admin only).
+/// gone, and that archives no backup run wrote are kept and pruned like the
+/// others, and let maintenance run again (admin only).
 ///
 /// The records of vanished archives are removed. What was deleted is only
 /// really gone once maintenance next writes to the repository, so undo the

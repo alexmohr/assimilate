@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 -->
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { AlertTriangle } from '@lucide/vue'
 import { resumeMaintenance } from '../api/appendOnly'
 import { useToast } from '../composables/useToast'
@@ -17,7 +17,8 @@ import type { AppendOnlyStatusResponse, MaintenanceStoppedResponse } from '../ty
 
 /**
  * Why maintenance of an append-only repository waits for an admin, and the
- * two ways on: bring back what was deleted, or accept that it is gone.
+ * ways on: bring back what was deleted, or accept that it is gone. Archives
+ * no backup run wrote are deleted like any other archive, or accepted.
  */
 const props = defineProps<{
   repoId: number
@@ -29,6 +30,11 @@ const props = defineProps<{
 const emit = defineEmits<{ status: [value: AppendOnlyStatusResponse]; changed: [] }>()
 
 const { success: toastSuccess } = useToast()
+
+const deletes = computed(
+  () => props.stopped.vanished_archives.length > 0 || props.stopped.deleted_data !== null,
+)
+const unreported = computed(() => props.stopped.unreported_archives)
 
 const undoOpen = ref(false)
 const resumeOpen = ref(false)
@@ -77,7 +83,21 @@ function undoStarted(): void {
         Data was deleted from archives that are still listed ({{ stopped.deleted_data.objects }}
         objects), but Assimilate never deleted it.
       </p>
-      <p class="muted">
+      <template v-if="unreported.length > 0">
+        <p>
+          These archives are named like a schedule's, but no backup run wrote them, or not at the
+          time they are dated. Pruning could remove real backups in their place:
+        </p>
+        <ArchiveNameList :names="unreported" />
+        <p class="muted">
+          Delete the ones that are not yours from the archive list. Maintenance goes on once none is
+          left, or once the report of the backup that wrote them arrives.
+        </p>
+      </template>
+      <p
+        v-if="deletes"
+        class="muted"
+      >
         Nothing was written, so the deletes can still be undone. Turning append-only off discards
         these records, the same as accepting them below, so look into why it happened first.
       </p>
@@ -91,6 +111,7 @@ function undoStarted(): void {
           Accept and resume
         </button>
         <button
+          v-if="deletes"
           type="button"
           class="btn btn-sm btn-primary"
           :disabled="busy"
@@ -117,9 +138,15 @@ function undoStarted(): void {
       @cancel="resumeOpen = false"
       @confirm="resume"
     >
-      Resuming accepts that what is missing is gone. The data is only really gone once maintenance
-      next writes to the repository, so if the removal was not intended, undo the deletes here or
-      roll the repository back on the host first.
+      <template v-if="deletes">
+        Resuming accepts that what is missing is gone. The data is only really gone once maintenance
+        next writes to the repository, so if the removal was not intended, undo the deletes here or
+        roll the repository back on the host first.
+      </template>
+      <template v-if="unreported.length > 0">
+        The {{ unreported.length }} archives no backup run wrote count as backups from now on, so
+        the next prune may keep them and remove others.
+      </template>
     </ConfirmDeleteDialog>
   </div>
 </template>

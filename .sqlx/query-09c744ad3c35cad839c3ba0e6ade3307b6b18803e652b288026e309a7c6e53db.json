@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT archive_name, archived_at AS \"archived_at: Timestamp\"\n           FROM repo_unreported_archives WHERE repo_id = $1 ORDER BY archive_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_unreported_archives",
+            "name": "archive_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "archived_at: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_unreported_archives",
+            "name": "archived_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "09c744ad3c35cad839c3ba0e6ade3307b6b18803e652b288026e309a7c6e53db"
+}

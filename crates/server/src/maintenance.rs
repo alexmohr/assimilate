@@ -19,7 +19,9 @@
 //! holds no lock from one command to the next, every write is preceded by a
 //! fresh look. Data can also be deleted while the archive that needs it stays
 //! listed, so a look goes through the repository's log as well
-//! ([`deleted_data`]).
+//! ([`deleted_data`]). And as an archive's name and time decide what a prune
+//! keeps, a look also asks which backup run wrote each new one
+//! ([`unreported`]).
 
 pub mod deleted_data;
 pub mod deletion;
@@ -31,6 +33,7 @@ pub mod segments;
 pub mod snapshot;
 pub mod store;
 pub mod undo;
+pub mod unreported;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -486,7 +489,7 @@ async fn execute_and_record(
 /// Sends the repository's notification channels the same alert a failed
 /// integrity check gets, for a maintenance run that failed: nobody would
 /// otherwise see it short of opening the run history. A run that stopped
-/// because something was deleted has an alert of its own.
+/// because something was deleted or slipped in has an alert of its own.
 async fn alert_unless_ok(state: &AppState, repo_id: i64, finished: &Finished) {
     match finished.outcome {
         MaintenanceOutcome::Ok => return,
@@ -632,9 +635,10 @@ async fn next_cron_run_after(
 
 /// What looking at the repository found.
 enum Looked {
-    /// Archives vanished: the run ends here, having written nothing.
+    /// Archives vanished, or some are there that no run wrote: the run ends
+    /// here, having written nothing.
     Stopped(Finished),
-    /// Nothing vanished. The archives the repository lists.
+    /// Nothing vanished or appeared. The archives the repository lists.
     Clear(Listing),
 }
 
@@ -642,7 +646,8 @@ enum Looked {
 /// it: `disappeared` (the archives it has records of that the listing does not
 /// show as the same archive) are marked vanished, unless gone with their
 /// deletion queued; the marks of every other listed archive are cleared, and
-/// the ids of archives seen for the first time are recorded. The sync of an
+/// the ids of archives seen for the first time are recorded. Archives noted as
+/// written by no run are forgotten once they are gone. The sync of an
 /// append-only repository and every look of a maintenance run go through
 /// here.
 ///
@@ -661,6 +666,7 @@ pub async fn reconcile_listing(
         .filter(|name| !disappeared.contains(name))
         .collect();
     db::append_only::reconcile_disappeared(pool, repo_id, disappeared, &present).await?;
+    db::unreported_archives::retain(pool, repo_id, &present).await?;
     let (names, ids) = listed.with_ids();
     db::append_only::record_archive_borg_ids(pool, repo_id, &names, &ids).await
 }
@@ -684,6 +690,7 @@ pub async fn gone_from<S: std::hash::BuildHasher + Default>(
 /// Compares the repository's archives with Assimilate's records, and notes
 /// those that are gone without being deleted.
 async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked, ApiError> {
+    let looked_at = Timestamp::now();
     let listed = repo.list().await?;
     let known = db::list_archive_names_for_repo(&state.pool, repo_id).await?;
     if listed.is_empty()
@@ -704,12 +711,15 @@ async fn look(state: &AppState, repo: &Repo<'_>, repo_id: i64) -> Result<Looked,
     reconcile_listing(&state.pool, repo_id, &listed, &disappeared).await?;
     let vanished = db::append_only::list_vanished(&state.pool, repo_id).await?;
     if vanished.is_empty() {
-        return Ok(match repo.deleted_objects(repo_id, &listed).await? {
-            Some(objects) => Looked::Stopped(Finished::of(
-                MaintenanceOutcome::Stopped,
-                data_deleted(objects),
-            )),
-            None => Looked::Clear(listed),
+        let stopped = |why| Looked::Stopped(Finished::of(MaintenanceOutcome::Stopped, why));
+        if let Some(objects) = repo.deleted_objects(repo_id, &listed).await? {
+            return Ok(stopped(data_deleted(objects)));
+        }
+        let unreported = unreported::look(&state.pool, repo_id, &listed, looked_at).await?;
+        return Ok(if unreported.is_empty() {
+            Looked::Clear(listed)
+        } else {
+            stopped(unreported::reason(&unreported))
         });
     }
     Ok(Looked::Stopped(Finished::of(
@@ -989,9 +999,11 @@ impl Writes<'_> {
     /// due - have their records forgotten. Anything else that went away,
     /// and anything listed under its name with an id other than the expected
     /// or the recorded one, deletion queued or not, keeps its records, is
-    /// marked vanished and ends the run: `Some` is how it ended.
+    /// marked vanished and ends the run: `Some` is how it ended. So does an
+    /// archive no backup run accounts for.
     async fn verify(&mut self) -> Result<Option<Finished>, ApiError> {
         let pool = &self.state.pool;
+        let looked_at = Timestamp::now();
         let now = self.repo.list().await?;
         let explained: HashSet<String> = db::append_only::list_due_deletions(pool, self.repo_id)
             .await?
@@ -1022,6 +1034,10 @@ impl Writes<'_> {
         }
         if let Some(objects) = self.repo.deleted_objects(self.repo_id, &now).await? {
             return Ok(Some(self.stop(data_deleted(objects))));
+        }
+        let unreported = unreported::look(pool, self.repo_id, &now, looked_at).await?;
+        if !unreported.is_empty() {
+            return Ok(Some(self.stop(unreported::reason(&unreported))));
         }
         self.expected = now;
         self.explained.clear();

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.repo_id, m.cron_expression FROM repo_maintenance m\n         WHERE m.stopped_at IS NOT NULL\n           AND NOT EXISTS (SELECT 1 FROM repo_vanished_archives v WHERE v.repo_id = m.repo_id)\n           AND NOT EXISTS (SELECT 1 FROM repo_deleted_data d WHERE d.repo_id = m.repo_id)",
+  "query": "SELECT m.repo_id, m.cron_expression FROM repo_maintenance m\n         WHERE m.stopped_at IS NOT NULL\n           AND NOT EXISTS (SELECT 1 FROM repo_vanished_archives v WHERE v.repo_id = m.repo_id)\n           AND NOT EXISTS (SELECT 1 FROM repo_deleted_data d WHERE d.repo_id = m.repo_id)\n           AND NOT EXISTS (SELECT 1 FROM repo_unreported_archives u WHERE u.repo_id = m.repo_id)",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "202a4547ad67b54d32f4f8e47b031b1cacb9ebafe56d75416ad5e05148e655a8"
+  "hash": "74d51c95b77c2d0b328c37235a611c97d149e1c25ba32af01a5b24dcf99eb20b"
 }

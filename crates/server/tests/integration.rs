@@ -5912,6 +5912,46 @@ async fn a_completed_totp_login_clears_earlier_wrong_codes(pool: sqlx::PgPool) {
     assert_eq!(failed_totp_attempts(&pool, user.id).await, 1);
 }
 
+/// Wrong codes that use up an account's attempts are reported once, and the
+/// owner still gets in from where they logged in before.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn using_up_the_second_factor_attempts_is_a_system_event(pool: sqlx::PgPool) {
+    let (mut app, state) = build_test_app_with_state(pool.clone());
+    let user = server::db::insert_user(&pool, "totp-guessed-user", "hash")
+        .await
+        .unwrap();
+    enable_test_totp(&pool, &state, user.id, &[0x56u8; 20], Vec::new()).await;
+    insert_pending_totp_session(&pool, user.id, "totp-guessed").await;
+
+    for status in [StatusCode::UNAUTHORIZED; 5]
+        .into_iter()
+        .chain([StatusCode::TOO_MANY_REQUESTS; 2])
+    {
+        let request = json_post_request_with_connect_info(
+            "/api/auth/totp/verify-login",
+            &json!({ "code": "not-a-code", "temp_token": "totp-guessed" }),
+        );
+        assert_eq!(oneshot(&mut app, request).await.status(), status);
+    }
+
+    let tracker = &state.background_task_tracker;
+    assert!(
+        tracker
+            .wait_until_idle(std::time::Duration::from_secs(10))
+            .await
+    );
+    let events: Vec<String> =
+        sqlx::query_scalar("SELECT message FROM system_events WHERE event_type = 'account_locked'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        matches!(events.as_slice(), [event] if event.contains("'totp-guessed-user'")),
+        "{events:?}"
+    );
+}
+
 /// Codes stored by a setup that was never finished are no second factor.
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
@@ -8189,6 +8229,87 @@ async fn test_create_schedule_with_per_agent_include_patterns(pool: sqlx::PgPool
         per_agent.first().unwrap().get("raw_text").unwrap(),
         "/home/keep"
     );
+}
+
+/// Overrides are only for the agents a schedule runs on: one naming another
+/// agent, existing or not, is refused the same way before anything is stored,
+/// and an agent taken off the schedule leaves none behind.
+#[sqlx::test(migrations = "./migrations")]
+async fn test_per_agent_overrides_are_only_for_the_schedules_agents(pool: sqlx::PgPool) {
+    let mut app = authed_app_on(&pool).await;
+    let own = insert_test_agent(&pool, "override-own").await;
+    let other = insert_test_agent(&pool, "override-other").await;
+    let repo_id = insert_test_repo(&pool, "override-repo").await;
+    let payload = |field: &str, agent_id: i64, value: Value| {
+        let mut entry = json!({ "agent_id": agent_id });
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        let mut payload = json!({
+            "agent_ids": [own],
+            "repo_id": repo_id,
+            "cron_expression": "0 3 * * *",
+            "enabled": false,
+            "backup_sources": ["/data"],
+        });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .insert(field.to_owned(), json!([entry]));
+        payload
+    };
+    let text = json!({ "raw_text": "*.tmp" });
+    let fields = [
+        ("backup_sources_per_agent", json!({ "paths": ["/srv"] })),
+        ("exclude_patterns_per_agent", text.clone()),
+        ("include_patterns_per_agent", text.clone()),
+        ("file_change_patterns_per_agent", text),
+        (
+            "commands_per_agent",
+            json!({ "pre_backup_commands": [], "post_backup_commands": [] }),
+        ),
+    ];
+    for (field, value) in fields {
+        let mut answers = Vec::new();
+        for agent_id in [other, 999_999] {
+            let request = payload(field, agent_id, value.clone());
+            let resp = oneshot(
+                &mut app,
+                json_request("POST", "/api/schedules", Some(request)),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{field}");
+            let body = body_json(resp).await.to_string();
+            answers.push(body.replace(&agent_id.to_string(), "N"));
+        }
+        assert_eq!(answers.first(), answers.get(1), "{field}");
+    }
+    let stored: Option<i64> = sqlx::query_scalar("SELECT COUNT(*) FROM schedules")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, Some(0));
+
+    let excludes = json!({ "raw_text": "*.bak" });
+    let request = payload("exclude_patterns_per_agent", own, excludes.clone());
+    let resp = oneshot(
+        &mut app,
+        json_request("POST", "/api/schedules", Some(request)),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let schedule_id = body_json(resp).await.get("id").unwrap().as_i64().unwrap();
+    let uri = format!("/api/schedules/{schedule_id}");
+    let request = payload("exclude_patterns_per_agent", other, excludes);
+    let resp = oneshot(&mut app, json_request("PUT", &uri, Some(request))).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let moved = json!({ "agent_ids": [other], "cron_expression": "0 3 * * *" });
+    let resp = oneshot(&mut app, json_request("PUT", &uri, Some(moved))).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let left = per_agent_patterns(&mut app, schedule_id, "exclude_patterns_per_agent").await;
+    assert_eq!(left, Vec::<Value>::new());
 }
 
 /// A schedule target's per-agent exclude/include/file-change-pattern

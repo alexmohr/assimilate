@@ -25,7 +25,10 @@ use tower::ServiceExt as _;
 use crate::{
     AppState,
     api::{self, helpers::hash_password},
-    db,
+    db::{
+        self,
+        oidc::{self as store, SubjectAt},
+    },
     oidc::{
         OidcClient, OutboundPolicy,
         stand_in::{CLIENT_ID, CLIENT_SECRET, StandIn},
@@ -169,8 +172,18 @@ impl Setup {
         browser
     }
 
-    /// Links `username` to `subject` as an admin does.
+    /// Links `username` to `subject` as an admin does. Admins cannot do that for
+    /// themselves, so `root` is linked in the database.
     async fn link(&self, username: &str, subject: &str) {
+        if username == "root" {
+            let at = SubjectAt {
+                issuer: &self.provider.issuer,
+                subject,
+            };
+            let root = self.user_id(username).await;
+            assert!(store::link_identity(&self.pool, root, at).await.unwrap());
+            return;
+        }
         let uri = format!("/api/users/{}/sso", self.user_id(username).await);
         let (status, body) = self
             .signed_in("root")
@@ -731,6 +744,26 @@ async fn an_api_token_cannot_link_an_account(pool: PgPool) {
     )
     .await;
     assert!(matches!(result, Err(crate::error::ApiError::Forbidden(_))));
+}
+
+/// The profile asks for the password before it links an account; the admin
+/// page must not be a way around that.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_cannot_link_or_unlink_their_own_account_as_an_admin(pool: PgPool) {
+    let setup = Setup::new(pool).await;
+    setup.configure(json!({})).await;
+    let mut root = setup.signed_in("root").await;
+    let uri = format!("/api/users/{}/sso", setup.user_id("root").await);
+
+    let subject = json!({ "subject": "user-1" });
+    let (status, _) = root.send(&setup, Method::PUT, &uri, Some(subject)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = root.send(&setup, Method::DELETE, &uri, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (_, account) = root.get(&setup, &uri).await;
+    assert!(account.pointer("/identity/subject").is_none());
 }
 
 #[ignore = "requires DATABASE_URL"]

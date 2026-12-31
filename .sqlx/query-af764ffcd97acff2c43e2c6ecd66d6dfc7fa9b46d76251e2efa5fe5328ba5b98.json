@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE system_settings SET value = $2 WHERE key = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af764ffcd97acff2c43e2c6ecd66d6dfc7fa9b46d76251e2efa5fe5328ba5b98"
+}

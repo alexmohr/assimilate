@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT j.kind AS \"kind: RepoJobKind\", COALESCE(j.started_at, j.sent_at) AS \"since!: Timestamp\" FROM repo_jobs j JOIN repos r ON r.id = j.repo_id WHERE j.agent_id = $1 OR r.repo_host_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind: RepoJobKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_jobs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "since!: Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "29c253de474afd4ae182bbb9ef152d39f88aa1a904c3a15b559071cd53a7ef72"
+}

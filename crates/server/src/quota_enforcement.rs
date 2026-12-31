@@ -6,8 +6,8 @@
 //! notification for every breach regardless of the configured action.
 //!
 //! How far an action reaches depends on who vouches for the size that breached
-//! the quota ([`QuotaEvidence`]): a size only an agent reported can stop that
-//! agent's own schedules, never another host's.
+//! the quota ([`QuotaEvidence`]): a size only an agent reported can stop the
+//! schedules that run on that agent alone, never another host's backups.
 
 use std::collections::HashSet;
 
@@ -22,7 +22,9 @@ pub enum QuotaEvidence {
     /// reaches every schedule in scope.
     Measured,
     /// Only the reporting agent's own figure shows it. An agent can claim any
-    /// size, so the action reaches only the schedules that run on it.
+    /// size, so the action reaches only the schedules that run on it and on
+    /// no other host. One it shares with others waits for the server's own
+    /// measurement.
     ReportedBy {
         /// The agent whose report showed the breach.
         agent_id: i64,
@@ -63,51 +65,39 @@ async fn disable_schedule_and_push(state: &AppState, schedule_id: i64) {
     config_assembler::push_config_to_all_schedule_targets(state, schedule_id).await;
 }
 
-/// Shared `block_backups`/`disable_schedule` branching for both repo- and server-scoped quota
-/// actions. `all_schedule_ids` is every schedule in the breached scope (a repo, or every repo on
-/// a shared SSH host) the action may reach; `triggering_schedule_id` is the schedule that ran
-/// the backup which crossed the threshold, when known.
-///
-/// `disable_schedule` falls back to disabling every schedule in scope when
-/// `triggering_schedule_id` is `None` (a manual/ad-hoc "run now" backup has no schedule id):
-/// otherwise the configured action would silently never fire for manually triggered backups.
+/// Disables what `action` disables of `reachable`.
 async fn enforce_quota_action(
     state: &AppState,
-    all_schedule_ids: &[i64],
-    triggering_schedule_id: Option<i64>,
+    reachable: &ReachableSchedules,
     action: QuotaAction,
 ) {
-    match action {
-        QuotaAction::NotifyOnly => {}
-        QuotaAction::BlockBackups => {
-            for &schedule_id in all_schedule_ids {
-                disable_schedule_and_push(state, schedule_id).await;
-            }
-        }
-        QuotaAction::DisableSchedule => {
-            if let Some(schedule_id) = triggering_schedule_id {
-                disable_schedule_and_push(state, schedule_id).await;
-            } else {
-                tracing::warn!(
-                    "quota action disable_schedule has no triggering schedule (manual/ad-hoc \
-                     backup); disabling every schedule in scope as a fallback"
-                );
-                for &schedule_id in all_schedule_ids {
-                    disable_schedule_and_push(state, schedule_id).await;
-                }
-            }
-        }
+    let schedule_ids: &[i64] = match action {
+        QuotaAction::NotifyOnly => &[],
+        QuotaAction::BlockBackups => &reachable.all,
+        QuotaAction::DisableSchedule => &reachable.triggering,
+    };
+    for &schedule_id in schedule_ids {
+        disable_schedule_and_push(state, schedule_id).await;
     }
 }
 
-/// The schedules in `scope` an action `evidence` vouches for may reach, and the
-/// triggering schedule among them it may disable.
+/// The schedules an action may disable.
+#[derive(Debug)]
+struct ReachableSchedules {
+    /// Every schedule in scope it may reach.
+    all: Vec<i64>,
+    /// What `disable_schedule` disables: the triggering schedule if the action
+    /// may reach it, nothing if it may not, and all of them if there is none.
+    triggering: Vec<i64>,
+}
+
+/// The schedules in `scope` an action `evidence` vouches for may reach.
 async fn reachable_schedules(
     state: &AppState,
     scope: QuotaScope<'_>,
     triggering_schedule_id: Option<i64>,
     evidence: QuotaEvidence,
-) -> Result<(Vec<i64>, Option<i64>), ApiError> {
+) -> Result<ReachableSchedules, ApiError> {
     let in_scope = match scope {
         QuotaScope::Repo(repo_id) => db::list_schedules_for_repo(&state.pool, repo_id)
             .await?
@@ -119,17 +109,21 @@ async fn reachable_schedules(
         }
     };
     match evidence {
-        QuotaEvidence::Measured => Ok((in_scope, triggering_schedule_id)),
+        QuotaEvidence::Measured => Ok(ReachableSchedules {
+            triggering: triggering_schedule_id.map_or_else(|| in_scope.clone(), |id| vec![id]),
+            all: in_scope,
+        }),
         QuotaEvidence::ReportedBy { agent_id } => {
-            let own: HashSet<i64> = db::list_schedule_ids_targeting_agent(&state.pool, agent_id)
+            let own: HashSet<i64> = db::list_schedule_ids_only_on_agent(&state.pool, agent_id)
                 .await?
                 .into_iter()
                 .collect();
-            let reachable = in_scope.into_iter().filter(|id| own.contains(id)).collect();
-            Ok((
-                reachable,
-                triggering_schedule_id.filter(|id| own.contains(id)),
-            ))
+            let all: Vec<i64> = in_scope.into_iter().filter(|id| own.contains(id)).collect();
+            let triggering = triggering_schedule_id.map_or_else(
+                || all.clone(),
+                |id| own.contains(&id).then_some(id).into_iter().collect(),
+            );
+            Ok(ReachableSchedules { all, triggering })
         }
     }
 }
@@ -142,12 +136,15 @@ pub async fn enforce_quota_action_in_scope(
     action: QuotaAction,
     evidence: QuotaEvidence,
 ) {
-    if matches!(action, QuotaAction::NotifyOnly) {
-        return;
-    }
     match reachable_schedules(state, scope, triggering_schedule_id, evidence).await {
-        Ok((schedule_ids, triggering_schedule_id)) => {
-            enforce_quota_action(state, &schedule_ids, triggering_schedule_id, action).await;
+        Ok(reachable) => {
+            if matches!(action, QuotaAction::DisableSchedule) && triggering_schedule_id.is_none() {
+                tracing::warn!(
+                    "quota action disable_schedule has no triggering schedule (manual/ad-hoc \
+                     backup); disabling every schedule in scope as a fallback"
+                );
+            }
+            enforce_quota_action(state, &reachable, action).await;
         }
         Err(e) => {
             tracing::error!(
@@ -162,7 +159,7 @@ pub async fn enforce_quota_action_in_scope(
 
 /// Acts on a breach a backup report showed. What the server's own measurement
 /// confirms reaches every schedule in scope; what only the agent's figure
-/// shows reaches just that agent's schedules.
+/// shows reaches just the schedules that run on that agent alone.
 pub async fn enforce_quota_breach(state: &AppState, breach: QuotaBreach<'_>) {
     let QuotaBreach {
         scope,
@@ -427,5 +424,72 @@ mod tests {
             &errors,
             "failed to disable schedule for quota action"
         ));
+    }
+
+    /// A size only an agent reported says nothing about the other hosts of a
+    /// schedule it shares, so that schedule waits for the server's own
+    /// measurement whatever the action is.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reported_breach_leaves_a_schedule_shared_with_other_hosts_alone(pool: PgPool) {
+        let (state, repo_id, shared, own) = setup_two_schedules(&pool).await;
+        let agent_id = db::get_agent_by_hostname(&pool, "host-a", None)
+            .await
+            .unwrap()
+            .id;
+        let other = db::insert_agent(&pool, "host-b", None, "hash", None, None)
+            .await
+            .unwrap();
+        sqlx::query!(
+            "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) VALUES ($1, \
+             $2, 1)",
+            shared,
+            other.id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let breach = |reported_action, confirmed_action| QuotaBreach {
+            scope: QuotaScope::Repo(repo_id),
+            agent_id,
+            triggering_schedule_id: Some(shared),
+            reported_action,
+            confirmed_action,
+        };
+
+        enforce_quota_breach(&state, breach(QuotaAction::DisableSchedule, None)).await;
+        assert!(schedule_enabled(&pool, shared).await);
+        assert!(schedule_enabled(&pool, own).await);
+
+        enforce_quota_breach(&state, breach(QuotaAction::BlockBackups, None)).await;
+        assert!(schedule_enabled(&pool, shared).await);
+        assert!(!schedule_enabled(&pool, own).await);
+
+        let measured = Some(QuotaAction::DisableSchedule);
+        enforce_quota_breach(&state, breach(QuotaAction::DisableSchedule, measured)).await;
+        assert!(!schedule_enabled(&pool, shared).await);
+    }
+
+    /// A manual backup names no schedule, so a size only its agent reported
+    /// falls back to the schedules that run on that agent alone.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reported_breach_without_a_schedule_stops_the_agents_own(pool: PgPool) {
+        let (state, repo_id, schedule_id) = setup_one_schedule(&pool).await;
+        let agent_id = db::get_agent_by_hostname(&pool, "host-a", None)
+            .await
+            .unwrap()
+            .id;
+
+        enforce_quota_action_in_scope(
+            &state,
+            QuotaScope::Repo(repo_id),
+            None,
+            QuotaAction::DisableSchedule,
+            QuotaEvidence::ReportedBy { agent_id },
+        )
+        .await;
+
+        assert!(!schedule_enabled(&pool, schedule_id).await);
     }
 }

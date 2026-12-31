@@ -7,8 +7,9 @@ use snow::StatelessTransportState;
 
 use super::{ChannelError, MAX_MESSAGE_LEN};
 
-/// Largest Noise message, ciphertext and tag included.
-const MAX_FRAME_LEN: usize = 65_535;
+/// Largest Noise message, ciphertext and tag included, and so the largest
+/// WebSocket message either end of the channel sends.
+pub const MAX_FRAME_LEN: usize = 65_535;
 const TAG_LEN: usize = 16;
 const FLAG_LEN: usize = 1;
 /// Plaintext bytes of a message that fit in one frame beside the flag.

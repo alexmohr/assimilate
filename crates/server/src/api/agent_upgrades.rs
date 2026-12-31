@@ -78,6 +78,27 @@ async fn visible_to(
     })
 }
 
+/// Requires that `auth` may see every host of the rollout, if there is one:
+/// stopping or dismissing it reaches all of them, so whoever sees only some
+/// must leave it to its starter or an admin.
+async fn require_whole_rollout(state: &AppState, auth: &AuthUser) -> Result<(), ApiError> {
+    let Some(rollout) = state.upgrade_rollouts.status() else {
+        return Ok(());
+    };
+    let visible = read_scope::visible_agents(&state.pool, auth.principal()).await?;
+    if rollout
+        .hosts
+        .iter()
+        .all(|host| visible.allows(host.agent_id))
+    {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden(
+        "this rollout also upgrades hosts you cannot see; ask an admin to stop or dismiss it"
+            .to_owned(),
+    ))
+}
+
 #[utoipa::path(
     post,
     path = "/api/agent-upgrades",
@@ -203,22 +224,25 @@ pub async fn get_rollout(
         (status = 200, description = "The rollout is stopping: hosts being upgraded finish, no \
             others start", body = UpgradeRolloutResponse),
         (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Forbidden -- upgrade agent permission required, or the \
-            server runs in desktop mode"),
+        (status = 403, description = "Forbidden -- upgrade agent permission required, a host in \
+            the rollout the caller may not see, or the server runs in desktop mode"),
         (status = 404, description = "No rollout is running or recent"),
     )
 )]
-/// Stop the upgrade rollout (requires `can_upgrade_agent` permission): the
-/// hosts being upgraded finish, and the ones still waiting are not started.
+/// Stop the upgrade rollout (requires `can_upgrade_agent` permission, and
+/// that the caller may see every host in it): the hosts being upgraded
+/// finish, and the ones still waiting are not started.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::NotFound`] if there is no rollout.
+/// Returns [`ApiError::NotFound`] if there is no rollout, or
+/// [`ApiError::Forbidden`] if it has a host the caller may not see.
 pub async fn stop_rollout(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<UpgradeRolloutResponse>, ApiError> {
     authorize(&state, &auth).await?;
+    require_whole_rollout(&state, &auth).await?;
     let rollout = state.upgrade_rollouts.stop()?;
     Ok(Json(visible_to(&state, &auth, rollout).await?))
 }
@@ -289,22 +313,24 @@ pub async fn retry_host(
     responses(
         (status = 204, description = "The finished rollout was dismissed, or there was none"),
         (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Forbidden -- upgrade agent permission required, or the \
-            server runs in desktop mode"),
+        (status = 403, description = "Forbidden -- upgrade agent permission required, a host in \
+            the rollout the caller may not see, or the server runs in desktop mode"),
         (status = 409, description = "The rollout is still running; stop it first"),
     )
 )]
 /// Dismiss a finished upgrade rollout (requires `can_upgrade_agent`
-/// permission).
+/// permission, and that the caller may see every host in it).
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Conflict`] if it is still running.
+/// Returns [`ApiError::Conflict`] if it is still running, or
+/// [`ApiError::Forbidden`] if it has a host the caller may not see.
 pub async fn dismiss_rollout(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<StatusCode, ApiError> {
     authorize(&state, &auth).await?;
+    require_whole_rollout(&state, &auth).await?;
     state.upgrade_rollouts.dismiss()?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -9,6 +9,8 @@
 //!
 //! [`MAX_MESSAGE_LEN`]: shared::agent_channel::MAX_MESSAGE_LEN
 
+use std::fmt::{self, Write as _};
+
 use shared::{
     borg::log_json::truncate_chars,
     database::{DatabaseSourceId, DumpProgress},
@@ -27,6 +29,10 @@ pub(super) const MAX_ERROR_MESSAGE_CHARS: usize = 8_000;
 /// Longest borg command line kept. It lists every source path and pattern of
 /// the backup, so it is allowed to be long.
 pub(super) const MAX_BORG_COMMAND_CHARS: usize = 16_000;
+
+/// Longest borg version kept. A real one is a few characters, such as
+/// `1.4.0`.
+pub(super) const MAX_BORG_VERSION_CHARS: usize = 64;
 
 /// Longest single warning kept on a backup report.
 pub(super) const MAX_WARNING_CHARS: usize = 2_000;
@@ -55,6 +61,31 @@ pub(super) const MAX_DUMP_BYTES: u64 = (1 << 53) - 1;
 /// Most warnings kept on a backup report. Any further ones are replaced by a
 /// single line saying how many were left out.
 pub(super) const MAX_WARNINGS: usize = 200;
+
+/// Longest text of an agent's written to the server's own log.
+pub(super) const MAX_LOGGED_CHARS: usize = 1_000;
+
+/// Text an agent sent, for the server's own log: cut to
+/// [`MAX_LOGGED_CHARS`], with control characters escaped so that it can
+/// neither forge a log line nor drive the terminal the log is read in.
+pub(super) struct Logged<'a>(pub(super) &'a str);
+
+impl fmt::Display for Logged<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut rest = self.0.chars();
+        rest.by_ref().take(MAX_LOGGED_CHARS).try_for_each(|c| {
+            if c.is_control() {
+                write!(f, "{}", c.escape_default())
+            } else {
+                f.write_char(c)
+            }
+        })?;
+        if rest.next().is_some() {
+            f.write_str("...")?;
+        }
+        Ok(())
+    }
+}
 
 /// `message` cut to [`MAX_ERROR_MESSAGE_CHARS`].
 pub(super) fn bounded_error(message: Option<String>) -> Option<String> {
@@ -119,12 +150,15 @@ fn bounded_warnings(warnings: Vec<String>) -> Vec<String> {
     kept.chain(note).collect()
 }
 
-/// `report` with its error message, warnings and borg command cut to their
-/// limits, and without an over-long archive name.
+/// `report` with its error message, warnings, borg version and borg command
+/// cut to their limits, and without an over-long archive name.
 pub(super) fn bounded_report(report: BackupReport) -> BackupReport {
     BackupReport {
         error_message: bounded_error(report.error_message),
         warnings: bounded_warnings(report.warnings),
+        borg_version: report
+            .borg_version
+            .map(|version| truncate_chars(version, MAX_BORG_VERSION_CHARS)),
         borg_command: bounded_borg_command(report.borg_command),
         archive_name: report.archive_name.and_then(bounded_archive_name),
         ..report
@@ -158,7 +192,7 @@ mod tests {
             duration_secs: 0,
             error_message: Some(error.to_owned()),
             warnings,
-            borg_version: None,
+            borg_version: Some("1.4.0".to_owned()),
             archive_name: Some("archive".to_owned()),
             borg_command: Some(command.to_owned()),
             run_id: Some("run".to_owned()),
@@ -182,6 +216,41 @@ mod tests {
         );
         assert_eq!(bounded.archive_name.as_deref(), Some("archive"));
         assert_eq!(bounded.run_id.as_deref(), Some("run"));
+    }
+
+    #[test]
+    fn an_over_long_borg_version_is_cut() {
+        let long = BackupReport {
+            borg_version: Some("1".repeat(MAX_BORG_VERSION_CHARS * 2)),
+            ..report("", Vec::new(), "")
+        };
+        let version = bounded_report(long).borg_version.unwrap();
+        assert_eq!(
+            version.chars().count(),
+            MAX_BORG_VERSION_CHARS + "...".len()
+        );
+    }
+
+    #[test]
+    fn logged_text_cannot_forge_a_line_or_drive_a_terminal() {
+        assert_eq!(
+            Logged("failed\n2026 ERROR \u{1b}[2J").to_string(),
+            "failed\\n2026 ERROR \\u{1b}[2J"
+        );
+        assert_eq!(
+            Logged("gr\u{f6}\u{df}e: \"C:\\x\"").to_string(),
+            "gr\u{f6}\u{df}e: \"C:\\x\""
+        );
+    }
+
+    #[test]
+    fn over_long_logged_text_is_cut() {
+        let longest = "l".repeat(MAX_LOGGED_CHARS);
+        assert_eq!(Logged(&longest).to_string(), longest);
+        assert_eq!(
+            Logged(&format!("{longest}l")).to_string(),
+            format!("{longest}...")
+        );
     }
 
     #[test]
@@ -220,6 +289,7 @@ mod tests {
         assert_eq!(bounded.error_message, sent.error_message);
         assert_eq!(bounded.warnings, sent.warnings);
         assert_eq!(bounded.borg_command, sent.borg_command);
+        assert_eq!(bounded.borg_version, sent.borg_version);
     }
 
     #[test]

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) as count FROM totp_attempts WHERE user_id = $1 AND success = false AND attempted_at > NOW() - ($2 || ' minutes')::INTERVAL AND (ip = $3 OR NOT EXISTS (SELECT 1 FROM login_attempts l JOIN users u ON u.username = l.username WHERE u.id = $1 AND l.ip = $3 AND l.success))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "10689e2052f36120cef6a415837e219ccce5fb24605247fa8239d1b9623543ba"
+}

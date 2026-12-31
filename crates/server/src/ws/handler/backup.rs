@@ -7,7 +7,10 @@
 use shared::{protocol::ServerToUi, time::Timestamp};
 use sqlx::PgPool;
 
-use super::{agent_text, validate_agent_repo};
+use super::{
+    agent_text::{self, Logged},
+    validate_agent_repo,
+};
 use crate::{
     AppState, archive_growth, archive_index, db,
     ws::{
@@ -193,10 +196,11 @@ pub(super) async fn handle_backup_rejected(
     repo_id: shared::types::RepoId,
     reason: &str,
 ) {
+    let logged_reason = Logged(reason);
     tracing::warn!(
         hostname = %hostname,
         repo_id = ?repo_id,
-        reason = %reason,
+        reason = %logged_reason,
         "backup rejected by agent"
     );
     if !validate_agent_repo(&state.pool, agent_id, repo_id.0, hostname, "BackupRejected").await {
@@ -233,15 +237,20 @@ pub(super) async fn handle_backup_cancelled(
     {
         return;
     }
-    stopped_backup::cancel_or_log(state, agent_id, repo_id.0, stopped_backup::Announce::Always)
-        .await;
+    let cancelled =
+        stopped_backup::cancel_or_log(state, agent_id, repo_id.0, stopped_backup::Announce::Always)
+            .await;
     acknowledge_cancellation(hostname, agent_id, state, repo_id).await;
     // An archive written before the abort, or one a prune removed, has
-    // changed the repository as much as a run that finished.
-    post_backup_sync::spawn(
-        state,
-        post_backup_sync::cancelled(agent_id, hostname, repo_id.0),
-    );
+    // changed the repository as much as a run that finished. Only for a run
+    // that was in flight, though: each sync queues a listing of the whole
+    // repository, and an agent can send this message as often as it likes.
+    if cancelled {
+        post_backup_sync::spawn(
+            state,
+            post_backup_sync::cancelled(agent_id, hostname, repo_id.0),
+        );
+    }
 }
 
 /// The agent's answer to a cancel when it has no backup running for the

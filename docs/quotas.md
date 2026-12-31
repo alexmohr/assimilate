@@ -79,10 +79,10 @@ Because enforcement runs after the triggering backup has already completed, the 
 The size a backup is checked against is the one its agent reports at the end of the run. Assimilate does not let that figure alone stop anyone else's backups, because an agent could report any size it likes:
 
 - An action reaches every schedule writing into the repository only when the server's own measurement agrees there is a breach. The server measures the repository with `borg info` when it syncs it after each backup and on every repository sync.
-- When only the agent's figure shows the breach, the action reaches only the schedules that host runs: `block_backups` disables that host's schedules for the repository, and `disable_schedule` without a schedule to disable falls back to those same schedules.
+- When only the agent's figure shows the breach, the action reaches only the schedules that run on that host and no other: `block_backups` disables those schedules for the repository, and `disable_schedule` without a schedule to disable falls back to them. A schedule the host shares with other hosts stays enabled until the server's own measurement agrees, whichever action is set.
 - `disable_schedule` disables the schedule the agent named only if that schedule runs on the agent and writes into this repository, as its main repository or as a copy. A report naming any other schedule is filed, notified and caught up as a run with no schedule.
 
-So a real breach stops the reporting host's schedules at once, and other hosts' schedules once the server's measurement has caught up, normally by the next backup into the repository.
+So a real breach stops the reporting host's own schedules at once, and every schedule other hosts run or share once the server's measurement has caught up, normally by the next backup into the repository.
 
 ### Append-only storage
 

@@ -75,9 +75,27 @@ async fn check_attempt<T>(
             db::release_totp_attempt(&state.pool, attempt).await;
             Ok(Some(matched))
         }
-        Ok(None) => Ok(None),
+        Ok(None) => {
+            if attempt.is_last() {
+                report_limit_reached(state, user_id);
+            }
+            Ok(None)
+        }
         Err(err) => Err(db::abandon_totp_attempt(&state.pool, attempt, err).await),
     }
+}
+
+/// Tells the admins that an account's attempts are used up. In the background,
+/// so that the attempt that did it takes no longer than any other.
+fn report_limit_reached(state: &AppState, user_id: i64) {
+    let pool = state.pool.clone();
+    state.background_task_tracker.spawn_tracked(async move {
+        db::record_totp_limit_reached(&pool, user_id, TOTP_ATTEMPTS_WINDOW_MINUTES)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(user_id, %error, "could not record that an account is throttled");
+            })
+    });
 }
 
 /// Refuses to start or finish TOTP enrollment in desktop mode. The desktop

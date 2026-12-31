@@ -1,21 +1,10 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, run_id, agent_id, repo_id, host_kind AS \"host_kind: PowerHostKind\", host_id, woke, started_agent, created_at FROM power_holds ORDER BY id",
+  "query": "SELECT run_id, agent_id, repo_id, host_kind AS \"host_kind: PowerHostKind\", host_id, woke, started_agent, created_at FROM power_holds ORDER BY id",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
-        "type_info": "Int8",
-        "origin": {
-          "Table": {
-            "table": "power_holds",
-            "name": "id"
-          }
-        }
-      },
-      {
-        "ordinal": 1,
         "name": "run_id",
         "type_info": "Text",
         "origin": {
@@ -26,7 +15,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 1,
         "name": "agent_id",
         "type_info": "Int8",
         "origin": {
@@ -37,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "repo_id",
         "type_info": "Int8",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "host_kind: PowerHostKind",
         "type_info": "Text",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "host_id",
         "type_info": "Int8",
         "origin": {
@@ -70,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "woke",
         "type_info": "Bool",
         "origin": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "started_agent",
         "type_info": "Bool",
         "origin": {
@@ -92,7 +81,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -109,7 +98,6 @@
     "nullable": [
       false,
       false,
-      false,
       true,
       false,
       false,
@@ -118,5 +106,5 @@
       false
     ]
   },
-  "hash": "d4778d425137b3dbcfe498f95d305809ece8e660a39bffcc71e23db9af1992c5"
+  "hash": "53d2d69ea54ce509c63ce2aa32695d2ffb6e3f7055e8b8b7c8abc00310c4f72e"
 }

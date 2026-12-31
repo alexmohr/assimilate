@@ -141,6 +141,19 @@ pub async fn get_user(
     account_of(&state.pool, user_id).await
 }
 
+/// Refuses an admin their own account: linking it through the profile asks for
+/// the password, and unlinking there checks that another way to sign in is
+/// left. Without this, a stolen admin session could link the account to the
+/// thief's own user at the provider.
+fn refuse_own_account(admin: &AuthUser, user_id: i64) -> Result<(), ApiError> {
+    if user_id == admin.user_id {
+        return Err(ApiError::BadRequest(
+            "link or unlink your own account on your profile".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[utoipa::path(
     put,
     path = "/api/users/{user_id}/sso",
@@ -150,7 +163,8 @@ pub async fn get_user(
     request_body = SetSsoIdentityRequest,
     responses(
         (status = 204, description = "Linked"),
-        (status = 400, description = "The subject is empty or too long"),
+        (status = 400, description = "The subject is empty or too long, or it is the caller's own \
+            account"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin access required"),
         (status = 404, description = "User not found"),
@@ -161,9 +175,9 @@ pub async fn get_user(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] for an unusable subject, [`ApiError::NotFound`] if the user
-/// does not exist, or [`ApiError::Conflict`] if single sign-on is off or the subject is linked
-/// to another account.
+/// Returns [`ApiError::BadRequest`] for an unusable subject or the caller's own account,
+/// [`ApiError::NotFound`] if the user does not exist, or [`ApiError::Conflict`] if single sign-on
+/// is off or the subject is linked to another account.
 pub async fn link_user(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -171,6 +185,7 @@ pub async fn link_user(
     Path(user_id): Path<i64>,
     ApiJson(req): ApiJson<SetSsoIdentityRequest>,
 ) -> Result<StatusCode, ApiError> {
+    refuse_own_account(&admin, user_id)?;
     let subject = req.subject.trim();
     helpers::validate_non_empty(subject, "subject")?;
     helpers::validate_max_len(subject, "subject", MaxLen::Name)?;
@@ -212,6 +227,7 @@ pub async fn link_user(
     params(("user_id" = i64, Path, description = "User ID")),
     responses(
         (status = 204, description = "Unlinked; every session of the user is signed out"),
+        (status = 400, description = "The caller's own account"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin access required"),
         (status = 404, description = "User not found, or their account is not linked"),
@@ -221,13 +237,15 @@ pub async fn link_user(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::NotFound`] if the user does not exist or is not linked.
+/// Returns [`ApiError::BadRequest`] for the caller's own account, or [`ApiError::NotFound`] if
+/// the user does not exist or is not linked.
 pub async fn unlink_user(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
     ip: ClientIp,
     Path(user_id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
+    refuse_own_account(&admin, user_id)?;
     let status = unlink(&state.pool, Actor::new(&admin, ip), user_id).await?;
     db::delete_user_sessions(&state.pool, user_id).await?;
     Ok(status)

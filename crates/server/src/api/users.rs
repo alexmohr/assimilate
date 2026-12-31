@@ -159,7 +159,7 @@ pub async fn create_user(
     request_body = UpdatePasswordRequest,
     responses(
         (status = 204, description = "Password updated; every session of the user is signed out"),
-        (status = 400, description = "Password too short"),
+        (status = 400, description = "Password too short, or the caller's own account"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin access required"),
         (status = 404, description = "User not found"),
@@ -170,11 +170,14 @@ pub async fn create_user(
 ///
 /// Every session of the user is signed out, so whoever held the account
 /// before the reset loses it, and their API tokens are deleted too when
-/// `revoke_api_tokens` is set.
+/// `revoke_api_tokens` is set. An admin's own password is refused: that goes
+/// through `/api/auth/change-password`, which asks for the current one, so a
+/// stolen admin session cannot take the account over.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] if the request is invalid.
+/// Returns [`ApiError::BadRequest`] if the request is invalid or names the
+/// caller's own account.
 pub async fn update_password(
     State(state): State<AppState>,
     RequireAdmin(admin): RequireAdmin,
@@ -182,6 +185,11 @@ pub async fn update_password(
     Path(user_id): Path<i64>,
     ApiJson(req): ApiJson<UpdatePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
+    if user_id == admin.user_id {
+        return Err(ApiError::BadRequest(
+            "change your own password on your profile, which asks for the current one".to_owned(),
+        ));
+    }
     if req.password.len() < 8 {
         return Err(ApiError::BadRequest(
             "password must be at least 8 characters".to_string(),
@@ -352,6 +360,38 @@ mod tests {
         .await;
 
         assert!(matches!(result, Err(ApiError::BadRequest(_))));
+        assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
+    }
+
+    /// A stolen admin session must not be able to set a password without
+    /// knowing the current one, which the profile's change asks for.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_admin_cannot_reset_their_own_password(pool: PgPool) {
+        let state = build_test_state(pool.clone(), b"users-audit-test-key");
+        let admin = insert_auth_user(&pool, "self-reset-admin").await;
+        let own_id = admin.user_id;
+        let (_, before) = db::get_user_password_hash(&pool, "self-reset-admin")
+            .await
+            .unwrap();
+
+        let result = update_password(
+            State(state),
+            RequireAdmin(admin),
+            ClientIp::default(),
+            Path(own_id),
+            ApiJson(UpdatePasswordRequest {
+                password: "long-enough-secret".to_owned(),
+                revoke_api_tokens: false,
+            }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::BadRequest(_))));
+        let (_, after) = db::get_user_password_hash(&pool, "self-reset-admin")
+            .await
+            .unwrap();
+        assert_eq!(after, before);
         assert_eq!(audit_events(&pool).await, Vec::<AuditEvent>::new());
     }
 

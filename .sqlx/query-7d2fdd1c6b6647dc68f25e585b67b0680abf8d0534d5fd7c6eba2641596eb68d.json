@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT DISTINCT schedule_id FROM schedule_targets WHERE agent_id = $1",
+  "query": "SELECT schedule_id FROM schedule_targets GROUP BY schedule_id HAVING bool_and(agent_id = $1)",
   "describe": {
     "columns": [
       {
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "c223fe1abc5c0befbc3acf7b4ceda9a72a927098219314a73aa517ac5ce6f818"
+  "hash": "7d2fdd1c6b6647dc68f25e585b67b0680abf8d0534d5fd7c6eba2641596eb68d"
 }

@@ -297,3 +297,32 @@ async fn messages_after_the_first_may_be_larger() {
         Message::Text(large.into())
     );
 }
+
+/// Sends one message larger than the channel's largest to the WebSocket at
+/// `url` and checks that the server ends the connection without having read
+/// it: had it, a plain text message would have been told to update the agent.
+pub(crate) async fn assert_frames_are_limited(url: &str) {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("connect");
+    ws.send(WsMessage::Text("x".repeat(MAX_FRAME_LEN + 1).into()))
+        .await
+        .expect("send");
+    let frames: Vec<WsMessage> = tokio::time::timeout(
+        Duration::from_secs(10),
+        ws.filter_map(|m| async { m.ok() }).collect(),
+    )
+    .await
+    .expect("the server ends the connection");
+
+    assert!(
+        !frames.iter().any(|frame| matches!(
+            frame,
+            WsMessage::Close(Some(close)) if close.reason.as_str() == UNENCRYPTED_REASON
+        )),
+        "{frames:?}"
+    );
+}

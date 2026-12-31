@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.id, l.name,\n               ARRAY(\n                   SELECT COALESCE(\n                       h.ssh_host, a.hostname,\n                       (SELECT MIN(d.name) FROM dependency_hosts d WHERE d.machine_id = m.id), ''\n                   ) AS label\n                   FROM machines m\n                   LEFT JOIN repo_hosts h ON h.machine_id = m.id\n                   LEFT JOIN agents a ON a.machine_id = m.id\n                   WHERE m.location_id = l.id\n                   ORDER BY label\n               ) AS \"machines!\"\n        FROM locations l\n        ORDER BY LOWER(l.name)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "locations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "locations",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "machines!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "71d06c96b766a7d005549a170fa2b1ab3714c5014651d11f9cb048b5361a8043"
+}

@@ -956,8 +956,9 @@ fn dependency_host_routes() -> Router<AppState> {
         )
 }
 
-/// Machines: wake, shutdown and availability for every role a box plays, and
-/// a schedule's own choice for each machine it needs.
+/// Machines: wake, shutdown, availability and location for every role a box
+/// plays, the locations themselves, and a schedule's own choice for each
+/// machine it needs.
 fn machine_routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -971,6 +972,18 @@ fn machine_routes() -> Router<AppState> {
         .route(
             "/api/machines/{machine_id}/availability",
             put(api::machines::update_machine_availability),
+        )
+        .route(
+            "/api/machines/{machine_id}/location",
+            put(api::machines::update_machine_location),
+        )
+        .route(
+            "/api/locations",
+            get(api::locations::list_locations).post(api::locations::create_location),
+        )
+        .route(
+            "/api/locations/{location_id}",
+            put(api::locations::rename_location).delete(api::locations::delete_location),
         )
         .route(
             "/api/machines/{machine_id}/check",

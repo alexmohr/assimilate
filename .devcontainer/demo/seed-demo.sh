@@ -98,6 +98,8 @@ DELETE FROM agent_hostname_patterns WHERE agent_id IN (SELECT id FROM agents WHE
 DELETE FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod','unassigned-01','offline-due-01','disabled-only-01','stale-report-01','auto-disabled-01','edge-proxy','laptop-01','win-files-01');
 DELETE FROM repo_quotas WHERE repo_id IN (SELECT id FROM repos WHERE name IN ('server-daily','database-hourly','media-weekly','stale-report-repo','offsite-imported','offsite-hetzner'));
 DELETE FROM server_quotas WHERE ssh_host = 'localhost';
+UPDATE machines SET location_id = NULL;
+DELETE FROM locations;
 DELETE FROM archive_tags WHERE repo_id IN (SELECT id FROM repos WHERE name IN ('server-daily','database-hourly','media-weekly','stale-report-repo','offsite-imported','offsite-hetzner'));
 DELETE FROM notification_rules;
 DELETE FROM notification_channels;
@@ -537,6 +539,22 @@ api PUT "/api/machines/$WEB01_MACHINE_ID/power" '{
     "wake_timeout_seconds": 180,
     "shutdown_after_backup": true
 }' > /dev/null
+
+# The admin's list of locations (docs/locations.md). Both hosts that store the
+# demo's repositories are in the office, so what web-server-01 in Frankfurt
+# backs up to them is offsite. Every other machine has no location, for the
+# hosts whose protection score cannot tell, and nothing is at home, for a
+# location that can be deleted.
+echo "==> Configuring locations..."
+OFFICE_ID=$(api POST "/api/locations" '{"name": "Office"}' | jq -r '.id')
+FRANKFURT_ID=$(api POST "/api/locations" '{"name": "Frankfurt"}' | jq -r '.id')
+api POST "/api/locations" '{"name": "Home"}' > /dev/null
+DEMO_REPO_HOST_ID=$(api GET "/api/repos/$REPO_DAILY_ID" | jq -r '.repo_host.id')
+DEMO_MACHINE_ID=$(api GET "/api/repo-hosts/$DEMO_REPO_HOST_ID" | jq -r '.machine_id')
+for OFFICE_MACHINE_ID in "$DEMO_MACHINE_ID" "$LOCALHOST_MACHINE_ID"; do
+    api PUT "/api/machines/$OFFICE_MACHINE_ID/location" "{\"location_id\": $OFFICE_ID}" > /dev/null
+done
+api PUT "/api/machines/$WEB01_MACHINE_ID/location" "{\"location_id\": $FRANKFURT_ID}" > /dev/null
 
 # db-server-01 stands in for a virtualization host: staging enabled, a
 # per-domain budget, and the domains a scan would have reported. The rows are

@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 # Protection Score
 
-The protection score says how well a host's backups would survive a disaster, from 0% to 100%. A successful backup is only part of it: a single copy on a machine that burns down with the host, or a repository nobody ever checked, does not help. The breakdown on the host's page lists every rule behind the score, and links each missing one to the page that fixes it.
+The protection score says how well a host's backups would survive a disaster, from 0% to 100%. A successful backup is only part of it: a single copy on a machine that burns down with the host, or a repository nobody ever checked, does not help. The breakdown on the host's page lists the rules behind the score, and links each missing one to the page that fixes it.
 
 ![The breakdown of a protection score](assets/screenshots/protection-score.png)
 
@@ -30,7 +30,7 @@ Every rule is worth a number of points, and has one of four results:
 | **Unknown** | The server cannot tell, for example because the first backup has not finished. | No |
 | **Not needed** | The rule does not concern this host, such as database dumps on a host without databases. | No |
 
-The score is the points earned, divided by the points of all rules that count, rounded down. A rule that does not count neither helps nor hurts.
+The score is the points earned, divided by the points of all rules that count, rounded down. A rule that does not count neither helps nor hurts. The breakdown leaves out the rules that are **Not needed**.
 
 A host has no score while it is unknown whether it is backed up at all, such as before its first backup.
 
@@ -59,13 +59,14 @@ The copies can come from one schedule with several repositories, or from several
 
 ### What counts as offsite
 
-The server knows three things about where a backup is:
+The server knows four things about where a backup is, and goes by the first that applies:
 
-- A repository at a [hosting provider](provider-guides.md) (Hetzner, rsync.net or BorgBase) is offsite.
 - A repository with an [offsite copy](offsite-copies.md) in S3-compatible storage is offsite while that copy is current: it is enabled, the last copy succeeded and is not older than its **Alert when behind** limit, and it was taken after a backup of the host. Without a limit, its age does not matter.
-- Any other repository on the same [machine](repository-hosts.md) as the host is not.
+- A repository on the same [machine](repository-hosts.md) as the host is not.
+- Where both the host and the machine of the repository have a [location](locations.md), a repository in another location is offsite, and one in the same location is not. It depends on the host: a repository in the office is offsite for a server in a data center, but not for a computer in the office.
+- Without both locations, a repository at a [hosting provider](provider-guides.md) (Hetzner, rsync.net or BorgBase) is offsite.
 
-A repository on another machine may be anywhere. The server cannot tell whether that machine is in the next rack or in another country. The rule is then **Unknown** and does not count.
+Any other repository may be anywhere: its machine can be in the next rack or in another country. The rule is then **Unknown** and does not count, and says which location is not set.
 
 A copy in S3-compatible storage does not count as a **Second copy**. It follows the repository, so damage there can reach it with the next copy.
 
@@ -100,5 +101,6 @@ A user who may not see every repository gets a score that speaks only for the re
 - [Scheduling & Retention](scheduling.md)
 - [Append-only Repositories](append-only.md)
 - [Offsite Copies](offsite-copies.md)
+- [Locations](locations.md)
 - [Restore Tests](restore-tests.md)
 - [Server Backup](server-backup.md)

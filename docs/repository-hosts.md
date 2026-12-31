@@ -27,7 +27,7 @@ The page has five sections:
 | Section | Content |
 |---------|---------|
 | **Connection** | Hostname, SSH port, [provider](#provider) and the pinned SSH host key |
-| **Power & dependencies** | The host's [machine](power-management.md#machines) — Wake-on-LAN, shutting down after a backup, [when the host is offline](power-management.md#when-the-host-is-offline) — and the dependencies every backup to it requires |
+| **Power & dependencies** | The host's [machine](power-management.md#machines) — Wake-on-LAN, shutting down after a backup, [when the host is offline](power-management.md#when-the-host-is-offline), its [location](locations.md) — and the dependencies every backup to it requires |
 | **Storage quota** | A [storage limit](server-quotas.md) shared by every repository on the host, measured against their combined size |
 | **Repositories** | Every repository on the host, with the user and path each one uses |
 | **Danger zone** | **Remove host**, available once no repository uses it |
@@ -85,7 +85,7 @@ Adding a repository requires the host's key to be [pinned for its address](ssh-h
 
 ## Power & Dependencies
 
-Waking, shutting down and availability belong to the host's [machine](power-management.md#machines) and apply to every repository on it — and to a [dependency](dependency-hosts.md) on the same machine, which shares them. See [Power Management](power-management.md#configuring-a-repository-host) for each setting. Below them, the pane lists every schedule that does not leave the machine to its own wake setting, such as one that [waits for it](power-management.md#waiting-for-a-machine) without waking it.
+Waking, shutting down, availability and [location](locations.md) belong to the host's [machine](power-management.md#machines) and apply to every repository on it — and to a [dependency](dependency-hosts.md) on the same machine, which shares them. See [Power Management](power-management.md#configuring-a-repository-host) for each setting. Below them, the pane lists every schedule that does not leave the machine to its own wake setting, such as one that [waits for it](power-management.md#waiting-for-a-machine) without waking it.
 
 A run that writes to several repositories on one host wakes it once, and shuts it down only after the last of those repositories is done.
 

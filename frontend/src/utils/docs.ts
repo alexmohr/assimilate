@@ -233,6 +233,7 @@ export const DOCS_TARGETS = {
   filesystemSources: { page: 'scheduling', heading: 'Files', anchor: 'files' },
   hostPolicy: { page: 'host-policy', heading: 'Host Policy' },
   hostQuota: { page: 'server-quotas', heading: 'Host Storage Quotas' },
+  locations: { page: 'locations', heading: 'Locations' },
   offsiteCopy: { page: 'offsite-copies', heading: 'Offsite Copies' },
   power: { page: 'power-management', heading: 'Power Management' },
   powerSchedule: {

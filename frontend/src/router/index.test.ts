@@ -35,6 +35,15 @@ describe('router', () => {
     expect(module.default).toBeTruthy()
   })
 
+  it('resolves the locations route to LocationsView', async () => {
+    const route = router.getRoutes().find((r) => r.name === 'locations')
+    expect(route!.path).toBe('/locations')
+
+    const loadComponent = route!.components?.default as () => Promise<{ default: unknown }>
+    const module = await loadComponent()
+    expect(module.default).toBeTruthy()
+  })
+
   it('resolves the server-backup route to ServerBackupView', async () => {
     const route = router.getRoutes().find((r) => r.name === 'server-backup')
     expect(route).toBeTruthy()

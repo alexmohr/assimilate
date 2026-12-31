@@ -8,6 +8,7 @@ import type {
   ScheduleMachineInput,
   ScheduleMachinesResponse,
   UpdateMachineAvailabilityRequest,
+  UpdateMachineLocationRequest,
   UpdateMachinePowerRequest,
 } from '../types/generated'
 
@@ -35,6 +36,15 @@ export async function updateMachineAvailability(
   data: UpdateMachineAvailabilityRequest,
 ): Promise<Machine> {
   const response = await apiClient.put<Machine>(`/machines/${id}/availability`, data)
+  return response.data
+}
+
+/** Says where the machine is; `null` when that is not known. */
+export async function updateMachineLocation(
+  id: number,
+  data: UpdateMachineLocationRequest,
+): Promise<Machine> {
+  const response = await apiClient.put<Machine>(`/machines/${id}/location`, data)
   return response.data
 }
 

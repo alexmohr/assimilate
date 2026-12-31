@@ -11,6 +11,7 @@ use ts_rs::TS;
 use utoipa::ToSchema;
 
 use crate::{
+    locations::LocationRef,
     responses::HostWakeSettingsResponse,
     time::Timestamp,
     types::{MachineWakeMode, ScheduleWakeOverride},
@@ -161,6 +162,8 @@ pub struct MachineResponse {
     /// Whether it can be shut down after a backup at all: a machine that is
     /// only a dependency never is.
     pub can_shut_down: bool,
+    /// Where it is; `null` while nobody said.
+    pub location: Option<LocationRef>,
     /// Whether it is expected to be online.
     pub availability: MachineAvailabilityResponse,
     /// When it was last checked.

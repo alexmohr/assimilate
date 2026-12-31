@@ -26,6 +26,8 @@ pub mod enrollment_tokens;
 pub mod incomplete_archives;
 /// What the job queue records in the reports of the runs it holds.
 pub mod job_queue;
+/// Locations: the places machines stand in.
+pub mod locations;
 /// Machines: the wake, shutdown and availability settings agents,
 /// repository hosts and dependency hosts share.
 pub mod machines;

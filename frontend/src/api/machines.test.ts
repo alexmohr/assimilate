@@ -11,6 +11,7 @@ import {
   getMachine,
   getScheduleMachines,
   updateMachineAvailability,
+  updateMachineLocation,
   updateMachinePower,
   updateScheduleMachines,
 } from './machines'
@@ -38,6 +39,12 @@ describe('machines api', () => {
 
     await updateMachineAvailability(20, MACHINE.availability)
     expect(apiClient.put).toHaveBeenCalledWith('/machines/20/availability', MACHINE.availability)
+  })
+
+  it('saves where it is', async () => {
+    vi.mocked(apiClient.put).mockResolvedValue({ data: MACHINE })
+    await expect(updateMachineLocation(20, { location_id: 3 })).resolves.toEqual(MACHINE)
+    expect(apiClient.put).toHaveBeenCalledWith('/machines/20/location', { location_id: 3 })
   })
 
   it('asks it whether it is back', async () => {

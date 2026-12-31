@@ -173,10 +173,11 @@ describe('DependencyHostDetailView', () => {
   })
 
   it('lets admins edit and test, and shows everyone else the same page read-only', async () => {
-    // The machine it is on, how that machine is woken, and whether it is always online.
+    // The machine it is on, how that machine is woken, whether it is always online, and where
+    // it is.
     const admin = await render('admin', POWER)
     const power = admin.get('#acc-body-power')
-    expect(power.findAll('button').filter((b) => b.text() === 'Edit')).toHaveLength(3)
+    expect(power.findAll('button').filter((b) => b.text() === 'Edit')).toHaveLength(4)
     expect(button(admin, 'Test connection')).toBeDefined()
 
     const viewer = await render('viewer', POWER)

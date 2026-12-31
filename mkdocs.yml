@@ -77,6 +77,7 @@ nav:
       - SSH Host Keys: ssh-host-keys.md
       - SSH Tunnels: ssh-tunnels.md
       - Power Management: power-management.md
+      - Locations: locations.md
       - VM Snapshots: vm-snapshots.md
       - Filesystem Snapshots: filesystem-snapshots.md
       - Database Dumps: database-dumps.md

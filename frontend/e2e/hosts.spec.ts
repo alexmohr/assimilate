@@ -86,6 +86,46 @@ test.describe('Hosts management', () => {
     await expect(reported.locator('[data-col="last-backup"]')).toHaveText(/^\d+d ago$/)
   })
 
+  test('on a phone the score sits over the last backup, lined up from row to row', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loginAsAdmin(page)
+    // A backup from years ago is the longest time a row has to fit.
+    await mockScheduleOneHealth(page, {
+      hostname: 'disabled-only-01',
+      last_success_at: '2020-01-01T02:00:00Z',
+    })
+    await page.goto('/agents')
+    await page.waitForLoadState('networkidle')
+    await showEveryAgent(page)
+    // The rows compared include one that says what is wrong and one that has
+    // nothing to say, which used to end at different places.
+    await expect(agentRow(page, 'unassigned-01').locator('.list-row-chips')).toHaveText(
+      'No schedules',
+    )
+    await expect(agentRow(page, 'disabled-only-01').locator('.list-row-chips')).toHaveText('')
+    await expect(agentRow(page, 'disabled-only-01').locator('.agents-row-when')).toHaveText(
+      /^\d{4}d ago$/,
+    )
+
+    for (const selector of ['.agents-row-protection', '.agents-row-when']) {
+      const edges = await page.locator(`.list-row ${selector}`).evaluateAll((cells) =>
+        cells.map((cell) => {
+          const { left, right } = cell.getBoundingClientRect()
+          return `${Math.round(left)}-${Math.round(right)}`
+        }),
+      )
+      expect(edges.length).toBeGreaterThan(1)
+      expect(new Set(edges).size, `${selector}: ${edges.join(', ')}`).toBe(1)
+    }
+
+    const row = agentRow(page, 'unassigned-01')
+    const score = await row.locator('.agents-row-protection').boundingBox()
+    const when = await row.locator('.agents-row-when').boundingBox()
+    expect(when!.y).toBeGreaterThanOrEqual(score!.y + score!.height)
+  })
+
   test('hosts list groups its rows by the agent version each host reports', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/agents')

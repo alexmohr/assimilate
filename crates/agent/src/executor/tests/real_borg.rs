@@ -143,9 +143,20 @@ impl Host {
     /// Restores the archive, and returns whether that worked, how many files
     /// it restored, and why it failed.
     async fn restore(&self, archive: &str, into: &str) -> (bool, u64, Option<String>) {
+        self.restore_with(RestoreRules::Anywhere, archive, into)
+            .await
+    }
+
+    /// The same on a host with `rules` for where files may be restored to.
+    async fn restore_with(
+        &self,
+        rules: RestoreRules,
+        archive: &str,
+        into: &str,
+    ) -> (bool, u64, Option<String>) {
         let (tx, mut rx) = mpsc::channel(8);
         let params = RestoreTaskParams {
-            rules: RestoreRules::Anywhere,
+            rules,
             repo_id: RepoId(1),
             target: self.target.clone(),
             archive_name: archive.to_owned(),
@@ -237,6 +248,11 @@ async fn a_backup_can_be_checked_restored_and_deleted() {
         .unwrap();
     assert_eq!(config, "one\n");
     assert!(!restored.join("cache/dropped.txt").exists());
+    let staging = RestoreRules::Staging(host.dir.path().join("staging"));
+    assert_eq!(
+        host.restore_with(staging, &first, "staging").await,
+        (true, 3, None)
+    );
 
     let (tx, mut rx) = mpsc::channel(8);
     run_delete_archives_task(

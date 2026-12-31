@@ -309,6 +309,21 @@ describe('VmRestoreWizard', () => {
     expect(wrapper.text()).toContain('/var/lib/assimilate/restore/srv/vm-staging/web01')
   })
 
+  it('leaves the build to an admin on a host that keeps restores in its staging folder', async () => {
+    const wrapper = await mount({
+      ...AGENT,
+      host_policy: policyReport({ runs_as_root: true }, { restore: 'staging' }),
+    } as AgentRow)
+    await startRestore(wrapper)
+    await flushPromises()
+
+    expect(vi.mocked(apiClient.post).mock.calls, 'the server builds nothing').toHaveLength(1)
+    expect(wrapper.find('[data-testid="vm-build-command"]').text()).toContain(
+      'sudo assimilate-agent build-vm --source /var/lib/assimilate/restore/srv/vm-staging/web01',
+    )
+    expect(wrapper.text()).toContain('only lets the agent restore into its staging directory')
+  })
+
   it('will not proceed without an archive to restore from', async () => {
     const wrapper = await mount()
     expect(button(wrapper, 'Next')?.attributes('disabled')).toBeDefined()

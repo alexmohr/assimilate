@@ -21,6 +21,7 @@ use shared::{
 use crate::backup::BackupTarget;
 
 mod approvals;
+mod databases;
 mod hooks;
 mod locations;
 mod restore;
@@ -32,6 +33,8 @@ pub use self::approvals::Approvals;
 #[cfg(target_os = "linux")]
 pub use self::approvals::{ApproveError, approve_command};
 #[cfg(all(unix, test))]
+pub use self::databases::Guard;
+#[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
 pub(crate) use self::restore::create_private_dir;
 #[cfg(target_os = "linux")]
@@ -39,7 +42,11 @@ pub use self::trust::{Expect, check_path};
 #[cfg(unix)]
 pub use self::trust::{TrustError, TrustedOwner, read_trusted};
 pub use self::{
-    approvals::DeletionRules, hooks::HookRules, locations::Refusals, restore::RestoreRules,
+    approvals::DeletionRules,
+    databases::{DatabaseRules, DatabaseSetting},
+    hooks::HookRules,
+    locations::Refusals,
+    restore::RestoreRules,
 };
 
 /// The largest policy file the agent reads.
@@ -58,6 +65,7 @@ pub struct HostLimits {
     pub hooks: HookRules,
     pub restore: RestoreRules,
     pub deletions: DeletionRules,
+    pub databases: DatabaseRules,
 }
 
 impl HostLimits {
@@ -66,6 +74,7 @@ impl HostLimits {
             hooks: HookRules::new(policy.hooks),
             restore: RestoreRules::new(policy.restore),
             deletions: DeletionRules::new(policy.destructive),
+            databases: DatabaseRules::new(&policy),
             policy,
             source,
         }
@@ -78,8 +87,8 @@ impl HostLimits {
     /// Checked before any of it runs, so a refused backup changes nothing.
     pub async fn check_backup(&self, target: &BackupTarget) -> Result<(), PolicyRefusal> {
         self.check_hooks(target).await?;
-        if !self.policy.database_dumps && target.database_backup.is_some() {
-            return Err(PolicyRefusal::DatabaseDumpsOff);
+        if let Some(config) = &target.database_backup {
+            self.databases.check(config).await?;
         }
         if let Some(config) = &target.vm_snapshot {
             self.check_vm_staging(config)?;
@@ -247,6 +256,14 @@ pub enum PolicyRefusal {
     },
     #[error("this host's policy ({POLICY_FILE}) turns database dumps off")]
     DatabaseDumpsOff,
+    #[error(
+        "this host's policy ({POLICY_FILE}) limits hook commands, so the agent takes no database \
+         setting that could run one: {setting} is refused, {problem}"
+    )]
+    DatabaseSetting {
+        setting: DatabaseSetting,
+        problem: String,
+    },
     #[error("this host's policy ({POLICY_FILE}) turns virtual machine backups off")]
     VmsOff,
     #[error(

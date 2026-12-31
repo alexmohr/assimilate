@@ -173,6 +173,8 @@ Agent builds are signed with a release key the server never holds. A host instal
 
 Snapshots of virtual machines need root, because access to libvirt is as good as root. A host with a non-root agent leaves them to a [separate helper](host-policy.md#virtual-machines-without-root) that has no network, answers only the agent's user on a local socket and does three things: list the virtual machines, stage those the host's policy names into the folder it names, and stop. An agent that has been taken over can use it to back up machines the host's admin listed, but not to run a command, write elsewhere or define a machine.
 
+What comes out of an archive is not trusted either, because whoever can write to the repository can make it up. A restored virtual machine is built only from plain image files that name no file outside the restore, and never over an image that is there already. The SQL of a SQLite or MySQL dump runs in a client that takes no commands and opens no other file, and a restore writes only to a database file the source lists. With `hooks` limited, the programs and paths of the [database settings](host-policy.md#database-settings-when-hooks-are-limited) have to be out of the reach of anyone but root as well. A database restore does run the SQL in the dump with the rights of the database user, so set `database_dumps = false` on a host that needs no database restores.
+
 ## Reading Files Live
 
 A [file history](archives.md#file-history) can compare an archived file with the file as it is on its host now. The server asks the host's agent for the file over the encrypted agent channel.
@@ -378,6 +380,7 @@ An [append-only repository](append-only.md) limits what a compromised backup mac
 - The maintenance key keeps full access to the host's login, as the server's key had before. Anyone who can read it can delete from the repository.
 - Maintenance compares the repository's archives with Assimilate's records before it writes. A deletion made over an append-only connection is permanent only once something writes with full access, so a run that finds archives it did not delete, or data gone from others, stops without writing. Deleting an archive in the UI goes through the same comparison first. The deletes are [reported at once and can be undone](append-only.md#when-archives-vanish).
 - An archive deleted in the UI is kept for a waiting time first, 7 days by default, and the notification channels are told. Ending or shortening the wait takes the administrator's password, so a stolen session alone cannot do it. See [what append-only protects against](append-only.md#what-it-protects-against) for what remains possible.
+- Maintenance also stops when an archive is named like a schedule's but [no backup run wrote it](append-only.md#when-an-archive-has-no-backup-run), so a compromised machine cannot have its real backups pruned by filling the repository with made-up ones.
 - A one-time SSH password, when needed to set the login up, is used for that request and is not stored or logged.
 
 ## Borg's Environment on the Server

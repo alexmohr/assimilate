@@ -499,3 +499,42 @@ async fn a_working_folder_that_is_gone_is_no_error() {
     remove_work(&work).await;
     assert!(!exists(&work).await);
 }
+
+/// What the server may ask for on a host that lets it restore anywhere: no
+/// question is asked, but the files are checked the same.
+#[tokio::test]
+async fn an_unattended_build_checks_the_files_and_replaces_nothing() {
+    let host = Host::new().await;
+    let stager = MockVmTools {
+        state: host.path("state"),
+    }
+    .stager(VmSnapshotConfig::default(), TaskRegistry::default());
+    let build = async |request: &VmBuildRequest| {
+        let stager = &stager;
+        Builder { request, stager }.run_unattended().await
+    };
+
+    let mut named = host.request(VmBuildAction::Define);
+    named.name = "../../etc/x".to_owned();
+    assert!(matches!(build(&named).await, Err(BuildError::BadName(_))));
+
+    let request = host.request(VmBuildAction::Define);
+    host.restore("vda.full.qcow2", qcow2(3, 512, 0)).await;
+    let refused = build(&request).await.unwrap_err().to_string();
+    assert!(refused.contains("reads from another file"), "{refused}");
+    host.restore("vda.full.qcow2", qcow2(3, 0, 0)).await;
+
+    let built = build(&request).await.unwrap();
+    assert!(built.defined && !built.started);
+    assert_eq!(built.merged_increments, 1);
+
+    let again = host.request(VmBuildAction::FilesOnly);
+    let refused = build(&again).await.unwrap_err().to_string();
+    assert!(refused.contains("is already there"), "{refused}");
+
+    tokio::fs::write(host.path("file"), "").await.unwrap();
+    let mut blocked = host.request(VmBuildAction::FilesOnly);
+    blocked.image_dir = host.path("file/images").display().to_string();
+    let refused = build(&blocked).await.unwrap_err().to_string();
+    assert!(refused.starts_with("create "), "{refused}");
+}

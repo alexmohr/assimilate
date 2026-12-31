@@ -16,14 +16,10 @@ use std::{
 };
 
 use serde::Deserialize;
-use shared::{borg::CommandLine, restore::RestoreDestination};
-use tokio::io::{AsyncBufReadExt as _, BufReader};
+use shared::restore::RestoreDestination;
 
-use crate::{
-    borg::{Borg, StreamingBorg},
-    database::read_tail,
-    host_policy::RestoreRules,
-};
+use super::archive_items::Items;
+use crate::{borg::Borg, host_policy::RestoreRules};
 
 /// One `borg extract` of a restore.
 #[derive(Debug, PartialEq, Eq)]
@@ -147,45 +143,20 @@ async fn top_folders(
     borg: &Borg,
     env: &[(String, String)],
 ) -> Result<Vec<String>, String> {
-    let failed = |e: std::io::Error| format!("failed to list the archive: {e}");
-    let line = CommandLine::of(env).map_err(failed)?;
-    let archive = line.archive("", archive_name);
-    let args = line.args([
-        "list",
-        "--log-json",
-        "--json-lines",
-        "--format",
-        "{path}",
-        &archive,
-    ]);
-    let StreamingBorg {
-        mut child,
-        stdout,
-        stderr,
-    } = borg.spawn(&args, env).map_err(failed)?;
-    // An archive can hold millions of files, so the list is never kept.
-    let reading = async move {
-        let mut lines = BufReader::new(stdout).lines();
-        let mut folders = BTreeSet::new();
-        while let Some(line) = lines.next_line().await.map_err(failed)? {
-            let item: Result<ListedItem, _> = serde_json::from_str(&line);
-            let ListedItem { path } = item.map_err(|e| failed(e.into()))?;
+    let items = Items {
+        archive_name,
+        patterns: &[],
+        format: "{path}",
+    };
+    let mut folders = BTreeSet::new();
+    items
+        .for_each(borg, env, |ListedItem { path }| {
             drive_of(&path).ok_or_else(|| no_drive(&path))?;
             folders.extend(path.split('/').next().map(str::to_owned));
-        }
-        Ok::<Vec<String>, String>(folders.into_iter().collect())
-    };
-    // The first refused path ends this at once, and dropping the child stops
-    // borg, which may have hours of listing left.
-    let said = async { Ok(read_tail(stderr).await) };
-    let (folders, said) = tokio::try_join!(reading, said)?;
-    match child.wait().await.map_err(failed)?.code() {
-        Some(0 | 1) => Ok(folders),
-        code => {
-            let code = code.unwrap_or(-1);
-            Err(format!("borg list failed (exit {code}): {}", said.trim()))
-        }
-    }
+            Ok(())
+        })
+        .await?;
+    Ok(folders.into_iter().collect())
 }
 
 #[cfg(test)]

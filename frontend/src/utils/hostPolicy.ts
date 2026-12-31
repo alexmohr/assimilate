@@ -117,9 +117,12 @@ export function vmHelperLabel(status: VmHelperStatus | null | undefined): string
   return status ? VM_HELPER_LABELS[status] : 'Not reported'
 }
 
-/** Whether a restored virtual machine is built by an admin on the host, as its agent is not root. */
+/**
+ * Whether a restored virtual machine is built by an admin on the host: its agent is not root, or
+ * may only write into its staging directory.
+ */
 export function buildsVmsByHand(report: HostPolicyReport | null | undefined): boolean {
-  return report ? !report.runs_as_root : false
+  return report ? !report.runs_as_root || report.policy.restore === 'staging' : false
 }
 
 export const DESTRUCTIVE_POLICY_LABELS: Record<DestructivePolicy, string> = {

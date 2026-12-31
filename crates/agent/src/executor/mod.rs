@@ -22,6 +22,7 @@ use crate::{
     host_policy::{HostLimits, Refusals},
 };
 
+mod archive_items;
 mod archives;
 mod backup_handlers;
 mod backup_task;
@@ -40,6 +41,7 @@ mod original_places;
 mod queue;
 mod repo_handlers;
 mod restore_test;
+mod staged_restore;
 mod transport;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) use transport::setup_ssh_forward;

@@ -114,9 +114,21 @@ impl Mysql<'_> {
     /// Restores an SQL dump read from stdin into `restore`'s target. The dump
     /// drops each table before creating it again, so over the original it
     /// replaces what it holds.
+    ///
+    /// The dump comes from an archive and may hold anything, so the client
+    /// takes only SQL from it: `--binary-mode` turns its own commands off,
+    /// `system` and `\\!` among them, and no statement reads a file of the
+    /// client's.
     pub fn restore(&self, restore: &DatabaseRestore) -> Vec<String> {
         let database = restore.target_database();
-        self.run(self.client(), &[&format!("--database={database}")])
+        self.run(
+            self.client(),
+            &[
+                "--binary-mode",
+                "--local-infile=0",
+                &format!("--database={database}"),
+            ],
+        )
     }
 }
 
@@ -207,14 +219,24 @@ mod tests {
         let mariadb = server(MysqlFlavor::Mariadb);
         assert_eq!(
             client_args(&mariadb.restore(&restore)),
-            ["mariadb", "--database=wiki"]
+            [
+                "mariadb",
+                "--binary-mode",
+                "--local-infile=0",
+                "--database=wiki"
+            ]
         );
         restore.target = DatabaseRestoreTarget::NewDatabase {
             name: "wiki_restored".to_owned(),
         };
         assert_eq!(
             client_args(&mariadb.restore(&restore)),
-            ["mariadb", "--database=wiki_restored"]
+            [
+                "mariadb",
+                "--binary-mode",
+                "--local-infile=0",
+                "--database=wiki_restored"
+            ]
         );
     }
 

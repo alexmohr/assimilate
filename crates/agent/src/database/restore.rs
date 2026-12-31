@@ -11,13 +11,13 @@
 //! fails the restore before the restore client runs, so the original is
 //! never touched and a new database is dropped again.
 
-use shared::database::{DatabaseEngine, DatabaseRestore, DatabaseRestoreTarget};
+use shared::database::{DatabaseEngine, DatabaseRestore, DatabaseRestoreTarget, DumpFormat};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tracing::{info, warn};
 
 use super::{
-    CommandExec, SourceCandidate, commands::FormatMismatch, exec::ExecError, stdin::Stdin,
-    target::DumpTarget,
+    CommandExec, SourceCandidate, commands::FormatMismatch, exec::ExecError, sql_script::SqlOnly,
+    stdin::Stdin, target::DumpTarget,
 };
 
 /// Why a restore failed.
@@ -91,6 +91,13 @@ pub async fn restore_dump<E: CommandExec>(
             Some(name)
         }
         DatabaseRestoreTarget::Original => None,
+    };
+    let mut sql;
+    let dump: &mut (dyn AsyncRead + Unpin + Send) = if restore.format == DumpFormat::SqliteSql {
+        sql = SqlOnly::new(dump);
+        &mut sql
+    } else {
+        dump
     };
     // Reads the start of the dump before the restore client runs: an empty
     // one must never reach a client, which would take it for a dump of
@@ -167,11 +174,12 @@ async fn run<E: CommandExec>(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use shared::database::{DatabaseEngine, DatabaseRuntime, DatabaseSourceId, DumpFormat};
+    use shared::database::{DatabaseEngine, DatabaseRuntime, DatabaseSourceId};
 
     use super::{
         super::{
             HostExec, PodTarget, RuntimeClients,
+            docker::ContainerTarget,
             fake::{FakeExec, Script},
             host_source,
         },
@@ -587,5 +595,42 @@ mod tests {
         .unwrap();
 
         assert_eq!(*exec.inputs.lock().unwrap(), [long]);
+    }
+
+    #[tokio::test]
+    async fn a_command_in_an_sqlite_dump_never_reaches_sqlite3() {
+        let exec = FakeExec::default();
+        let candidate = SourceCandidate {
+            id: DatabaseSourceId {
+                runtime: DatabaseRuntime::Docker,
+                namespace: String::new(),
+                name: "app".to_owned(),
+            },
+            kind: shared::database::DatabaseSourceKind::Container,
+            engine: DatabaseEngine::Sqlite,
+            target: DumpTarget::Container(ContainerTarget {
+                id: "c1".to_owned(),
+                name: "app".to_owned(),
+            }),
+            user: String::new(),
+            password_env: None,
+            databases: Some(vec!["/data/app.db".to_owned()]),
+        };
+        let restore = DatabaseRestore {
+            database: "/data/app.db".to_owned(),
+            format: DumpFormat::SqliteSql,
+            ..restoring(DatabaseRestoreTarget::Original)
+        };
+        let mut dump: &[u8] = b".shell touch /tmp/owned\n";
+
+        let error = restore_dump(&exec, &candidate, &restore, &mut dump)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, RestoreError::ReadDump(_)));
+        assert!(
+            error.to_string().contains("a command for the sqlite3"),
+            "{error}"
+        );
     }
 }

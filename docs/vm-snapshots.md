@@ -192,6 +192,8 @@ Restoring happens in two stages, in the order they actually occur: borg puts the
 
 The build merges each disk's chain in the order `chain.txt` records, moves the merged image into the image directory as `<name>-<target>.<format>`, and defines the domain from the restored definition with its disk paths rewritten. A disk that was a block device, such as an LVM volume, is restored as an image file and defined as one. The definition keeps everything else the machine had, including its MAC address, and loses its UUID so libvirt issues a fresh one.
 
+The agent works on copies of the restored files in the image directory, so that needs room for the whole chain. It refuses links, images that are neither raw nor qcow2, images that read from another file, and a `chain.txt` that names anything but files in the same folder. It never replaces an image that is there: remove what an earlier build left, or use another name.
+
 !!! warning "Two machines, one MAC"
     A restored domain keeps the MAC address of the domain it came from. Starting both at once puts two machines with the same MAC on the network. Restore shut off unless the original is gone.
 
@@ -199,9 +201,9 @@ The build merges each disk's chain in the order `chain.txt` records, moves the m
 
 The second stage stands on its own, for example after a wizard was closed before it got there: it reads any directory holding a staged domain (`chain.txt`, the images and `domain.xml`), however those files got there. Restore them with the [file restore](restore.md) or from a copy you already have, then run the wizard with **Restore the files from an archive** switched off and point it at the directory.
 
-### Restore on a host whose agent is not root
+### Restore with a command on the host
 
-An agent that does not run as root puts the files back, but does not build the domain, and neither does the [helper](host-policy.md#virtual-machines-without-root): a definition can give a machine any file or disk of the host, so an admin has to look at it. The wizard restores the files to `/var/lib/assimilate/restore` and then shows the command to run on the host:
+An agent that does not run as root puts the files back, but does not build the domain, and neither does the [helper](host-policy.md#virtual-machines-without-root). Nor does a root agent whose [host policy](host-policy.md#restores-to-a-staging-folder) has `restore = "staging"`. A definition can give a machine any file or disk of the host, so an admin has to look at it. The wizard restores the files to `/var/lib/assimilate/restore` and then shows the command to run on the host:
 
 ```bash
 sudo assimilate-agent build-vm \
@@ -218,7 +220,7 @@ The command lists the disks and devices of the definition and asks before it cha
 | `--start` | Start the domain once it is defined |
 | `--yes` | Build without asking |
 
-The files belong to the agent's user, so the command copies them to where only root can write before it uses them. It refuses links, images that are neither raw nor qcow2, and images that read from another file, and never replaces an image that is there. The image directory and every folder above it must belong to root and be writable by no one else. Copying needs room for the whole chain in the image directory.
+The command checks and copies the files like the agent does. The image directory and every folder above it must belong to root and be writable by no one else.
 
 To see the command for files restored earlier, run the wizard with **Restore the files from an archive** switched off.
 

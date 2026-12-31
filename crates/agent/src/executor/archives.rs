@@ -19,7 +19,7 @@ use super::{
     FreeTaskContext, RestoreTaskParams,
     extract_tally::{ExtractTally, incomplete_because},
     original_places::{Drives, Extract},
-    send_operation_failed, send_outbound,
+    send_operation_failed, send_outbound, staged_restore,
     transport::setup_ssh_forward,
 };
 use crate::{ServerEndpoint, backup::BackupTarget, borg::Borg};
@@ -179,6 +179,19 @@ pub(super) async fn restore_files(
                 drive: None,
             }]
         };
+        for extract in &extracts {
+            let checking = staged_restore::check(
+                &rules,
+                &extract.dir,
+                (&archive_name, &extract.paths),
+                borg,
+                &env_vars,
+            );
+            timeout_at(deadline, checking)
+                .await
+                .unwrap_or_else(|_| Err("borg list timed out".to_owned()))
+                .map_err(RestoreFailure::NotRun)?;
+        }
         let mut files_restored: u64 = 0;
         let mut problems = Vec::new();
         for (index, extract) in extracts.iter().enumerate() {

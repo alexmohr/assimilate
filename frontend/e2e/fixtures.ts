@@ -652,6 +652,19 @@ export async function openSettingsSection(page: Page, label: string): Promise<Lo
   return page.getByRole('region', { name: label, exact: true })
 }
 
+/**
+ * Sends a changing request that must succeed. The server lets each user send
+ * 60 of them a minute and answers 429 past that, which a test that sends one
+ * per finding can reach. That is waited out here: a cleanup the server turned
+ * away would leave the demo changed for every test after it.
+ */
+export async function mutate(page: Page, method: 'POST' | 'DELETE', url: string): Promise<void> {
+  await expect(async () => {
+    const response = await page.request.fetch(url, { method })
+    expect(response.ok(), `${method} ${url} answered ${response.status()}`).toBe(true)
+  }).toPass({ intervals: [1_000, 5_000], timeout: 90_000 })
+}
+
 /** Saves the new notification channel on the wizard's review step and returns the server's answer. */
 export async function submitNewChannel(page: Page): Promise<Response> {
   const [created] = await Promise.all([

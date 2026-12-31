@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { expect, loginAsAdmin, test } from './fixtures'
+import { expect, loginAsAdmin, mutate, test } from './fixtures'
 
 test.describe('Dashboard widgets', () => {
   test('summary stat widgets are visible', async ({ page }) => {
@@ -34,6 +34,7 @@ test.describe('Dashboard widgets', () => {
   })
 
   test('hides NeedsAttention panel when no findings exist', async ({ page }) => {
+    test.slow() // may wait out the server's limit on changing requests, see mutate()
     await loginAsAdmin(page)
     await page.goto('/')
     await page.waitForLoadState('networkidle')
@@ -46,7 +47,7 @@ test.describe('Dashboard widgets', () => {
 
     try {
       for (const id of findingIds) {
-        await page.request.post(`/api/stats/findings/${id}/dismiss`)
+        await mutate(page, 'POST', `/api/stats/findings/${id}/dismiss`)
       }
 
       await page.goto('/')
@@ -56,7 +57,7 @@ test.describe('Dashboard widgets', () => {
     } finally {
       // Restore dismissed findings so they remain visible in the demo environment.
       for (const id of findingIds) {
-        await page.request.delete(`/api/stats/findings/${id}/dismiss`)
+        await mutate(page, 'DELETE', `/api/stats/findings/${id}/dismiss`)
       }
     }
   })
@@ -134,6 +135,7 @@ test.describe('Dashboard widgets', () => {
   // to take them out of the count, out of the button's own reason to exist,
   // and into the reviewed line - without deleting anything.
   test('marks the failures in view as reviewed and clears the failed tile', async ({ page }) => {
+    test.slow() // may wait out the server's limit on changing requests, see mutate()
     await loginAsAdmin(page)
 
     // Everything the reset is about to acknowledge, so the demo environment
@@ -174,7 +176,7 @@ test.describe('Dashboard widgets', () => {
       }
     } finally {
       for (const id of reviewedIds) {
-        await page.request.delete(`/api/stats/activity/${id}/acknowledge`)
+        await mutate(page, 'DELETE', `/api/stats/activity/${id}/acknowledge`)
       }
     }
   })

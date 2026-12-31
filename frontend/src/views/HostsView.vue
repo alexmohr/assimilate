@@ -1751,7 +1751,7 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
 
   /* The score sits over the last backup at the end of the row, which leaves the
      name the width. Both keep one width whatever they say, so they line up from
-     row to row. */
+     row to row: enough for "100%" in a wide fallback font. */
   .agents-list .list-row-main {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1765,12 +1765,12 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
   .agents-list .agents-row-protection {
     grid-area: 1 / 3;
     justify-content: center;
-    min-width: 4rem;
+    min-width: 4.75rem;
   }
 
   .agents-list .agents-row-when {
     grid-column: 3;
-    min-width: 4rem;
+    min-width: 4.75rem;
     text-align: right;
   }
 

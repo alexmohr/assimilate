@@ -14743,6 +14743,18 @@ async fn deleting_an_archive_gcs_only_its_orphaned_directory_paths(pool: PgPool)
     assert_eq!(survivors.len(), 1);
 }
 
+/// The index's files refer to its folders without a cascade, so the archives
+/// have to go first. In which order the database would delete the two depends
+/// on which foreign key was created first, which a restored dump changes.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_repository_with_an_archive_index_can_be_deleted(pool: PgPool) {
+    let repo = repo_with_one_indexed_archive(&pool).await;
+
+    db::delete_repo(&pool, repo.id).await.unwrap();
+
+    assert_eq!(index_dir_paths(&pool, repo.id).await, Vec::<String>::new());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_all_repo_archive_data_clears_the_content_index(pool: PgPool) {
     let repo = repo_with_two_archives_sharing_a_dir(&pool).await;

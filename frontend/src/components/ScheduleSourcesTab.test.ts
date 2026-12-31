@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { renderWithPlugins } from '../test-utils'
+import { getAgentDatabases } from '../api/databases'
 import { getAgentVms } from '../api/vms'
 import ScheduleSourcesTab from './ScheduleSourcesTab.vue'
 import { DEFAULT_SCHEDULE_FORM_STATE } from '../types/scheduleForm'
@@ -79,6 +80,7 @@ function rowTitles(wrapper: ReturnType<typeof mount>): string[] {
 describe('ScheduleSourcesTab', () => {
   beforeEach(() => {
     vi.mocked(getAgentVms).mockClear()
+    vi.mocked(getAgentDatabases).mockClear()
   })
 
   it("lists the same kinds of source as an agent's Sources tab, then the preview", () => {
@@ -97,12 +99,20 @@ describe('ScheduleSourcesTab', () => {
     ])
   })
 
-  it('shows only the files in Files, and asks no host for its other sources', async () => {
+  it('shows only the files in Files', async () => {
     const wrapper = mount()
     await flushPromises()
     expect(rowTitles(wrapper)).toEqual(['Files', "Run each host's backup commands"])
     expect(wrapper.find('table').exists()).toBe(false)
-    expect(getAgentVms).not.toHaveBeenCalled()
+  })
+
+  it('asks each host for its sources once, however many sections are open', async () => {
+    const wrapper = mount()
+    await wrapper.get('.accordion-tools button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAllComponents({ name: 'ScheduleSourcesPane' })).toHaveLength(4)
+    expect(getAgentVms).toHaveBeenCalledTimes(2)
+    expect(getAgentDatabases).toHaveBeenCalledTimes(2)
   })
 
   it.each([

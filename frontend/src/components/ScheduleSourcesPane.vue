@@ -16,6 +16,7 @@ import {
   useHostSources,
   type HostSourceCounts,
   type HostSourceKind,
+  type HostSources,
 } from '../composables/useHostSources'
 import { useAuthStore } from '../stores/auth'
 import { parseLines } from '../utils/validation'
@@ -45,6 +46,11 @@ const props = defineProps<{
   agents: readonly AgentRow[]
   /** The one section to show; all of them when absent. */
   section?: ScheduleSourcesSection
+  /**
+   * What the hosts have set up, when the caller shows several sections and
+   * read it once for all of them. Read here when absent.
+   */
+  hostSources?: HostSources
   /**
    * Saves the schedule once the own-files section's Save has put its values
    * into the form, and says whether that worked. Absent in the new-schedule
@@ -164,11 +170,9 @@ const targetAgents = computed(() =>
 )
 
 const auth = useAuthStore()
-const { counts, unreadable, hostsWithout } = useHostSources(
-  // The files section counts nothing, so on its own it asks the server nothing.
-  () => (props.section === 'files' ? [] : targetAgents.value),
-  { canReadDatabases: () => auth.isAdmin },
-)
+const { counts, unreadable, hostsWithout } =
+  props.hostSources ??
+  useHostSources(() => targetAgents.value, { canReadDatabases: () => auth.isAdmin })
 const hostsWithoutFiles = computed(() =>
   form.value.files_mode === 'host' ? hostsWithoutPaths(targetAgents.value) : [],
 )

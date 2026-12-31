@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/AuditLogView.vue"],
-  "fingerprint": "a3f71369af12f80045482317d69976182fbd04b48f4726f28db3bc6bcc0d3c63"
+  "fingerprint": "f1837840d915122f762d1ebdec2a61da05f759cafe7c46466d9f7e69de74bd06"
 }

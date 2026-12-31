@@ -702,6 +702,23 @@ mod tests {
             }
         }
 
+        /// Lets the server wake the dependency, waiting a second for it.
+        async fn wake_for_a_second(&self, dependency_id: i64) {
+            crate::test_support::update_dependency_host_power(
+                self.pool(),
+                dependency_id,
+                &crate::test_support::DependencyPowerPatch {
+                    repo_host_id: None,
+                    wake_enabled: true,
+                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
+                    wake_broadcast_address: Some("127.0.0.1"),
+                    wake_timeout_seconds: 1,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
         /// A dependency on `127.0.0.1:port`, required by this target and
         /// marked as not always online when `intermittent`.
         pub(super) async fn require(
@@ -1018,19 +1035,7 @@ mod tests {
     async fn a_schedule_that_disables_waking_does_not_wake_a_dependency(pool: sqlx::PgPool) {
         let fx = Fixture::new(pool, "wake-disabled").await;
         let down = fx.require("nas-wake-off", CLOSED_PORT, false).await;
-        crate::test_support::update_dependency_host_power(
-            fx.pool(),
-            down.id,
-            &crate::test_support::DependencyPowerPatch {
-                repo_host_id: None,
-                wake_enabled: true,
-                wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                wake_broadcast_address: Some("127.0.0.1"),
-                wake_timeout_seconds: 1,
-            },
-        )
-        .await
-        .unwrap();
+        fx.wake_for_a_second(down.id).await;
 
         let outcome = check(
             fx.ctx(),
@@ -1055,19 +1060,7 @@ mod tests {
     async fn a_dependency_that_stays_silent_after_a_wake_decides_the_run(pool: sqlx::PgPool) {
         let fx = Fixture::new(pool, "wake-silent").await;
         let down = fx.require("nas-silent", CLOSED_PORT, false).await;
-        crate::test_support::update_dependency_host_power(
-            fx.pool(),
-            down.id,
-            &crate::test_support::DependencyPowerPatch {
-                repo_host_id: None,
-                wake_enabled: true,
-                wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                wake_broadcast_address: Some("127.0.0.1"),
-                wake_timeout_seconds: 1,
-            },
-        )
-        .await
-        .unwrap();
+        fx.wake_for_a_second(down.id).await;
 
         let outcome = check(
             fx.ctx(),

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use futures_util::future::join_all;
 use shared::{
     responses::{DashboardDestinationResponse, DashboardFindingResponse},
     server_backup::{
@@ -15,7 +16,7 @@ use shared::{
     types::{DeploymentMode, FindingKind, FindingSeverity, FindingStatus},
 };
 
-use super::kit;
+use super::{kit, quota};
 use crate::{
     AppState,
     api::stats::run_deadline_after,
@@ -217,7 +218,12 @@ pub async fn findings<S: std::hash::BuildHasher + Sync>(
         .collect())
 }
 
-fn repo_response(row: DestinationRow) -> ServerBackupRepoResponse {
+async fn repo_response(state: &AppState, row: DestinationRow) -> ServerBackupRepoResponse {
+    let over_quota = if row.selected {
+        quota::block(state, row.repo_id).await
+    } else {
+        None
+    };
     ServerBackupRepoResponse {
         repo_id: row.repo_id,
         name: row.name,
@@ -227,6 +233,7 @@ fn repo_response(row: DestinationRow) -> ServerBackupRepoResponse {
         shared_with: row.shared_with,
         append_only: row.append_only,
         last_success_at: row.last_success_at,
+        over_quota,
     }
 }
 
@@ -271,7 +278,12 @@ pub async fn response(state: &AppState) -> Result<ServerBackupResponse, ApiError
             state: assessment.kit,
             exported_at: settings.kit_exported_at,
         },
-        repos: destinations.into_iter().map(repo_response).collect(),
+        repos: join_all(
+            destinations
+                .into_iter()
+                .map(|row| repo_response(state, row)),
+        )
+        .await,
         runs: runs.into_iter().map(run_response).collect(),
     })
 }

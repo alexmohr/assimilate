@@ -6,6 +6,7 @@
 
 use serde::Serialize;
 use shared::{
+    borg::CommandLine,
     protocol::RepoOpKind,
     provider::HostProvider,
     time::Timestamp,
@@ -488,6 +489,39 @@ pub async fn update_repo_info_stats(
     Ok(())
 }
 
+/// Stores the sizes in `stats`, and leaves the archive count alone.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn update_repo_sizes(
+    pool: &PgPool,
+    repo_id: i64,
+    stats: &RepoInfoStats,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        r#"INSERT INTO repo_stats
+               (repo_id, original_size, compressed_size, deduplicated_size, total_chunks,
+                unique_chunks, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW())
+           ON CONFLICT (repo_id) DO UPDATE
+           SET (original_size, compressed_size, deduplicated_size, total_chunks, unique_chunks,
+                updated_at) =
+               (EXCLUDED.original_size, EXCLUDED.compressed_size, EXCLUDED.deduplicated_size,
+                EXCLUDED.total_chunks, EXCLUDED.unique_chunks, EXCLUDED.updated_at)"#,
+        repo_id,
+        stats.original_size,
+        stats.compressed_size,
+        stats.deduplicated_size,
+        stats.total_chunks,
+        stats.unique_chunks,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
@@ -742,6 +776,26 @@ async fn insert_repo_row(
     .map_err(ApiError::Database)?;
 
     Ok((repo_id, repo_host_id))
+}
+
+/// The borg version of repository `repo_id`.
+///
+/// # Errors
+///
+/// Returns [`ApiError::NotFound`] if there is no such repository, or
+/// [`ApiError::Database`] if the query fails.
+pub async fn get_repo_borg_version(
+    executor: impl sqlx::PgExecutor<'_>,
+    repo_id: i64,
+) -> Result<CommandLine, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT encryption AS \"encryption: BorgEncryption\" FROM repos WHERE id = $1",
+        repo_id,
+    )
+    .fetch_optional(executor)
+    .await?
+    .map(BorgEncryption::borg_version)
+    .ok_or_else(|| ApiError::NotFound(format!("repo {repo_id} not found")))
 }
 
 /// Whether a repository with `repo_id` exists.

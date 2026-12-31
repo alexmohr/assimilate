@@ -478,6 +478,14 @@ test.describe('signed in', () => {
     const pool = page.locator('.list-group').filter({ has: page.locator('.pool-track') })
     await shotOf(pool.first(), 'repositories-host-quota')
 
+    // Creating a borg 2 repository; the dialog is never submitted.
+    await page.getByRole('button', { name: 'New', exact: true }).click()
+    const newRepository = page.getByRole('dialog', { name: 'Create Repository' })
+    await newRepository.getByLabel('Borg version').selectOption('2')
+    await newRepository.getByText('Compression', { exact: true }).scrollIntoViewIfNeeded()
+    await shot(page, 'repo-create-borg2')
+    await page.keyboard.press('Escape')
+
     const hourly = await seededIdByName(page, '/api/repos', 'database-hourly')
     await visit(page, `/repos/${hourly}`)
     await shot(page, 'repo-detail')
@@ -791,6 +799,7 @@ test.describe('signed in', () => {
       ['/activity', 'activity'],
       ['/audit-log', 'audit-log'],
       ['/excludes', 'excludes'],
+      ['/locations', 'locations'],
       ['/tunnels', 'tunnels'],
       ['/users', 'users'],
       ['/admin/groups', 'groups'],

@@ -86,7 +86,7 @@ fi
 echo "==> Cleaning up existing demo data (idempotent re-run)..."
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg <<'SQL' > /dev/null 2>&1
 DELETE FROM append_only_logins WHERE ssh_user IN ('borg-ao','borg-media');
-DELETE FROM repos WHERE name IN ('vault-offsite','vault-media','server-self-backup');
+DELETE FROM repos WHERE name IN ('vault-offsite','vault-media','server-self-backup','trial-borg2');
 DELETE FROM backup_reports WHERE agent_id IN (SELECT id FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod'));
 DELETE FROM schedules WHERE id IN (SELECT st.schedule_id FROM schedule_targets st JOIN agents c ON c.id = st.agent_id WHERE c.hostname IN ('web-server-01','db-server-01','media-store-01'));
 DELETE FROM schedules WHERE name IN ('Stale nightly report', 'Edge proxy, two offsite copies');
@@ -98,6 +98,8 @@ DELETE FROM agent_hostname_patterns WHERE agent_id IN (SELECT id FROM agents WHE
 DELETE FROM agents WHERE hostname IN ('web-server-01','db-server-01','media-store-01','old-webserver','legacy-db-prod','unassigned-01','offline-due-01','disabled-only-01','stale-report-01','auto-disabled-01','edge-proxy','laptop-01','win-files-01');
 DELETE FROM repo_quotas WHERE repo_id IN (SELECT id FROM repos WHERE name IN ('server-daily','database-hourly','media-weekly','stale-report-repo','offsite-imported','offsite-hetzner'));
 DELETE FROM server_quotas WHERE ssh_host = 'localhost';
+UPDATE machines SET location_id = NULL;
+DELETE FROM locations;
 DELETE FROM archive_tags WHERE repo_id IN (SELECT id FROM repos WHERE name IN ('server-daily','database-hourly','media-weekly','stale-report-repo','offsite-imported','offsite-hetzner'));
 DELETE FROM notification_rules;
 DELETE FROM notification_channels;
@@ -537,6 +539,22 @@ api PUT "/api/machines/$WEB01_MACHINE_ID/power" '{
     "wake_timeout_seconds": 180,
     "shutdown_after_backup": true
 }' > /dev/null
+
+# The admin's list of locations (docs/locations.md). Both hosts that store the
+# demo's repositories are in the office, so what web-server-01 in Frankfurt
+# backs up to them is offsite. Every other machine has no location, for the
+# hosts whose protection score cannot tell, and nothing is at home, for a
+# location that can be deleted.
+echo "==> Configuring locations..."
+OFFICE_ID=$(api POST "/api/locations" '{"name": "Office"}' | jq -r '.id')
+FRANKFURT_ID=$(api POST "/api/locations" '{"name": "Frankfurt"}' | jq -r '.id')
+api POST "/api/locations" '{"name": "Home"}' > /dev/null
+DEMO_REPO_HOST_ID=$(api GET "/api/repos/$REPO_DAILY_ID" | jq -r '.repo_host.id')
+DEMO_MACHINE_ID=$(api GET "/api/repo-hosts/$DEMO_REPO_HOST_ID" | jq -r '.machine_id')
+for OFFICE_MACHINE_ID in "$DEMO_MACHINE_ID" "$LOCALHOST_MACHINE_ID"; do
+    api PUT "/api/machines/$OFFICE_MACHINE_ID/location" "{\"location_id\": $OFFICE_ID}" > /dev/null
+done
+api PUT "/api/machines/$WEB01_MACHINE_ID/location" "{\"location_id\": $FRANKFURT_ID}" > /dev/null
 
 # db-server-01 stands in for a virtualization host: staging enabled, a
 # per-domain budget, and the domains a scan would have reported. The rows are
@@ -2921,6 +2939,15 @@ SERVER_REPO_ID=$(api POST "/api/repos" "{
     \"passphrase\": \"demo-passphrase-123\",
     \"compression\": \"zstd,3\"
 }" | jq -r '.id')
+# docs/server-backup.md#storage-quotas. With a quota, the server measures the
+# repository after its own backup.
+api PUT "/api/repos/$SERVER_REPO_ID/quota" '{
+    "warn_bytes": 8589934592,
+    "critical_bytes": 10737418240,
+    "warn_action": "notify_only",
+    "critical_action": "block_backups",
+    "enabled": true
+}' > /dev/null
 # The backup waits in the repository's queue until its first sync is over.
 api PUT /api/server-backup "{
     \"enabled\": true,
@@ -2938,6 +2965,12 @@ for _attempt in $(seq 1 60); do
 done
 if [ "$(echo "$SERVER_BACKUP" | jq -r '.health')" != "current" ]; then
     echo "expected the server to be backed up, the server said: $SERVER_BACKUP" >&2
+    exit 1
+fi
+MEASURED=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
+    "SELECT deduplicated_size > 0 FROM repo_stats WHERE repo_id = $SERVER_REPO_ID")
+if [ "$MEASURED" != "t" ]; then
+    echo "expected the server backup to be measured for its repository's quota" >&2
     exit 1
 fi
 api POST /api/server-backup/recovery-kit '{"passphrase": "demo-recovery-passphrase"}' > /dev/null
@@ -3021,5 +3054,24 @@ INSERT INTO repo_copy_archives (repo_id, archive_id, archive_name)
 SELECT c.repo_id, md5(n::text) || md5('demo' || n), 'database-hourly-' || n
 FROM repo_copies c, generate_series(1, 24) AS n;
 SQL
+
+echo "==> Creating a borg 2 repository..."
+# docs/borg-2.md. Created by the server with the image's borg2, over SSH like
+# any other. It stays empty, and no schedule writes to it.
+rm -rf /backup/repos/trial-borg2
+api POST /api/repos/init '{
+    "name": "trial-borg2",
+    "repo_path": "/backup/repos/trial-borg2",
+    "ssh_user": "borg",
+    "ssh_host": "demo",
+    "ssh_port": 22,
+    "passphrase": "demo-passphrase-123",
+    "encryption": "aes256-ocb",
+    "compression": "lz4"
+}' > /dev/null
+api GET /api/repos | jq -e '.[] | select(.name == "trial-borg2") | .borg_version == "2"' > /dev/null || {
+    echo "ERROR: trial-borg2 should be a borg 2 repository" >&2
+    exit 1
+}
 
 echo "==> Demo data seeded successfully."

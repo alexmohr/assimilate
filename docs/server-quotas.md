@@ -34,6 +34,8 @@ The thresholds follow the same rules as a [repository quota's](quotas.md#quota-o
 | `block_backups` | Disable every schedule that writes to any repository on this host, whether as its primary target or as a further copy, in addition to notifying |
 | `disable_schedule` | Disable only the schedule whose backup triggered the breach, in addition to notifying |
 
+The [server's backup of itself](server-backup.md#storage-quotas) counts too. While the host is over a threshold whose action is `block_backups` or `disable_schedule`, server backups skip every repository on it.
+
 As with repository quotas, disabling a schedule immediately pushes an updated configuration to its assigned agents, and a disabled schedule can be re-enabled from the [Scheduling](scheduling.md) page.
 
 ## Enforcement Flow
@@ -55,7 +57,7 @@ flowchart TD
     CritAction --> CDisable["disable_schedule: disable triggering schedule only"]
 ```
 
-Combined usage is read from each repository's authoritative `borg info` statistics, except for the repository that just backed up, whose size is the one its agent reported. As with [repository quotas](quotas.md#whose-numbers-count), an agent's figure alone only reaches the schedules that agent runs: `block_backups` disables every schedule on the host only once the host's measured total agrees there is a breach, and until then disables the reporting host's schedules on it.
+Combined usage is read from each repository's authoritative `borg info` statistics, except for the repository that just backed up, whose size is the one its agent reported, or the one the server measured after its own backup. As with [repository quotas](quotas.md#whose-numbers-count), an agent's figure alone only reaches the schedules that agent runs: `block_backups` disables every schedule on the host only once the host's measured total agrees there is a breach, and until then disables the reporting host's schedules on it.
 
 ## Removing a Host Quota
 

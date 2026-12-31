@@ -75,7 +75,8 @@ pub async fn assemble_config(
 }
 
 /// The message that brings `agent_id` its config, with the server's settings
-/// that apply to every backup.
+/// that apply to every backup. [`crate::borg_2::config_message`] leaves out
+/// what the agent has no borg for.
 ///
 /// # Errors
 ///
@@ -307,7 +308,7 @@ async fn build_repo_config(
         accept_relocation: repo.relocation_pending,
         append_only,
         rollback,
-        remote_borg: repo.provider.defaults().remote_borg,
+        remote_borg: repo.provider.remote_borg(repo.encryption.borg_version()),
         borg_stall_timeout_secs: Some(stall_timeout_secs),
         incomplete_archives,
         schedules,
@@ -316,7 +317,13 @@ async fn build_repo_config(
 
 /// Push the assembled config to a single agent via its WebSocket connection.
 pub async fn push_config_to_agent(state: &AppState, agent_id: i64) {
-    match config_message(&state.pool, &state.encryption_key, agent_id).await {
+    let message = crate::borg_2::config_message(
+        &state.pool,
+        &state.registry,
+        &state.encryption_key,
+        agent_id,
+    );
+    match message.await {
         Ok(msg) => {
             if let Err(e) = state.registry.send_to(agent_id, msg).await {
                 tracing::debug!(

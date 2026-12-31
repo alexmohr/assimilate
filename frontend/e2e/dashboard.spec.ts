@@ -18,24 +18,34 @@ async function openWithRoutedSocket(page: Page): Promise<WebSocketRoute[]> {
   return sockets
 }
 
-async function sendLogLine(
+// Sends an event about the running backup of web-server-01 into server-daily.
+async function sendBackupEvent(
   page: Page,
   sockets: WebSocketRoute[],
-  line: Record<string, unknown>,
+  type: 'BackupLog' | 'DatabaseDump',
+  fields: Record<string, unknown>,
 ): Promise<void> {
   const agentId = await seededAgentId(page, 'web-server-01')
   sockets[sockets.length - 1].send(
     JSON.stringify({
-      type: 'BackupLog',
+      type,
       payload: {
         hostname: 'web-server-01',
         agent_id: agentId,
         repo_id: 1,
         schedule_id: 1,
-        line: JSON.stringify(line),
+        ...fields,
       },
     }),
   )
+}
+
+async function sendLogLine(
+  page: Page,
+  sockets: WebSocketRoute[],
+  line: Record<string, unknown>,
+): Promise<void> {
+  await sendBackupEvent(page, sockets, 'BackupLog', { line: JSON.stringify(line) })
 }
 
 test.describe('Dashboard — Backups In Progress panel', () => {
@@ -152,5 +162,29 @@ test.describe('Dashboard — Backups In Progress panel', () => {
 
     await expect(item.locator('.active-backup-progress-script')).toHaveText(line)
     await expect(item.locator('.active-backup-progress-pending')).toHaveCount(0)
+  })
+
+  test('names the database dump while one runs', async ({ page }) => {
+    await mockRunningBackupOperation(page)
+    const sockets = await openWithRoutedSocket(page)
+
+    const item = page.locator('.active-backup-item', { hasText: 'server-daily' }).first()
+    await expect(item.locator('.active-backup-progress-pending')).toBeVisible()
+    await expect.poll(() => sockets.length).toBeGreaterThan(0)
+
+    const dump = {
+      source: { runtime: 'docker', namespace: '', name: 'influxdb' },
+      database: 'instance',
+      phase: 'preparing',
+      elapsed_secs: 2160,
+      bytes: 0,
+    }
+    await sendBackupEvent(page, sockets, 'DatabaseDump', { dump })
+    await expect(item.locator('.active-backup-progress')).toContainText(
+      /Dumping\s*influxdb \/ instance, preparing for 36m/,
+    )
+
+    await sendBackupEvent(page, sockets, 'DatabaseDump', { dump: { ...dump, phase: 'finished' } })
+    await expect(item.locator('.active-backup-progress-pending')).toBeVisible()
   })
 })

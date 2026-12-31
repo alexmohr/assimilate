@@ -16,7 +16,11 @@ use super::{
     helpers::attachment_disposition,
     permissions::check_repo_permission,
 };
-use crate::{AppState, borg::Borg, error::ApiError};
+use crate::{
+    AppState,
+    borg::{Borg, command_line},
+    error::ApiError,
+};
 
 /// Query parameters for archive export.
 #[derive(Debug, Deserialize)]
@@ -78,7 +82,7 @@ pub async fn export_archive(
     let read = state.archive_reads.admit(auth.user_id, repo_id)?;
 
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let repo_archive = command_line(&env).archive(&borg_repo, &archive_name);
 
     let positional: &[String] = match export_path {
         Some(ref p) => std::slice::from_ref(p),

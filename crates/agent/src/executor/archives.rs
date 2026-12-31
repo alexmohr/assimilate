@@ -4,7 +4,10 @@
 use std::time::Duration;
 
 use shared::{
-    borg::item_metadata, protocol::AgentToServer, restore::RestoreDestination, types::RepoId,
+    borg::{CommandLine, item_metadata},
+    protocol::AgentToServer,
+    restore::RestoreDestination,
+    types::RepoId,
 };
 use tokio::{
     sync::mpsc,
@@ -204,7 +207,10 @@ async fn run_extract(
     env_vars: &[(String, String)],
     deadline: Instant,
 ) -> Result<ExtractTally, RestoreFailure> {
-    let mut args = restore_args(archive_name, &extract.paths);
+    let not_run =
+        |e: std::io::Error| RestoreFailure::NotRun(format!("failed to execute borg: {e}"));
+    let line = CommandLine::of(env_vars).map_err(not_run)?;
+    let mut args = restore_args_for(line, archive_name, &extract.paths);
     // Makes borg name each item it extracts, for the restore's count.
     args.insert(1, "--list".to_owned());
     let mut extracted = ExtractTally::default();
@@ -212,7 +218,8 @@ async fn run_extract(
         args.insert(2, "--strip-components=1".to_owned());
         extracted = ExtractTally::without_first_folder();
     }
-    let mut extracted = extracted.asked_for(&extract.paths);
+    let mut extracted = extracted.asked_for(&extract.paths).listed_by(line);
+    let args = line.args(args);
 
     let path_count = extract.paths.len();
     let destination = extract.dir.display();
@@ -230,7 +237,7 @@ async fn run_extract(
     let output = timeout_at(deadline, running)
         .await
         .map_err(|_| RestoreFailure::NotRun("borg extract timed out".to_owned()))?
-        .map_err(|e| RestoreFailure::NotRun(format!("failed to execute borg: {e}")))?;
+        .map_err(not_run)?;
 
     let exit_code = output.status.code().unwrap_or(-1);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -271,9 +278,19 @@ fn restore_ended(
     }
 }
 
+#[cfg(test)]
 pub(super) fn restore_args(archive_name: &str, paths: &[String]) -> Vec<String> {
-    let archive_spec = format!("::{archive_name}");
-    Borg::args_with_positional(&["extract", "--log-json", &archive_spec], paths)
+    restore_args_for(CommandLine::V1, archive_name, paths)
+}
+
+fn restore_args_for(line: CommandLine, archive_name: &str, paths: &[String]) -> Vec<String> {
+    let archive_spec = line.archive("", archive_name);
+    let flags = [
+        ["extract", "--log-json"].as_slice(),
+        line.into_used_folder(),
+        &[&archive_spec],
+    ];
+    Borg::args_with_positional(&flags.concat(), paths)
 }
 
 pub(super) async fn run_delete_archives_task(
@@ -291,13 +308,13 @@ pub(super) async fn run_delete_archives_task(
     let mut deleted_count: u32 = 0;
 
     for archive_name in &archive_names {
-        let args = vec![
+        let args = target.borg().args([
             "delete".to_owned(),
             "--lock-wait".to_owned(),
             "600".to_owned(),
             "--".to_owned(),
-            format!("::{archive_name}"),
-        ];
+            target.borg().archive("", archive_name),
+        ]);
 
         info!(archive = %archive_name, "running borg delete");
 

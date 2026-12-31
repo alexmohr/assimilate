@@ -15,7 +15,8 @@ use super::{
     permissions::check_repo_permission,
 };
 use crate::{
-    AppState, api::archives::get_repo_env, archive_index::read_borg_lines, error::ApiError,
+    AppState, api::archives::get_repo_env, archive_index::read_borg_lines, borg::command_line,
+    error::ApiError,
 };
 
 const DIFF_TIMEOUT: Duration = Duration::from_mins(1);
@@ -205,17 +206,18 @@ pub async fn diff_archives(
     let read = state.archive_reads.admit(auth.user_id, repo_id)?;
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
 
-    let repo_archive1 = format!("{borg_repo}::{}", query.archive1);
+    let line = command_line(&env);
+    let [archive1, archive2] = line.two_archives(&borg_repo, &query.archive1, &query.archive2);
 
-    let args = [
+    let args = line.args([
         "diff",
         "--json-lines",
         "--lock-wait",
         LOCK_WAIT_SECS,
         "--",
-        repo_archive1.as_str(),
-        query.archive2.as_str(),
-    ];
+        archive1.as_str(),
+        archive2.as_str(),
+    ]);
     let mut changes = FirstChanges::new(offset.saturating_add(limit));
     let diff = read.scope(read_borg_lines(
         &args,

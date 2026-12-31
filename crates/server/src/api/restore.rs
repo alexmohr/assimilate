@@ -19,7 +19,13 @@ use super::{
     helpers::attachment_disposition,
     permissions::check_repo_permission,
 };
-use crate::{AppState, borg::Borg, db, error::ApiError, restore_runs};
+use crate::{
+    AppState,
+    borg::{Borg, command_line},
+    db,
+    error::ApiError,
+    restore_runs,
+};
 
 /// Request payload for downloading files from an archive.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -104,7 +110,7 @@ pub async fn download_files(
     let read = state.archive_reads.admit(auth.user_id, repo_id)?;
 
     let (borg_repo, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let repo_archive = command_line(&env).archive(&borg_repo, &archive_name);
     // Built before borg starts, from a name the caller supplies.
     let disposition = attachment_disposition(&format!("{archive_name}.tar.lz4"));
 

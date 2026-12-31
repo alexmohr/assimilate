@@ -12,6 +12,7 @@ pub mod bundle;
 pub mod guard;
 pub mod kit;
 pub mod pg;
+mod quota;
 pub mod recover;
 mod slot;
 pub mod status;
@@ -41,6 +42,9 @@ use crate::{
     error::ApiError,
     notifications::{self, EventType, NotificationEvent},
 };
+
+/// What notifications call the server where they name an agent's host.
+const HOSTNAME: &str = "Assimilate server";
 
 /// How long borg waits for the repository lock before giving up.
 const LOCK_WAIT_SECS: &str = "600";
@@ -159,6 +163,14 @@ async fn run(state: &AppState, actor: &str, handle: &RunHandle) {
             }
         };
         finish(state, &run, &result, actor).await;
+        match result.outcome {
+            ServerBackupOutcome::Ok | ServerBackupOutcome::Warning => {
+                // Boxed, as is the measuring: both would make every run's
+                // future large.
+                Box::pin(quota::act_on_breaches(state, &run.destination)).await;
+            }
+            ServerBackupOutcome::Failed | ServerBackupOutcome::Cancelled => {}
+        }
     }
 }
 
@@ -197,6 +209,9 @@ async fn back_up_into(
     // was chosen.
     if let Some(refusal) = ServerBackupRefusal::of(destination.encryption) {
         return failed(refusal);
+    }
+    if let Some(block) = quota::block(state, repo_id).await {
+        return failed(format!("skipped: {block}"));
     }
     let op = state
         .repo_op_tracker
@@ -280,6 +295,7 @@ async fn write_archive(
     } else {
         prune(&borg, settings, &url, &env).await
     };
+    Box::pin(quota::measure(state, repo_id, &url, &env)).await;
     Ok(RunResult {
         outcome: if pruned.is_ok() {
             ServerBackupOutcome::Ok
@@ -385,7 +401,7 @@ async fn finish(state: &AppState, run: &Run, result: &RunResult, actor: &str) {
 fn notification(run: &Run, result: &RunResult, event_type: EventType) -> NotificationEvent {
     NotificationEvent {
         event_type,
-        hostname: "Assimilate server".to_owned(),
+        hostname: HOSTNAME.to_owned(),
         repo_name: run.destination.name.clone(),
         status: result.outcome.to_string(),
         error_message: result

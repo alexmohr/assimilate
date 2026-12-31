@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use shared::{
     borg::{
-        Keep,
+        CommandLine, Keep,
         log_json::{
             BorgLogLevel, BorgLogLine, BorgLogRecordType, BorgMsgId, keep_unless_progress,
             parse_diagnostics, stderr_lines, truncate_chars,
@@ -17,7 +17,16 @@ use tracing::{info, warn};
 
 use super::{BackupError, ParsedStats};
 
+#[cfg(test)]
 pub(super) fn parse_json_stats(stdout: &[u8]) -> Result<ParsedStats, BackupError> {
+    parse_json_stats_of(CommandLine::V1, stdout)
+}
+
+/// The statistics the `borg create --json` of `line` printed.
+pub(super) fn parse_json_stats_of(
+    line: CommandLine,
+    stdout: &[u8],
+) -> Result<ParsedStats, BackupError> {
     let output = String::from_utf8_lossy(stdout);
     let json: serde_json::Value = serde_json::from_str(output.trim())
         .map_err(|e| BackupError::StatsParse(format!("invalid JSON: {e}")))?;
@@ -35,6 +44,11 @@ pub(super) fn parse_json_stats(stdout: &[u8]) -> Result<ParsedStats, BackupError
     let compressed_size = stats
         .get("compressed_size")
         .and_then(serde_json::Value::as_i64)
+        .or(match line {
+            CommandLine::V1 => None,
+            // Borg 2 does not tell it.
+            CommandLine::V2 => Some(0),
+        })
         .ok_or_else(|| BackupError::StatsParse("missing compressed_size".to_owned()))?;
 
     let deduplicated_size = stats
@@ -284,11 +298,22 @@ const DAMAGED_FILE: [&str; 3] = [
     ": Size inconsistency detected: ",
 ];
 
+/// How such a line of borg 2 ends, after how many parts of the file are lost.
+const DAMAGED_FILE_2: &str =
+    " chunk(s) missing or corrupted in the repository, replaced by all-zero data";
+
+/// The path of the damaged file `line` of borg 2's stderr names, if it is one.
+fn damaged_by_borg_2(line: &str) -> Option<&str> {
+    let (path, chunks) = line.strip_suffix(DAMAGED_FILE_2)?.rsplit_once(": ")?;
+    chunks.bytes().all(|c| c.is_ascii_digit()).then_some(path)
+}
+
 /// Whether `reason`, what borg's warning says after an extracted file's path,
 /// means that data of the file is lost. Anything else, such as an owner it
 /// could not set, is no fault of the archive.
 pub(crate) fn is_damage(reason: &str) -> bool {
     DAMAGED_FILE.iter().any(|told| reason.starts_with(told))
+        || damaged_by_borg_2(reason).is_some_and(str::is_empty)
 }
 
 /// Why the verification of `archive` fails whose `borg extract`, run without
@@ -297,7 +322,10 @@ pub(super) fn describe_damage(archive: &str, stderr: &str) -> String {
     let damaged: Vec<String> = stderr_lines(stderr)
         .filter_map(|line| {
             let path = |told: &&str| line.rsplit_once(told).map(|(path, _)| path.to_owned());
-            DAMAGED_FILE.iter().find_map(path)
+            DAMAGED_FILE
+                .iter()
+                .find_map(path)
+                .or_else(|| damaged_by_borg_2(line).map(str::to_owned))
         })
         .collect();
     if damaged.is_empty() {

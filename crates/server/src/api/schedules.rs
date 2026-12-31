@@ -10,6 +10,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use shared::{
+    borg::Borg1Feature,
     hooks::{HookCommand, MAX_HOOK_COMMAND_TIMEOUT_SECONDS},
     responses::{
         CatchUpSourceResponse, CronPreviewResponse, DeleteFailedReportsResponse,
@@ -803,6 +804,9 @@ pub async fn create_schedule(
         }
     }
 
+    let written_to: Vec<i64> = repo_targets.iter().map(|(repo_id, _)| *repo_id).collect();
+    check_bandwidth_limit(&state.pool, settings.rate_limit_kbps, written_to).await?;
+
     let on_failure = req.on_failure.unwrap_or_default();
     let (pre_backup_commands, post_backup_commands) = settings.new_hook_commands()?;
     let hook_timeout_seconds =
@@ -1140,7 +1144,9 @@ pub async fn update_schedule(
     check_cron_expression(&req.cron_expression)?;
     validate_per_agent_commands(req.commands_per_agent.as_deref())?;
     let values = resolve_effective_schedule_values(&req, &existing)?;
-    updated_schedule_params(&req, &existing, &values)?;
+    let params = updated_schedule_params(&req, &existing, &values)?;
+    let written_to = resulting_repo_targets(&target_plan, existing.repo_id);
+    check_bandwidth_limit(&state.pool, params.rate_limit_kbps, written_to).await?;
     ensure_updated_backup_sources_available(&state, &req, &existing).await?;
     let enabled = req.enabled.unwrap_or(existing.enabled);
     // Re-checking reachability on every save - a rename, a retention tweak, a
@@ -1539,6 +1545,22 @@ async fn check_ssh_reachability(pool: &PgPool, repo_id: i64) -> Result<(), ApiEr
                 .unwrap_or_else(|| "unknown error".to_string())
         )))
     }
+}
+
+/// Refuses a bandwidth limit for a schedule that writes to a borg 2
+/// repository. A limit of 0 is none.
+async fn check_bandwidth_limit<T: Default + PartialOrd>(
+    pool: &PgPool,
+    rate_limit_kbps: Option<T>,
+    repo_ids: Vec<i64>,
+) -> Result<(), ApiError> {
+    if rate_limit_kbps.is_none_or(|kbps| kbps <= T::default()) {
+        return Ok(());
+    }
+    for repo_id in repo_ids {
+        crate::borg_2::check_feature(pool, repo_id, Borg1Feature::BandwidthLimit).await?;
+    }
+    Ok(())
 }
 
 fn convert_rate_limit(rate_limit_kbps: Option<u32>) -> Result<Option<i32>, ApiError> {

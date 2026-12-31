@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO repo_hosts (ssh_host, ssh_port) VALUES ('store.lan', 22) RETURNING machine_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "machine_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_hosts",
+            "name": "machine_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "02e978157fead2d95e8cf623b8e8cb42c0c70dcba5f5c4a0490eee0e665d91ec"
+}

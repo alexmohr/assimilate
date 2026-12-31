@@ -60,39 +60,59 @@ pub(super) fn second_copy(copies: &[&TargetRow]) -> Verdict {
     )
 }
 
-/// Whether a copy is in another location than its host. Only a hosting provider
-/// and S3 storage say so for certain, the latter because the server refuses
-/// private addresses: another machine may well stand on the same shelf.
+/// Whether a copy is in another location than its host. S3 storage is, because
+/// the server refuses private addresses. Where the locations of both machines
+/// are known, they decide, a hosting provider's machine included: a rented
+/// server may stand beside the storage it backs up to. Without them only a
+/// provider counts: another machine may well stand on the same shelf.
 pub(super) fn offsite(copy: &TargetRow) -> Verdict {
     let repo = &copy.repo_name;
     if copy.s3_copy_current == Some(true) {
         return Verdict::Met("S3 storage keeps a copy".to_owned());
     }
     if copy.repo_machine_id == copy.host_machine_id {
-        return if copy.s3_copy_current == Some(false) {
-            Verdict::Missing(
-                format!("The offsite copy of {repo} failed or is behind"),
-                ProtectionFix::RepositoryOffsiteCopy {
-                    repo_id: copy.repo_id,
-                },
-            )
-        } else {
-            Verdict::Missing(
-                format!("{repo} is on the machine it backs up"),
-                ProtectionFix::ScheduleTargets {
-                    schedule_id: copy.schedule_id,
-                },
-            )
-        };
+        return onsite(copy, format!("{repo} is on the machine it backs up"));
     }
-    match copy.provider {
-        HostProvider::Hetzner | HostProvider::RsyncNet | HostProvider::Borgbase => {
+    match (&copy.repo_location, &copy.host_location, copy.provider) {
+        (Some(there), Some(here), _) if there == here => onsite(
+            copy,
+            format!("{repo} is in the same location as this host: {here}"),
+        ),
+        (Some(there), Some(here), _) => {
+            Verdict::Met(format!("{repo} is in {there}, this host is in {here}"))
+        }
+        (_, _, HostProvider::Hetzner | HostProvider::RsyncNet | HostProvider::Borgbase) => {
             Verdict::Met("A hosting provider keeps a copy".to_owned())
         }
-        HostProvider::Generic => Verdict::Unknown(format!(
-            "{repo} is on another machine, but the server cannot tell where that one is"
+        (None, Some(_), HostProvider::Generic) => {
+            Verdict::Unknown(format!("The machine {repo} is on has no location set"))
+        }
+        (Some(_), None, HostProvider::Generic) => {
+            Verdict::Unknown("This host has no location set".to_owned())
+        }
+        (None, None, HostProvider::Generic) => Verdict::Unknown(format!(
+            "Neither this host nor the machine {repo} is on has a location set"
         )),
     }
+}
+
+/// A copy that would be lost along with its host, because of `reason`. Where
+/// S3 storage was to keep another one, that is what to fix.
+fn onsite(copy: &TargetRow, reason: String) -> Verdict {
+    if copy.s3_copy_current == Some(false) {
+        return Verdict::Missing(
+            format!("The offsite copy of {} failed or is behind", copy.repo_name),
+            ProtectionFix::RepositoryOffsiteCopy {
+                repo_id: copy.repo_id,
+            },
+        );
+    }
+    Verdict::Missing(
+        reason,
+        ProtectionFix::ScheduleTargets {
+            schedule_id: copy.schedule_id,
+        },
+    )
 }
 
 /// Whether a copy is out of reach of its host. The setting only means something

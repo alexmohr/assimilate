@@ -351,7 +351,7 @@ If borg never opened a dump's pipe, usually because an exclude pattern matches t
 
 ### Long dumps
 
-Some engines write the whole dump to disk before they send the first byte of it: a large InfluxDB instance can take half an hour. borg reports nothing while it waits, so the **Backup in progress** card on the agent's and the schedule's Overview names the dump instead, for example *influxdb / instance, preparing for 36m 0s*. Once data flows, the card shows how much was sent. A page opened or reloaded during the dump shows it too. An agent or server older than this feature shows no dumps.
+Some engines write the whole dump to disk before they send the first byte of it: a large InfluxDB instance can take half an hour. borg reports nothing while it waits, so the **Backup in progress** card on the agent's and the schedule's Overview names the dump instead, for example *influxdb / instance, preparing for 36m 0s*. Once data flows, the card shows how much was sent. The running backup's row on the [dashboard](dashboard.md#backups-in-progress) says the same. A page opened or reloaded during the dump shows it too. An agent or server older than this feature shows no dumps.
 
 A dump has a stall limit of its own, **Stalled dump** under **Database dumps** in **System → Settings**, six hours by default. The [stalled backup watchdog](scheduling.md#stalled-and-stuck-backups) is paused while a dump runs. A dump that sends no data for the limit is stopped, no archive is written, and the run fails with an error naming it, for example *dumping database instance of docker:influxdb failed: it sent no data for 21600 seconds and was stopped*. Raise the limit if the dump only needs longer to prepare. A dump is never stopped sooner than **Stalled backup** allows.
 

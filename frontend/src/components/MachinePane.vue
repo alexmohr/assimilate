@@ -14,11 +14,12 @@ import { logger } from '../utils/logger'
 import BaseSpinner from './BaseSpinner.vue'
 import HelpHint from './HelpHint.vue'
 import MachineAvailabilitySection from './MachineAvailabilitySection.vue'
+import MachineLocationSection from './MachineLocationSection.vue'
 import MachinePowerSection from './MachinePowerSection.vue'
 
 /**
- * The Power & dependencies pane: one machine's wake, shutdown and
- * availability settings, the same on every page that shows one of its roles -
+ * The Power & dependencies pane: one machine's wake, shutdown,
+ * availability and location settings, the same on every page that shows one of its roles -
  * an agent, a repository host, a dependency. What only one role has (the
  * agent process, the dependencies a host requires) goes in the default slot,
  * below the machine's own sections.
@@ -138,8 +139,8 @@ const roles = computed<RoleLink[]>(() => {
     >
       <span class="group-label">Same machine</span>
       <HelpHint label="settings shared by one machine">
-        These run on one machine, so they share how it is woken, whether it is shut down and whether
-        it is always online. A change here applies to all of them.
+        These run on one machine, so they share how it is woken, whether it is shut down, whether it
+        is always online and where it is. A change here applies to all of them.
       </HelpHint>
       <span
         v-for="role in roles"
@@ -166,6 +167,11 @@ const roles = computed<RoleLink[]>(() => {
       :can-edit="canEdit"
       @saved="saved"
       @checked="checked"
+    />
+    <MachineLocationSection
+      :machine="machine"
+      :can-edit="canEdit"
+      @saved="saved"
     />
     <slot />
   </template>

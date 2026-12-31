@@ -60,6 +60,8 @@ pub mod install;
 pub mod jobs;
 /// Repository key management endpoints.
 pub mod keys;
+/// Locations: the places machines stand in.
+pub mod locations;
 /// Server log endpoints.
 pub mod logs;
 /// Machines: wake, shutdown and availability for every role a box plays.

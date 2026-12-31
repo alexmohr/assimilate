@@ -21,7 +21,7 @@ use std::{
 
 use serde::Deserialize;
 use shared::{
-    borg::GracefulChild,
+    borg::{Borg1Feature, GracefulChild},
     database::{
         DatabaseRestore, DatabaseRestoreTarget, DatabaseRuntime, DatabaseRuntimes,
         DatabaseSourceId, MAX_DATABASE_NAME_BYTES, is_valid_new_database_name,
@@ -83,7 +83,12 @@ impl Executor {
             return;
         }
         let Some((target, hostname)) = self
-            .request_target(repo_id, &request_id, "database restore", outbound_tx)
+            .request_target_with(
+                Borg1Feature::DatabaseRestore,
+                repo_id,
+                &request_id,
+                outbound_tx,
+            )
             .await
         else {
             return;

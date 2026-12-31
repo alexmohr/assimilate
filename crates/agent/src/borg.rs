@@ -10,8 +10,8 @@ use std::{
 
 use shared::{
     borg::{
-        BorgStatus, CommandLine, GracefulChild, InstalledBorg, Keep, ParentEnv, log_run_result,
-        version::PROBE_TIMEOUT,
+        Borg2, BorgArgs, BorgStatus, CommandLine, GracefulChild, InstalledBorg, Keep, ParentEnv,
+        log_run_result, version::PROBE_TIMEOUT,
     },
     task_registry::TaskRegistry,
 };
@@ -71,6 +71,15 @@ pub async fn probe() -> BorgStatus {
     probe_binary(&default_binary(), PROBE_TIMEOUT).await
 }
 
+/// The borg 2 next to it, for the repositories borg 2 created.
+static BORG_2: LazyLock<Borg2> = LazyLock::new(Borg2::from_env);
+
+/// Asks the borg 2 the agent would run for its version, to tell whether the
+/// host can back up to borg 2 repositories.
+pub async fn probe_borg_2() -> BorgStatus {
+    BORG_2.probe(&[], ParentEnv::Inherited, PROBE_TIMEOUT).await
+}
+
 async fn probe_binary(binary: &Path, timeout: Duration) -> BorgStatus {
     INSTALLED
         .probe(binary, &[], ParentEnv::Inherited, timeout)
@@ -83,6 +92,8 @@ pub struct Borg {
     binary: PathBuf,
     /// The version `binary` was found to have.
     installed: InstalledBorg,
+    /// The executable for repositories borg 2 created.
+    two: Borg2,
     /// Extra environment variables injected at run time, used by tests to override behaviour.
     extra_env: Vec<(String, String)>,
     /// Where a [`GracefulChild`]'s SIGKILL-escalation reaper task registers itself, so
@@ -104,6 +115,7 @@ impl Borg {
         Self {
             binary: default_binary(),
             installed: INSTALLED.clone(),
+            two: BORG_2.clone(),
             extra_env: Vec::new(),
             task_registry,
             #[cfg(target_os = "linux")]
@@ -138,6 +150,7 @@ impl Borg {
         Self {
             binary,
             installed: InstalledBorg::default(),
+            two: Borg2::default(),
             extra_env,
             task_registry: TaskRegistry::default(),
             #[cfg(target_os = "linux")]
@@ -146,7 +159,25 @@ impl Borg {
         }
     }
 
-    /// The command line of the installed borg.
+    /// This borg, which runs `borg_2` for repositories borg 2 created.
+    #[cfg(all(test, unix))]
+    pub fn with_borg_2(self, borg_2: Borg2) -> Self {
+        Self {
+            two: borg_2,
+            ..self
+        }
+    }
+
+    /// The executable for `args` and `env`, see [`shared::borg::executable`].
+    fn executable(
+        &self,
+        args: &(impl BorgArgs + ?Sized),
+        env: &[(String, String)],
+    ) -> std::io::Result<&Path> {
+        shared::borg::executable(args, env, (&self.binary, &self.installed), &self.two)
+    }
+
+    /// The command line of the installed borg 1.x.
     ///
     /// # Errors
     ///
@@ -193,13 +224,14 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run<A: AsRef<OsStr>>(
+    pub async fn run(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &[(String, String)],
     ) -> std::io::Result<std::process::Output> {
         let env = self.combined_env(env);
-        let binary = self.installed.supported(&self.binary)?;
+        let binary = self.executable(args, &env)?;
+        let args = args.args();
         let cmd = shared::borg::command(binary, args, &env, self.dir.as_deref());
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);
@@ -222,13 +254,14 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run_listing<A: AsRef<OsStr>>(
+    pub async fn run_listing(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &[(String, String)],
     ) -> std::io::Result<std::process::Output> {
         let env = self.combined_env(env);
-        let binary = self.installed.supported(&self.binary)?;
+        let binary = self.executable(args, &env)?;
+        let args = args.args();
         shared::borg::run_command(binary, args, &env, None, &self.task_registry).await
     }
 
@@ -246,14 +279,14 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if borg cannot be run or read, or stalled.
-    pub async fn run_watched<A: AsRef<OsStr>>(
+    pub async fn run_watched(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &[(String, String)],
         log_tx: Option<mpsc::Sender<String>>,
         limit: impl Into<crate::backup::watchdog::StallLimit>,
     ) -> Result<std::process::Output, WatchedError> {
-        let subcommand = shared::borg::subcommand_of(args);
+        let subcommand = shared::borg::subcommand_of(args.args());
         tracing::info!(subcommand, "borg: starting");
         let start = Instant::now();
         let mut guard = self.spawn_child(args, env)?;
@@ -285,9 +318,9 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run_in_dir<A: AsRef<OsStr>>(
+    pub async fn run_in_dir(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &[(String, String)],
         dir: &Path,
     ) -> std::io::Result<std::process::Output> {
@@ -300,15 +333,16 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if the underlying process or I/O operation fails.
-    pub async fn run_in_dir_watched<A: AsRef<OsStr>>(
+    pub async fn run_in_dir_watched(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &[(String, String)],
         dir: &Path,
         on_line: impl FnMut(&str) -> Keep,
     ) -> std::io::Result<std::process::Output> {
         let env = self.combined_env(env);
-        let binary = self.installed.supported(&self.binary)?;
+        let binary = self.executable(args, &env)?;
+        let args = args.args();
         shared::borg::run_watching_stderr(
             shared::borg::command(binary, args, &env, Some(dir)),
             binary,
@@ -328,12 +362,13 @@ impl Borg {
     /// # Errors
     ///
     /// Returns an error if borg cannot be started.
-    pub fn spawn<A: AsRef<OsStr>>(
+    pub fn spawn(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &[(String, String)],
     ) -> std::io::Result<StreamingBorg> {
         let subcommand = args
+            .args()
             .first()
             .map_or_else(String::new, |a| a.as_ref().to_string_lossy().into_owned());
         tracing::info!(subcommand, "borg: spawning");
@@ -351,13 +386,14 @@ impl Borg {
 
     /// Starts borg with stdout and stderr piped, guarded so that dropping it
     /// stops borg gracefully.
-    fn spawn_child<A: AsRef<OsStr>>(
+    fn spawn_child(
         &self,
-        args: &[A],
+        args: &(impl BorgArgs + ?Sized),
         env: &[(String, String)],
     ) -> std::io::Result<GracefulChild> {
         let env = self.combined_env(env);
-        let binary = self.installed.supported(&self.binary)?;
+        let binary = self.executable(args, &env)?;
+        let args = args.args();
         let cmd = shared::borg::command(binary, args, &env, self.dir.as_deref());
         #[cfg(target_os = "linux")]
         let cmd = self.namespaced(cmd);

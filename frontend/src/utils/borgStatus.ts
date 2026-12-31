@@ -36,3 +36,16 @@ export function borgProblem(status: BorgStatus | null | undefined): BorgProblem 
       }
   }
 }
+
+/** The host's borg 2, which it needs only for borg 2 repositories. */
+export function borg2Label(status: BorgStatus | null | undefined): string {
+  if (!status) return 'None reported'
+  switch (status.state) {
+    case 'available':
+      return `${status.version} (experimental)`
+    case 'missing':
+      return `${status.binary} not found`
+    case 'broken':
+      return `${status.binary} cannot be used: ${status.reason}`
+  }
+}

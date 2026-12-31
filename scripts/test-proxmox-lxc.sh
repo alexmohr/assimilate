@@ -59,6 +59,7 @@ case "$(basename "$0")" in
                 echo "system          debian-12-standard_12.12-1_amd64.tar.zst"
                 echo "system          debian-13-standard_13.9-1_amd64.tar.zst"
                 echo "system          $TEMPLATE"
+                echo "system          ${TEMPLATE/amd64/arm64}"
                 echo "system          ubuntu-26.04-standard_26.04-1_amd64.tar.zst"
                 ;;
             "pveam download local $TEMPLATE") ;;

@@ -382,7 +382,7 @@ sudo BORG_SERVER_URL=https://your-server BORG_AGENT_TOKEN=<token> BORG_SERVER_KE
   /Library/Assimilate/assimilate-agent/assimilate-agent service install
 ```
 
-The `xattr` command clears the quarantine flag macOS puts on a file downloaded with a browser; without it, Gatekeeper blocks the unsigned agent. An agent signed with the project's Apple Developer ID doesn't need the command; for one, `codesign -dvv /Library/Assimilate/assimilate-agent/assimilate-agent` lists `Authority=Developer ID Application`. `service install` writes `/Library/LaunchDaemons/com.assimilate.agent.plist`, which runs the agent at boot with `KeepAlive`, so launchd starts it again after every exit, and loads it. The token is read from `BORG_AGENT_TOKEN` only, never from the command line, which other local users can read while it runs.
+The `xattr` command clears the quarantine flag macOS puts on a file downloaded with a browser; without it, Gatekeeper blocks the unsigned agent. `service install` writes `/Library/LaunchDaemons/com.assimilate.agent.plist`, which runs the agent at boot with `KeepAlive`, so launchd starts it again after every exit, and loads it. The token is read from `BORG_AGENT_TOKEN` only, never from the command line, which other local users can read while it runs.
 
 The daemon keeps the server URL, token and server key in `/var/db/assimilate-agent/agent.json`, which only root can open (`service install` refuses to use a folder or file there that another user owns, since they would keep access whatever its permissions say), and logs to `/var/log/assimilate-agent.log`, which only root can read. macOS doesn't rotate that file; add it to `/etc/newsyslog.d` if it grows. Run `service install` again to change the URL, token or server key; the daemon restarts with them. `service uninstall` unloads the daemon and removes its property list and stored configuration, but leaves the log, and so does running `service install` again. Both need `sudo`.
 
@@ -396,7 +396,7 @@ macOS stops even root from reading folders such as `~/Library`, Mail, Messages, 
 2. Click **+**, press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd>, and add `/Library/Assimilate/assimilate-agent/assimilate-agent`, then `/Library/Assimilate/assimilate-agent/borg/borg.exe` the same way.
 3. Restart the daemon so it picks the permission up: `sudo launchctl kickstart -k system/com.assimilate.agent`.
 
-macOS may ask for the grant again after you replace the agent with a newer one, unless both are signed with the project's Apple Developer ID.
+macOS may ask for the grant again after you replace the agent with a newer one.
 
 #### What macOS agents don't do
 
@@ -667,7 +667,7 @@ The banner names the executable the agent looked for, which is `borg` on `PATH` 
 1. Install borg on the host, for example `apt install borgbackup`, or set `BORG_BINARY` in the agent's environment to the full path of the executable.
 2. Select **Check again** in the banner. The agent looks once more and the banner goes away when it reports a version.
 
-A borg that is present but exits with an error when asked for its version shows **Borg not working** instead, with the reason the agent saw. So does borg 2: Assimilate needs borg 1.x, and the agent refuses to start a borg 2 rather than run it with a borg 1.x command line. Install borg 1.4 next to it and point `BORG_BINARY` at that one, then select **Check again**. An agent older than this check reports nothing and shows no banner. Runs started on a host without borg fail at once with the same explanation and the command that was attempted, rather than with an operating system error.
+A borg that is present but exits with an error when asked for its version shows **Borg not working** instead, with the reason the agent saw. So does borg 2 installed as `borg`: the agent refuses to start it in place of the borg 1.x it needs, rather than run it with a borg 1.x command line. For [borg 2 repositories](borg-2.md), install borg 2 as `borg2`. Install borg 1.4 next to it and point `BORG_BINARY` at that one, then select **Check again**. An agent older than this check reports nothing and shows no banner. Runs started on a host without borg fail at once with the same explanation and the command that was attempted, rather than with an operating system error.
 
 ### Borg version
 
@@ -751,7 +751,7 @@ Everything that configures the agent lives here, as collapsible sections stacked
 |---------|----------|
 | **Identity** | Hostname, domain, display name, agent build details, registration and last-seen times, token regeneration, and hostname aliases — glob patterns for archive matching (see below) |
 | **Host policy** | What the host's own [policy file](host-policy.md) lets the server do, as the agent reported it, read-only. Not shown for an imported host |
-| **Power & dependencies** | Admins only. The host's [machine](power-management.md#machines) — waking it, shutting it down, whether it is always online — then starting the agent process before a backup, and the [dependency hosts](dependency-hosts.md#requiring-a-dependency) every schedule on this agent needs, for a share its commands mount — see [Power Management](power-management.md) |
+| **Power & dependencies** | Admins only. The host's [machine](power-management.md#machines) — waking it, shutting it down, whether it is always online, its [location](locations.md) — then starting the agent process before a backup, and the [dependency hosts](dependency-hosts.md#requiring-a-dependency) every schedule on this agent needs, for a share its commands mount — see [Power Management](power-management.md) |
 
 The chosen tab and the last section opened are both recorded in the URL (`?tab=settings&section=power`), so a specific section can be linked to directly; it starts open.
 

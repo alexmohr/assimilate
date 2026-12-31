@@ -5,7 +5,7 @@
 //! noting what a user has to know it did not restore.
 
 use shared::borg::{
-    Keep,
+    CommandLine, Keep,
     log_json::{BorgLogLine, BorgLogger},
 };
 
@@ -34,6 +34,8 @@ pub(super) struct ExtractTally {
     unwritten: Vec<String>,
     /// The requested paths that were not restored at all, and why.
     missing: Vec<String>,
+    /// Which borg extracts.
+    line: CommandLine,
 }
 
 impl ExtractTally {
@@ -54,6 +56,11 @@ impl ExtractTally {
         }
     }
 
+    /// The same, for the borg that takes `line`.
+    pub(super) fn listed_by(self, line: CommandLine) -> Self {
+        Self { line, ..self }
+    }
+
     /// Takes in one stderr line. The items borg names are not kept: a large
     /// archive has millions, and none says anything about how the run went.
     pub(super) fn observe(&mut self, line: &str) -> Keep {
@@ -66,6 +73,7 @@ impl ExtractTally {
             return Keep::Yes;
         };
         if name == Some(BorgLogger::List) {
+            let message = self.line.listed_path(&message).to_owned();
             let is_inside = |dir: &String| {
                 message
                     .strip_prefix(dir.as_str())

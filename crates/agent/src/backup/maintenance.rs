@@ -79,7 +79,7 @@ impl BackupEngine {
         name: &str,
         set_aside: &str,
     ) -> Result<(), BackupError> {
-        let archive = format!("::{name}");
+        let archive = target.borg().archive("", name);
         let args = [
             "rename",
             "--lock-wait",
@@ -160,9 +160,9 @@ impl BackupEngine {
             "--list",
             "--show-rc",
             "--log-json",
-            "-a",
-            glob_pattern,
         ];
+        let scope = target.borg().prune_scope(glob_pattern);
+        args.extend(scope.iter().map(String::as_str));
         args.extend(keeps.iter().map(String::as_str));
 
         let env_vars = borg_env(target);
@@ -280,16 +280,15 @@ impl BackupEngine {
         // One pattern also takes `db-2`'s archives for `db`, so the listing is
         // narrowed to this host's own names before the newest is picked.
         let glob_pattern = archive_names::host_glob(hostname);
+        let line = target.borg();
+        let pattern = line.archive_pattern(&glob_pattern);
         let list_options = [
-            "--lock-wait",
-            "600",
-            "--short",
-            "--sort-by",
-            "timestamp",
-            "-a",
-            &*glob_pattern,
-        ];
-        let list_args = self.borg.command_line()?.repo_list(&list_options, None);
+            ["--lock-wait", "600"].as_slice(),
+            line.names_only(),
+            &["--sort-by", "timestamp", "-a", &pattern],
+        ]
+        .concat();
+        let list_args = line.repo_list(&list_options, None);
         let output = self.run_borg_command(target, &list_args, &env_vars).await?;
 
         let exit_code = output.status.code().unwrap_or(-1);
@@ -311,7 +310,7 @@ impl BackupEngine {
             ));
         };
 
-        let archive_ref = format!("::{archive_name}");
+        let archive_ref = line.archive("", archive_name);
         let extract_args = [
             "extract",
             "--dry-run",
@@ -393,7 +392,7 @@ impl BackupEngine {
     ) -> Result<(), BackupError> {
         let env_vars = borg_env(target);
         let extract_dir = tempfile::tempdir()?;
-        let archive_ref = format!("::{archive_name}");
+        let archive_ref = target.borg().archive("", archive_name);
 
         let canary_relative = archived_path(&canary.canary_path);
 

@@ -19,6 +19,8 @@ import ToggleSwitch from './ToggleSwitch.vue'
 import EditFormActions from './EditFormActions.vue'
 import CronBuilder from './CronBuilder.vue'
 import type { ActiveRepoOp, RepoOpKind, RepoWithStats } from '../types/repo'
+import type { BorgEncryption } from '../types/generated'
+import { BORG_VERSION_LABELS, ENCRYPTION_MODES, reducedSize } from '../utils/borgVersion'
 
 interface EditForm {
   name: string
@@ -27,21 +29,12 @@ interface EditForm {
   ssh_host: string
   ssh_port: number
   compression: CompressionType
-  encryption: EncryptionType
+  encryption: BorgEncryption
   enabled: boolean
   sync_schedule: string | null
 }
 
 type CompressionType = 'lz4' | 'zstd' | 'zlib' | 'none'
-
-type EncryptionType =
-  | 'repokey'
-  | 'repokey-blake2'
-  | 'keyfile'
-  | 'keyfile-blake2'
-  | 'authenticated'
-  | 'authenticated-blake2'
-  | 'none'
 
 function classifyLastOpKind(kind: string | null): RepoOpKind | 'unknown' {
   if (
@@ -214,7 +207,7 @@ function startEdit(): void {
   editForm.ssh_port = props.repo.ssh_port
   storedCompression.value = props.repo.compression
   editForm.compression = normalizeCompression(storedCompression.value)
-  editForm.encryption = props.repo.encryption as EncryptionType
+  editForm.encryption = props.repo.encryption as BorgEncryption
   editForm.enabled = props.repo.enabled
   editForm.sync_schedule = props.repo.sync_schedule ?? null
   editError.value = null
@@ -331,6 +324,8 @@ onMounted(checkHostKey)
         <dd class="mono">{{ repo.repo_path }}</dd>
         <dt>Compression</dt>
         <dd>{{ repo.compression }}</dd>
+        <dt>Borg version</dt>
+        <dd>{{ BORG_VERSION_LABELS[repo.borg_version] }}</dd>
         <dt>Encryption</dt>
         <dd>{{ repo.encryption }}</dd>
         <dt>Archives</dt>
@@ -338,9 +333,9 @@ onMounted(checkHostKey)
         <dt>Original size</dt>
         <dd>{{ formatBytes(repo.total_original_size) }}</dd>
         <dt>Compressed</dt>
-        <dd>{{ formatBytes(repo.total_compressed_size) }}</dd>
+        <dd>{{ reducedSize(repo, repo.total_compressed_size) }}</dd>
         <dt>Deduplicated</dt>
-        <dd>{{ formatBytes(repo.total_deduplicated_size) }}</dd>
+        <dd>{{ reducedSize(repo, repo.total_deduplicated_size) }}</dd>
         <dt>Last backup</dt>
         <dd>{{ relativeTime(repo.last_backup_at ?? '') }}</dd>
         <dt>Disk sync</dt>
@@ -484,13 +479,13 @@ onMounted(checkHostKey)
               class="input"
               aria-label="Encryption"
             >
-              <option value="repokey">repokey</option>
-              <option value="repokey-blake2">repokey-blake2</option>
-              <option value="keyfile">keyfile</option>
-              <option value="keyfile-blake2">keyfile-blake2</option>
-              <option value="authenticated">authenticated</option>
-              <option value="authenticated-blake2">authenticated-blake2</option>
-              <option value="none">none</option>
+              <option
+                v-for="encryption in ENCRYPTION_MODES[repo.borg_version].modes"
+                :key="encryption"
+                :value="encryption"
+              >
+                {{ encryption }}
+              </option>
             </select>
           </PaneRow>
           <PaneRow title="Enabled">

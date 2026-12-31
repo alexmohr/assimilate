@@ -2,6 +2,7 @@
 import type { ActiveRepoOp } from "./ActiveRepoOp";
 import type { HostWakeSettingsResponse } from "./HostWakeSettingsResponse";
 import type { RepoAppendOnlyResponse } from "./RepoAppendOnlyResponse";
+import type { RepoBorgVersion } from "./RepoBorgVersion";
 import type { RepoHostRefResponse } from "./RepoHostRefResponse";
 import type { RepoQuotaSummaryResponse } from "./RepoQuotaSummaryResponse";
 
@@ -45,6 +46,10 @@ export type RepoWithStatsResponse = {
    * Encryption method used.
    */
   encryption: string;
+  /**
+   * The borg version the repository was created with, which runs it.
+   */
+  borg_version: RepoBorgVersion;
   /**
    * Whether this entity is enabled.
    */

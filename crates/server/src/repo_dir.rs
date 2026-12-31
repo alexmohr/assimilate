@@ -14,6 +14,7 @@ use russh_sftp::{
     client::{SftpSession, error::Error as SftpError},
     protocol::StatusCode,
 };
+use shared::borg::CommandLine;
 use tokio::io::AsyncReadExt;
 
 use crate::ssh::{self, SshClientHandler, SshError, shell_escape};
@@ -144,7 +145,8 @@ impl RepoDir {
 /// What is at a repository's path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Found {
-    /// A borg repository: its `config` and its `data` directory.
+    /// A borg repository: its `config` and its `data` directory, or the
+    /// directories of a borg 2 one.
     Repository,
     /// Nothing at all.
     Nothing,
@@ -152,6 +154,20 @@ pub enum Found {
     SymbolicLink,
     /// Another directory, or a file.
     SomethingElse,
+}
+
+/// Directories every borg 2 repository has.
+const BORG_2_DIRS: [&str; 4] = ["archives", "config", "keys", "packs"];
+
+/// The borg version of the repository whose directory holds the directories
+/// `dirs`, taken for borg 1.x's unless it is clearly borg 2's.
+#[must_use]
+pub fn version_by_dirs(dirs: &[&str]) -> CommandLine {
+    if BORG_2_DIRS.iter().all(|dir| dirs.contains(dir)) {
+        CommandLine::V2
+    } else {
+        CommandLine::V1
+    }
 }
 
 /// The section borg starts a repository's `config` with.
@@ -208,8 +224,16 @@ impl RepoHost {
         if link.is_ok_and(|metadata| metadata.is_symlink()) {
             return Ok(Found::SymbolicLink);
         }
-        if unless_missing(path, sftp.read_dir(path).await)?.is_none() {
+        let Some(listing) = unless_missing(path, sftp.read_dir(path).await)? else {
             return Ok(Found::Nothing);
+        };
+        let dirs: Vec<String> = listing
+            .filter(|entry| entry.file_type().is_dir())
+            .map(|entry| entry.file_name())
+            .collect();
+        let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+        if version_by_dirs(&dirs) == CommandLine::V2 {
+            return Ok(Found::Repository);
         }
         let data = format!("{path}/data");
         let data = unless_missing(&data, sftp.metadata(data.as_str()).await)?;
@@ -285,9 +309,13 @@ const MAX_COPIES: u32 = 100;
 /// Says by its exit status what is at `path`; see [`RepoHost::look_at`]. The
 /// status is never 0, which a command cut off before it answered has too.
 fn look_script(path: &str) -> String {
+    let borg_2 = BORG_2_DIRS
+        .map(|dir| format!("test -d \"$p/{dir}\""))
+        .join(" && ");
     format!(
         "p={}; if test -L \"$p\"; then exit 41; elif test ! -e \"$p\"; then exit 42; elif test -d \
-         \"$p/data\" && grep -q '^\\[repository\\]' \"$p/config\"; then exit 40; else exit 43; fi",
+         \"$p/data\" && grep -q '^\\[repository\\]' \"$p/config\"; then exit 40; elif {borg_2}; \
+         then exit 40; else exit 43; fi",
         shell_escape(path)
     )
 }
@@ -409,6 +437,40 @@ mod tests {
             let host = host_with(files).await;
             let looked = connect(&host).await.look_at("/srv/web").await.unwrap();
             assert_eq!(looked, found, "{files:?}");
+        }
+    }
+
+    fn borg_2_files() -> [String; 4] {
+        BORG_2_DIRS.map(|dir| format!("/srv/web/{dir}/x"))
+    }
+
+    #[tokio::test]
+    async fn a_borg_2_repository_is_recognised_by_its_directories() {
+        let files = borg_2_files();
+        let files = files.each_ref().map(|file| (file.as_str(), ""));
+        for (files, found) in [
+            (&files[..], Found::Repository),
+            (&files[1..], Found::SomethingElse),
+        ] {
+            let host = host_with(files).await;
+            // A real one's `config` is a directory, which cannot be opened.
+            let looked = connect(&host).await.look_at("/srv/web").await.unwrap();
+            assert_eq!(looked, found, "{files:?}");
+        }
+        assert_eq!(version_by_dirs(&BORG_2_DIRS), CommandLine::V2);
+        assert_eq!(version_by_dirs(&["config", "data"]), CommandLine::V1);
+    }
+
+    /// The script, run by this machine's own shell.
+    #[tokio::test]
+    async fn the_script_recognises_a_borg_2_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = look_script(&dir.path().display().to_string());
+        for (name, status) in BORG_2_DIRS.into_iter().zip([43, 43, 43, 40]) {
+            tokio::fs::create_dir(dir.path().join(name)).await.unwrap();
+            let mut shell = tokio::process::Command::new("sh");
+            let exit = shell.args(["-c", &script]).status().await.unwrap();
+            assert_eq!(exit.code(), Some(status), "with {name}");
         }
     }
 

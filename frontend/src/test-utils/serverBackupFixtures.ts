@@ -15,6 +15,7 @@ export function serverBackupRepoFixture(
     shared_with: [],
     append_only: false,
     last_success_at: '2026-12-26T03:16:00Z',
+    over_quota: null,
     ...overrides,
   }
 }

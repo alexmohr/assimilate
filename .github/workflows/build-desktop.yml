@@ -22,27 +22,6 @@ on:
         type: boolean
         required: false
         default: true
-    secrets:
-      APPLE_CERTIFICATE:
-        description: >-
-          The base64 of the .p12 file with the Developer ID Application certificate that signs the macOS builds. Set all of the APPLE_ secrets or none.
-        required: false
-      APPLE_CERTIFICATE_PASSWORD:
-        description: >-
-          The password of the .p12 file in APPLE_CERTIFICATE.
-        required: false
-      APPLE_API_ISSUER:
-        description: >-
-          The issuer ID of the App Store Connect API key that has the builds notarized.
-        required: false
-      APPLE_API_KEY_ID:
-        description: >-
-          The ID of that API key.
-        required: false
-      APPLE_API_PRIVATE_KEY:
-        description: >-
-          The content of that API key's .p8 file.
-        required: false
 env:
   CARGO_TERM_COLOR: always
   # Pinned stable compiler for release builds. Reusable workflows don't
@@ -94,18 +73,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      # Without the Apple secrets, the steps with `steps.signing` in their `if`
-      # do nothing. With only some of them, the build stops here.
-      - name: Check whether the macOS build is signed
-        id: signing
-        if: runner.os == 'macOS'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY != '' }}
-        run: scripts/macos-signing.sh check
       - name: Compute version
         id: crate-version
         if: inputs.version == ''
@@ -200,31 +167,12 @@ jobs:
       - name: Stage the bundle
         run: >
           python scripts/desktop_bundle.py stage --target "$TARGET" --server "target/release/server$EXE" --agent "target/release/agent$EXE" --web frontend/dist --docs docs_html ${LIBXML2:+--libxml2 "$LIBXML2"}
-      # Set up only now, so that the builds above run without the certificate.
-      - name: Set up the Apple certificate and API key
-        if: steps.signing.outputs.enabled == 'true'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: scripts/macos-signing.sh setup
-      # Tauri signs the app, but not the programs among its resources.
-      - name: Sign PostgreSQL and borg
-        if: steps.signing.outputs.enabled == 'true'
-        run: scripts/macos-signing.sh sign desktop/resources/postgres desktop/resources/borg
-      # With `setup` having run, Tauri signs the app with the Developer ID, and
-      # has it notarized, instead of the ad-hoc signature.
       - name: Build the installers
         working-directory: desktop
         env:
           BUNDLES: ${{ matrix.bundles }}
           # Tauri's CLI runs plain `cargo build`; keep it on the pinned compiler.
           RUSTUP_TOOLCHAIN: ${{ env.RUST_STABLE_TOOLCHAIN }}
-          # Copies borg with its symbolic links, which Tauri replaces by files
-          # in resources: the signature of borg's Python covers them.
-          SIGNED_CONFIG: ${{ steps.signing.outputs.enabled == 'true' && 'tauri.macos-signed.conf.json' || '' }}
         run: |
           printf '{"version": "%s"}\n' "$VERSION" > "$RUNNER_TEMP/version.conf.json"
           log="$RUNNER_TEMP/tauri-build.log"
@@ -232,7 +180,6 @@ jobs:
             npx --yes "@tauri-apps/cli@${TAURI_CLI_VERSION}" build \
               --verbose --target "$TARGET" --bundles "$BUNDLES" \
               --config tauri.bundle.conf.json --config "$RUNNER_TEMP/version.conf.json" \
-              ${SIGNED_CONFIG:+--config "$SIGNED_CONFIG"} \
               2>&1 | tee "$log"
           }
           # A macOS runner sometimes can't create the disk image because a
@@ -248,12 +195,6 @@ jobs:
             rm -rf "target/$TARGET/release/bundle/"{dmg,macos}
             sleep 15
           done
-      - name: Notarize the disk image
-        if: steps.signing.outputs.enabled == 'true'
-        run: scripts/macos-signing.sh notarize-dmg "desktop/target/$TARGET/release/bundle"/dmg/*.dmg
-      - name: Delete the Apple certificate and API key
-        if: always() && steps.signing.outputs.enabled == 'true'
-        run: scripts/macos-signing.sh cleanup
       - name: Unpack the installed app for the smoke test
         timeout-minutes: 15
         run: |
@@ -307,9 +248,6 @@ jobs:
             echo "ASSIMILATE_TEST_PG_INSTALL_DIR=$(native "$res/postgres")"
             echo "BORG_BINARY=$(native "$res/borg/borg.exe")"
           } >> "$GITHUB_ENV"
-      - name: Check the signature and notarization
-        if: steps.signing.outputs.enabled == 'true'
-        run: scripts/macos-signing.sh verify-app "$RUNNER_TEMP/app/Assimilate.app" "desktop/target/$TARGET/release/bundle"/dmg/*.dmg
       - name: Check the binaries run on Debian 13's glibc
         if: runner.os == 'Linux'
         run: >

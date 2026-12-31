@@ -131,6 +131,17 @@ struct ThisProcess<'a> {
     running_backups: &'a RunningBackups,
 }
 
+/// What an agent that connects says about its borg 2: nothing if there is
+/// none, as most hosts need none.
+fn borg_2_report(status: shared::borg::BorgStatus) -> Option<AgentToServer> {
+    match status {
+        shared::borg::BorgStatus::Missing { .. } => None,
+        shared::borg::BorgStatus::Available { .. } | shared::borg::BorgStatus::Broken { .. } => {
+            Some(AgentToServer::Borg2Status { status })
+        }
+    }
+}
+
 async fn connect_and_run(
     args: &ServerEndpoint,
     exec_cmd_tx: &mpsc::Sender<ExecutorCommand>,
@@ -160,13 +171,14 @@ async fn connect_and_run(
     let mut sink = EncryptedSink::<TungsteniteCodec, _>::new(sink, sealer);
     let mut stream = DecryptedStream::<TungsteniteCodec, _>::new(stream, opener);
 
+    let (borg, borg_2) = tokio::join!(crate::borg::probe(), crate::borg::probe_borg_2());
     let hello = hello_message(
         &args.token,
         &BuildInfo::CURRENT,
         restart_capability,
         instance_id,
         crate::snapshot::Tools::from_env().available().await,
-        crate::borg::probe().await,
+        borg,
         running_backups.snapshot(),
     );
     let hello_json = serde_json::to_string(&hello).map_err(WsError::Serialize)?;
@@ -182,6 +194,10 @@ async fn connect_and_run(
     };
     let report_json = serde_json::to_string(&report).map_err(WsError::Serialize)?;
     send_text(&mut sink, report_json).await?;
+    if let Some(borg_2) = borg_2_report(borg_2) {
+        let borg_2_json = serde_json::to_string(&borg_2).map_err(WsError::Serialize)?;
+        send_text(&mut sink, borg_2_json).await?;
+    }
 
     run_session(&mut sink, &mut stream, outbox, exec_cmd_tx, running_backups).await
 }
@@ -1738,6 +1754,23 @@ pub(crate) mod tests {
         let reply = tokio::select! { reply = server => Some(reply), _ = client => None };
 
         assert_eq!(reply, Some(text_frame(&AgentToServer::Pong)));
+    }
+
+    #[test]
+    fn a_host_without_borg_2_says_nothing_about_it() {
+        let missing = shared::borg::BorgStatus::Missing {
+            binary: "borg2".into(),
+        };
+        assert!(borg_2_report(missing).is_none());
+        for found in [
+            shared::borg::BorgStatus::available("2.0.0b25".to_owned()),
+            shared::borg::BorgStatus::broken("borg2".to_owned(), "it does not start".to_owned()),
+        ] {
+            assert!(matches!(
+                borg_2_report(found.clone()),
+                Some(AgentToServer::Borg2Status { status }) if status == found
+            ));
+        }
     }
 
     /// An agent pinned to one key never sends its token to a server that

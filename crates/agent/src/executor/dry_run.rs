@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use shared::{protocol::AgentToServer, time::Timestamp, types::DryRunFile};
+use shared::{borg::CommandLine, protocol::AgentToServer, time::Timestamp, types::DryRunFile};
 use tokio::sync::mpsc;
 use tracing::{error, info};
 
@@ -39,6 +39,17 @@ impl From<&str> for ItemStatus {
             "x" => Self::Excluded,
             "E" => Self::Unreadable,
             _ => Self::BackedUp,
+        }
+    }
+}
+
+impl ItemStatus {
+    /// What the borg that takes `line` means by `status` in a dry run. Borg 2
+    /// marks with `-` what it leaves out, borg 1.x what it would back up.
+    fn told_by(line: CommandLine, status: &str) -> Self {
+        match (line, status) {
+            (CommandLine::V2, "-") => Self::Excluded,
+            (CommandLine::V1 | CommandLine::V2, _) => Self::from(status),
         }
     }
 }
@@ -173,7 +184,8 @@ pub(super) async fn run_dry_run_task(
     };
 
     let timestamp = Timestamp::now().unix_secs();
-    let archive_spec = format!("::{hostname}-dryrun-{timestamp}");
+    let line = target.borg();
+    let archive_spec = line.new_archive(&format!("{hostname}-dryrun-{timestamp}"));
 
     let env_vars = crate::backup::borg_env(&target);
 
@@ -188,7 +200,7 @@ pub(super) async fn run_dry_run_task(
         &exclude_file_path,
     );
     flags.splice(1..1, SKIP_MARKED_FOLDERS);
-    let args = Borg::args_with_positional(&flags, &backup_sources);
+    let args = line.args(Borg::args_with_positional(&flags, &backup_sources));
 
     info!(repo_id = ?repo_id, "running borg create --dry-run");
 
@@ -228,7 +240,7 @@ pub(super) async fn run_dry_run_task(
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     // borg counts no bytes in a dry run.
-    let (files, _) = parse_dry_run_output(&stderr);
+    let (files, _) = parse_dry_run_output_of(line, &stderr);
     let (files, total_size) = measured(files).await;
 
     info!(repo_id = ?repo_id, file_count = files.len(), total_size, "borg dry-run completed");
@@ -242,12 +254,17 @@ pub(super) async fn run_dry_run_task(
     send_outbound(outbound_tx, msg).await;
 }
 
+#[cfg(test)]
 pub(super) fn parse_dry_run_output(stderr: &str) -> (Vec<DryRunFile>, i64) {
+    parse_dry_run_output_of(CommandLine::V1, stderr)
+}
+
+fn parse_dry_run_output_of(line: CommandLine, stderr: &str) -> (Vec<DryRunFile>, i64) {
     let mut files = Vec::new();
     let mut total_size: i64 = 0;
 
-    for line in stderr.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+    for record in stderr.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(record) else {
             continue;
         };
 
@@ -259,7 +276,9 @@ pub(super) fn parse_dry_run_output(stderr: &str) -> (Vec<DryRunFile>, i64) {
                     continue;
                 };
                 let status = value.get("status").and_then(serde_json::Value::as_str);
-                match status.map_or(ItemStatus::BackedUp, ItemStatus::from) {
+                match status.map_or(ItemStatus::BackedUp, |status| {
+                    ItemStatus::told_by(line, status)
+                }) {
                     ItemStatus::BackedUp => {}
                     ItemStatus::Excluded | ItemStatus::Unreadable => continue,
                 }

@@ -350,6 +350,20 @@ fn test_app_dependency_host_routes() -> Router<server::AppState> {
             put(server::api::machines::update_machine_availability),
         )
         .route(
+            "/api/machines/{machine_id}/location",
+            put(server::api::machines::update_machine_location),
+        )
+        .route(
+            "/api/locations",
+            get(server::api::locations::list_locations)
+                .post(server::api::locations::create_location),
+        )
+        .route(
+            "/api/locations/{location_id}",
+            put(server::api::locations::rename_location)
+                .delete(server::api::locations::delete_location),
+        )
+        .route(
             "/api/machines/{machine_id}/check",
             post(server::api::machines::check_machine_now),
         )
@@ -15392,6 +15406,129 @@ async fn test_repo_host_availability_applies_to_its_repositories() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// An admin's list of locations: a name is one location whatever its case, and
+/// one a machine is in can be renamed but not deleted.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_locations_are_managed_and_set_on_a_machine() {
+    let (pool, mut app) = authed_test_app().await;
+    sqlx::query("UPDATE machines SET location_id = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM locations")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let agent = server::db::insert_agent(&pool, "located-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    let machine_uri = format!("/api/machines/{}", agent.machine_id);
+    let location_uri = format!("{machine_uri}/location");
+
+    let named = |name: &str| Some(json!({ "name": name }));
+    let resp = oneshot(
+        &mut app,
+        json_request("POST", "/api/locations", named(" Office ")),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let office = body_json(resp).await;
+    assert_eq!(at(&office, "/name"), "Office");
+    let office_id = at(&office, "/id").as_i64().unwrap();
+    let office_uri = format!("/api/locations/{office_id}");
+
+    let too_long = "x".repeat(256);
+    for (name, status) in [
+        ("office", StatusCode::CONFLICT),
+        ("  ", StatusCode::BAD_REQUEST),
+        ("two\nlines", StatusCode::BAD_REQUEST),
+        (too_long.as_str(), StatusCode::BAD_REQUEST),
+    ] {
+        let resp = oneshot(
+            &mut app,
+            json_request("POST", "/api/locations", named(name)),
+        )
+        .await;
+        assert_eq!(resp.status(), status, "{name}");
+    }
+
+    let resp = oneshot(&mut app, get_request(&machine_uri)).await;
+    assert!(at(&body_json(resp).await, "/location").is_null());
+    let resp = oneshot(
+        &mut app,
+        json_request(
+            "PUT",
+            &location_uri,
+            Some(json!({ "location_id": office_id })),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(at(&body_json(resp).await, "/location/name"), "Office");
+
+    let resp = oneshot(
+        &mut app,
+        json_request("PUT", &office_uri, named("Head office")),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = oneshot(&mut app, get_request("/api/locations")).await;
+    assert_eq!(
+        body_json(resp).await,
+        json!([{ "id": office_id, "name": "Head office", "machines": ["located-host"] }])
+    );
+    let resp = oneshot(&mut app, delete_request(&office_uri)).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+    let resp = oneshot(
+        &mut app,
+        json_request("PUT", &location_uri, Some(json!({ "location_id": null }))),
+    )
+    .await;
+    assert!(at(&body_json(resp).await, "/location").is_null());
+    let resp = oneshot(&mut app, delete_request(&office_uri)).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    // Nothing is left to delete, rename or choose.
+    let resp = oneshot(&mut app, delete_request(&office_uri)).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let resp = oneshot(&mut app, json_request("PUT", &office_uri, named("Attic"))).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let resp = oneshot(
+        &mut app,
+        json_request(
+            "PUT",
+            &location_uri,
+            Some(json!({ "location_id": office_id })),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = oneshot(
+        &mut app,
+        json_request(
+            "PUT",
+            "/api/machines/9223372036854775807/location",
+            Some(json!({ "location_id": null })),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// The list names every machine, seen or not, so it is the admin's alone.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn test_locations_are_for_admins_only() {
+    let pool = setup_pool().await;
+    clean_tables(&pool).await;
+    create_non_admin_user_and_session(&pool).await;
+    let mut app = build_test_app(pool);
+    let resp = oneshot(&mut app, non_admin_get_request("/api/locations")).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
 /// The value at a JSON pointer in a response body, so the assertions below read

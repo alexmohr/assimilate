@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use super::*;
 
-/// What a borg 2 repository is created with. No command of production's
-/// creates one.
+mod repositories;
+
+/// What a borg 2 repository is created with.
 const CREATE_BORG_2_REPO: &[&str] = &["repo-create", "--encryption", "aes256-ocb"];
 
 fn executable(variable: &str) -> PathBuf {

@@ -62,6 +62,10 @@ pub struct TargetRow {
     pub repo_machine_id: i64,
     /// The machine the host runs on.
     pub host_machine_id: i64,
+    /// Where the repository's machine is, if that is known.
+    pub repo_location: Option<String>,
+    /// Where the host's machine is, if that is known.
+    pub host_location: Option<String>,
     /// Whether the repository's login is set to append-only.
     pub append_only: bool,
     /// Whether the latest look at the repository's host found the restriction.
@@ -141,6 +145,7 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
                r.id AS repo_id, r.name AS repo_name,
                r.encryption AS "encryption: BorgEncryption", h.provider AS "provider: HostProvider",
                h.machine_id AS repo_machine_id, a.machine_id AS host_machine_id,
+               rl.name AS "repo_location?", hl.name AS "host_location?",
                l.repo_host_id IS NOT NULL AS "append_only!",
                l.restriction_in_place AS "restriction_in_place?",
                CASE
@@ -162,6 +167,10 @@ pub async fn targets(pool: &PgPool) -> Result<Vec<TargetRow>, ApiError> {
         JOIN schedule_repos sr ON sr.schedule_id = s.id
         JOIN repos r ON r.id = sr.repo_id
         JOIN repo_hosts h ON h.id = r.repo_host_id
+        JOIN machines rm ON rm.id = h.machine_id
+        LEFT JOIN locations rl ON rl.id = rm.location_id
+        JOIN machines hm ON hm.id = a.machine_id
+        LEFT JOIN locations hl ON hl.id = hm.location_id
         LEFT JOIN append_only_logins l
           ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user
         LEFT JOIN offsite_copies o ON o.repo_id = r.id AND o.enabled

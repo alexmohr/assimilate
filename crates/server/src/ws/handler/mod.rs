@@ -61,7 +61,7 @@ mod login_refused_tests;
 mod maintenance;
 mod notify;
 pub(crate) use self::notify::spawn_notification_dispatch;
-mod quota;
+pub(crate) mod quota;
 mod replies;
 mod run_event;
 mod session;
@@ -421,6 +421,15 @@ async fn handle_agent_message_impl(
             state
                 .ui_broadcast
                 .send(shared::protocol::ServerToUi::DataChanged);
+        }
+        AgentToServer::Borg2Status { status } => {
+            state.registry.set_borg_2(agent_id, status).await;
+            state
+                .ui_broadcast
+                .send(shared::protocol::ServerToUi::DataChanged);
+            // It may have been sent its config without the repositories that
+            // need borg 2.
+            crate::config_assembler::push_config_to_agent(state, agent_id).await;
         }
         AgentToServer::HostPolicy { report } => {
             handle_host_policy(hostname, agent_id, state, report).await;
@@ -4668,6 +4677,39 @@ exit 0
         assert!(matches!(
             ui.try_recv(),
             Ok(shared::protocol::ServerToUi::DataChanged)
+        ));
+    }
+
+    /// An agent that has borg 2 is sent its config again, which may lack the
+    /// repositories that need it.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reported_borg_2_is_kept_and_answered_with_the_config(pool: PgPool) {
+        let agent = crate::db::insert_agent(&pool, "borg-2-host", None, "hash", None, None)
+            .await
+            .unwrap();
+        let state = build_test_state(pool);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        state
+            .registry
+            .register(agent.id, tx, false, None, None)
+            .await;
+        let mut ui = state.ui_broadcast.subscribe();
+        let status = shared::borg::BorgStatus::available("2.0.0b25".to_owned());
+        let report = AgentToServer::Borg2Status {
+            status: status.clone(),
+        };
+
+        handle_agent_message(&wire(&report), &agent.hostname, agent.id, &state).await;
+
+        assert_eq!(state.registry.borg_2(agent.id).await, Some(status));
+        assert!(matches!(
+            ui.try_recv(),
+            Ok(shared::protocol::ServerToUi::DataChanged)
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(shared::protocol::ServerToAgent::ConfigUpdate(_))
         ));
     }
 

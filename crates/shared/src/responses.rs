@@ -282,6 +282,10 @@ pub struct AgentResponse {
     /// The host's borg, if Assimilate is not tested with its release series.
     #[serde(default)]
     pub untested_borg: Option<crate::borg::UntestedBorg>,
+    /// Whether the agent's host can run borg 2, which borg 2 repositories
+    /// need; `None` while it is not connected, has none or is too old to say.
+    #[serde(default)]
+    pub borg_2: Option<crate::borg::BorgStatus>,
     #[ts(type = "number | null")]
     /// Identifier of the associated owner.
     pub owner_id: Option<i64>,
@@ -585,6 +589,8 @@ pub struct RepoResponse {
     #[ts(type = "string")]
     /// Encryption method used.
     pub encryption: BorgEncryption,
+    /// The borg version the repository was created with, which runs it.
+    pub borg_version: crate::borg::CommandLine,
     /// Whether this entity is enabled.
     pub enabled: bool,
     #[ts(type = "number | null")]
@@ -641,6 +647,8 @@ pub struct RepoWithStatsResponse {
     #[ts(type = "string")]
     /// Encryption method used.
     pub encryption: BorgEncryption,
+    /// The borg version the repository was created with, which runs it.
+    pub borg_version: crate::borg::CommandLine,
     /// Whether this entity is enabled.
     pub enabled: bool,
     /// Whether the repository is currently being imported.

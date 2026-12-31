@@ -32,6 +32,7 @@ import {
   ListOrdered,
   Lock,
   LogOut,
+  MapPin,
   Menu,
   Network,
   Server,
@@ -52,6 +53,7 @@ const iconMap: Record<string, Component> = {
   excludes: SlidersHorizontal,
   groups: Users,
   hosts: Server,
+  locations: MapPin,
   repos: Database,
   roles: Lock,
   schedules: Clock,
@@ -117,6 +119,7 @@ const settingsNav = computed((): NavGroup[] => {
     },
   ]
   if (isAdmin.value) {
+    groups[0].items.push({ to: '/locations', label: 'Locations', icon: 'locations' })
     groups[0].items.push({ to: '/system', label: 'System', icon: 'system' })
     groups[0].items.push({
       to: '/database-storage',

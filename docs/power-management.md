@@ -26,7 +26,7 @@ Once both hosts are up, the run checks every [dependency host](dependency-hosts.
 
 Every agent, repository host and dependency is on a machine. Most machines play one role; the NAS that holds your repositories and also serves the share a pre-backup command mounts plays two. Whatever page you open it from — the agent's **Settings → Power & dependencies**, the repository host's **Power & dependencies**, or the dependency's **Power & dependencies** — you edit the same machine, and the pane says which other roles share it, each linked to its own page.
 
-![A repository host's Power & dependencies pane: the roles sharing the machine, its wake and availability settings, the schedule that waits for it, and the dependency every backup to it requires](assets/screenshots/repo-host-power.png)
+![A repository host's Power & dependencies pane: the roles sharing the machine, its wake, availability and location settings, the schedule that waits for it, and the dependency every backup to it requires](assets/screenshots/repo-host-power.png)
 
 The pane has the same sections everywhere:
 
@@ -35,6 +35,7 @@ The pane has the same sections everywhere:
 | **Same machine** | The roles sharing this machine, when there is more than one |
 | **Wake and shut down** | How the machine is woken, and whether it is shut down after a backup that woke it. Below it, the schedules that do not leave the machine to this setting |
 | **When the host is offline** | Whether the machine is always online, and what is waiting on it (see [below](#when-the-host-is-offline)) |
+| **Location** | Where the machine stands, which decides whether a copy on it is offsite (see [Locations](locations.md)) |
 | The role's own sections | An agent's **Agent process**, and the **Required dependencies** of an agent or a repository host |
 
 A dependency joins a repository host's machine from its own pane (**Machine → Same as a repository host**), and leaves it the same way. Machines are never merged because they share a MAC address: two roles are one machine only when you say so.

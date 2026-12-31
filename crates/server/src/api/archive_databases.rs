@@ -21,6 +21,7 @@ use axum::{
 use serde::Deserialize;
 use shared::{
     audit::AuditEvent,
+    borg::Borg1Feature,
     database::{
         DatabaseEngine, DatabaseManifest, DatabaseRestore, DatabaseRestoreTarget,
         MANIFEST_FILE_NAME, MANIFEST_VERSION, MAX_DATABASE_NAME_BYTES, is_valid_new_database_name,
@@ -36,7 +37,12 @@ use super::{
     auth::{AuthUser, RequireAdmin},
     permissions::check_repo_permission,
 };
-use crate::{AppState, borg::Borg, db, error::ApiError};
+use crate::{
+    AppState,
+    borg::{Borg, command_line},
+    borg_2, db,
+    error::ApiError,
+};
 
 /// Largest manifest read from an archive. A real one lists a few dumps in a
 /// few kilobytes; the cap keeps a hostile archive from making the server
@@ -194,7 +200,7 @@ async fn archive_dumps(
     manifest_paths.sort();
     manifest_paths.dedup();
 
-    let repo_archive = format!("{borg_repo}::{archive_name}");
+    let repo_archive = command_line(&env).archive(&borg_repo, archive_name);
     let registry = &state.task_registry;
     let borg = Borg::new().with_registry(registry.clone());
     let mut dumps = Vec::new();
@@ -359,7 +365,7 @@ pub async fn restore_database(
 
     let agent =
         db::get_agent_by_hostname(&state.pool, &body.hostname, body.domain.as_deref()).await?;
-    db::get_repo_name(&state.pool, repo_id).await?;
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::DatabaseRestore).await?;
 
     let dump = archive_dumps(&state, repo_id, &archive_name)
         .await?

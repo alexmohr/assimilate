@@ -155,6 +155,32 @@ describe('RepoCreateDialog', () => {
     expect(wrapper.emitted('imported')).toBeUndefined()
   })
 
+  it('creates a borg 1.x repository unless borg 2 is chosen, which has its own modes', async () => {
+    mount({ mode: 'create' })
+    await fillValidForm()
+    expect(field('Borg version').value).toBe('1')
+    expect(document.body.textContent).not.toContain('Borg 2 is a beta')
+
+    await setField('Borg version', '2')
+    expect(document.body.textContent).toContain('Borg 2 is a beta')
+    const modes = [...(field('Encryption') as HTMLSelectElement).options].map((o) => o.value)
+    expect(modes).toEqual([
+      'aes256-ocb',
+      'chacha20-poly1305',
+      'authenticated-sha256',
+      'authenticated-blake3',
+    ])
+
+    dialogButton('Create Repo').click()
+    await flushPromises()
+    expect(vi.mocked(apiClient.post).mock.calls[0][1]).toMatchObject({ encryption: 'aes256-ocb' })
+  })
+
+  it('leaves the borg version of an imported repository to the server', () => {
+    mount({ mode: 'import' })
+    expect(document.body.textContent).not.toContain('Borg version')
+  })
+
   it('offers the encryption mode only when creating, since import inherits it', () => {
     mount({ mode: 'create' })
     expect(document.body.textContent).toContain('Encryption')

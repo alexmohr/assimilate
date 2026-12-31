@@ -4,9 +4,12 @@
 use std::{ffi::OsStr, io::Write as _, path::Path};
 
 use shared::{
-    borg::log_json::{BorgDiagnostics, parse_diagnostics},
+    borg::{
+        Borg1Feature, CommandLine,
+        log_json::{BorgDiagnostics, parse_diagnostics},
+    },
     time::Timestamp,
-    types::{BackupStatus, BackupWarningKind, Compression, build_repo_url},
+    types::{BackupStatus, BackupWarningKind, Compression},
 };
 use tokio::sync::mpsc;
 use tracing::{error, info};
@@ -15,7 +18,7 @@ use super::{
     BackupEngine, BackupError, BackupTarget, CreateResult, borg_env,
     checkpoint::CheckpointCleanup,
     parse::{
-        describe_borg_failure, filter_file_change_warnings, is_about_a_source, parse_json_stats,
+        describe_borg_failure, filter_file_change_warnings, is_about_a_source, parse_json_stats_of,
         parse_source_not_found_errors, run_warning_kind, source_gone_warnings, stderr_has_warnings,
         summarize_warnings, suppressed_error_exit, unexplained_exit,
     },
@@ -60,6 +63,7 @@ fn failed_with_incomplete_archive(
     output: &std::process::Output,
     archive_name: String,
     borg_command: String,
+    line: CommandLine,
 ) -> Result<CreateResult, BackupError> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let warnings = parse_diagnostics(&stderr).warnings;
@@ -71,7 +75,7 @@ fn failed_with_incomplete_archive(
         return Err(error);
     }
     // borg prints the statistics once the archive is committed, and not before.
-    let Ok(stats) = parse_json_stats(&output.stdout) else {
+    let Ok(stats) = parse_json_stats_of(line, &output.stdout) else {
         return Err(error);
     };
     error!(archive = %archive_name, %error, "backup failed and left an incomplete archive");
@@ -162,6 +166,11 @@ impl BackupEngine {
         read_from: &ReadFrom<'_, E>,
         archive_name: String,
     ) -> Result<CreateResult, BackupError> {
+        if target.rate_limit_kbps.is_some_and(|kbps| kbps > 0) {
+            Borg1Feature::BandwidthLimit
+                .check(target.borg())
+                .map_err(|refusal| BackupError::BorgFailed(refusal.to_string()))?;
+        }
         let &ReadFrom { dumps, snapshots } = read_from;
         let (borg, mut sources) = self.reading_from(snapshots, &target.backup_sources);
         if let Some(dumps) = dumps {
@@ -186,6 +195,7 @@ impl BackupEngine {
             after: target.stall_timeout,
             dumps: dumps.map(PreparedDumps::running),
         };
+        let args = target.borg().args(args);
         let run = borg.run_watched(&args, &env_vars, log_tx, limit);
         let watched = |result: Result<std::process::Output, WatchedError>| match result {
             Ok(output) => Ok(output),
@@ -229,15 +239,19 @@ impl BackupEngine {
         };
         cleanup.disarm();
 
-        let mut result = Self::interpret_create_output(
-            target,
-            &output,
-            &archive_name,
-            &borg_command,
-        )
-        .or_else(|error| {
-            failed_with_incomplete_archive(error, &sources, &output, archive_name, borg_command)
-        })?;
+        let mut result =
+            Self::interpret_create_output(target, &output, &archive_name, &borg_command).or_else(
+                |error| {
+                    failed_with_incomplete_archive(
+                        error,
+                        &sources,
+                        &output,
+                        archive_name,
+                        borg_command,
+                        target.borg(),
+                    )
+                },
+            )?;
         if !unread.is_empty() {
             result.note_warnings(vec![format!(
                 "borg did not read these database dumps, so the archive does not hold them \
@@ -296,6 +310,11 @@ impl BackupEngine {
     /// archive is named explicitly: `borg delete` without one would aim at the
     /// whole repository.
     pub(super) async fn delete_checkpoint(&self, target: &BackupTarget, archive_name: &str) {
+        match target.borg() {
+            CommandLine::V1 => {}
+            // Borg 2 writes none.
+            CommandLine::V2 => return,
+        }
         let checkpoint = format!("::{archive_name}.checkpoint");
         let args = ["delete", "--lock-wait", "600", checkpoint.as_str()];
         match self
@@ -334,7 +353,7 @@ impl BackupEngine {
 
         match exit_code {
             0 => {
-                let stats = parse_json_stats(&output.stdout)?;
+                let stats = parse_json_stats_of(target.borg(), &output.stdout)?;
                 let BorgDiagnostics {
                     warnings,
                     file_changed,
@@ -397,7 +416,7 @@ impl BackupEngine {
                 };
                 let warning_kind = run_warning_kind(&warnings, &file_changed, &gone);
                 let error_message = summarize_warnings(&warnings, reported);
-                let stats = parse_json_stats(&output.stdout)?;
+                let stats = parse_json_stats_of(target.borg(), &output.stdout)?;
                 Ok(CreateResult {
                     status,
                     stats,
@@ -437,29 +456,21 @@ impl BackupEngine {
     /// Build a human-readable borg command string with `BORG_REPO` expanded but
     /// the passphrase omitted (it is always passed via the environment).
     fn format_command_string(target: &BackupTarget, args: &[impl AsRef<OsStr>]) -> String {
-        let repo_url = build_repo_url(
-            &target.ssh_user,
-            &target.ssh_host,
-            target.ssh_port,
-            &target.repo_path,
-        );
+        let repo_url = target.repo_url();
+        let borg = target.borg().executable_name();
         let args_str = args
             .iter()
             .map(|a| a.as_ref().to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        format!("BORG_REPO={repo_url} borg {args_str}")
+        format!("BORG_REPO={repo_url} {borg} {args_str}")
     }
 
     pub(super) fn format_command_slice(target: &BackupTarget, args: &[&str]) -> String {
-        let repo_url = build_repo_url(
-            &target.ssh_user,
-            &target.ssh_host,
-            target.ssh_port,
-            &target.repo_path,
-        );
+        let repo_url = target.repo_url();
+        let borg = target.borg().executable_name();
         let args_str = args.join(" ");
-        format!("BORG_REPO={repo_url} borg {args_str}")
+        format!("BORG_REPO={repo_url} {borg} {args_str}")
     }
 
     pub(super) fn borg_create_args(
@@ -500,7 +511,7 @@ impl BackupEngine {
             flags.push(rate_limit_kbps.to_string());
         }
 
-        flags.push(format!("::{archive_name}"));
+        flags.push(target.borg().new_archive(archive_name));
 
         Borg::args_with_positional(&flags, backup_sources)
     }

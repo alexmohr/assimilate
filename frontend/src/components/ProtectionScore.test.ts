@@ -80,6 +80,23 @@ describe('ProtectionBreakdown', () => {
     expect(wrapper.text()).not.toContain('you may see')
   })
 
+  it('leaves out what the host has no need of', async () => {
+    const wrapper = await mount(ProtectionBreakdown, [
+      makeProtection({
+        rules: [
+          makeRule(),
+          makeRule({ rule: 'databases', outcome: 'not_applicable' }),
+          makeRule({ rule: 'offsite_copy', outcome: 'unknown' }),
+        ],
+      }),
+    ])
+    expect(wrapper.findAll('tbody tr').map((row) => row.attributes('data-rule'))).toEqual([
+      'offsite_copy',
+      makeRule().rule,
+    ])
+    expect(wrapper.text()).not.toContain('Not needed')
+  })
+
   it('says when it speaks only for what the user may see', async () => {
     const wrapper = await mount(ProtectionBreakdown, [
       makeProtection({ score: null, limited_view: true, rules: [] }),

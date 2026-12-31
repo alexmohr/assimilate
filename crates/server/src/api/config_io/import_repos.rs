@@ -7,7 +7,9 @@
 
 use std::collections::HashMap;
 
-use shared::{crypto::encrypt_passphrase, provider::HostProvider, types::QuotaAction};
+use shared::{
+    borg::Borg1Feature, crypto::encrypt_passphrase, provider::HostProvider, types::QuotaAction,
+};
 use sqlx::PgConnection;
 
 use super::{ImportResult, RepoExport, repo_fields::ImportedRepo};
@@ -54,6 +56,9 @@ pub(super) async fn check_updates<'a>(
         existing.iter().map(|r| (r.name.as_str(), r)).collect();
     let mut edits = HashMap::new();
     for repo in repos {
+        check_borg_version(state, repo)
+            .await
+            .map_err(|e| naming(e, &repo.at))?;
         let name = repo.export.name.as_str();
         let Some(row) = by_name.get(name) else {
             continue;
@@ -149,6 +154,28 @@ pub(super) async fn import_repos(
     }
 
     Ok(repo_name_to_id)
+}
+
+/// Checks that a repository of the upload has only what its borg version
+/// allows.
+pub(super) async fn check_borg_version(
+    state: &AppState,
+    repo: &ImportedRepo<'_>,
+) -> Result<(), ApiError> {
+    let version = repo.encryption.borg_version();
+    let location = &repo.location;
+    crate::borg_2::check_host(
+        &state.pool,
+        version,
+        location.ssh_host.as_str(),
+        location.ssh_user.as_str(),
+        repo.export.provider,
+    )
+    .await?;
+    if exports_a_quota(repo.export) {
+        Borg1Feature::Quota.check(version)?;
+    }
+    Ok(())
 }
 
 async fn create_repo(

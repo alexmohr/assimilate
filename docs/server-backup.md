@@ -24,7 +24,7 @@ Passphrases, tokens and other secrets inside the database stay encrypted with th
 ## Prerequisites
 
 - Admin access. The page, and every endpoint behind it, is admin-only.
-- A [repository](repositories.md) with `repokey` or `repokey-blake2` encryption. The server refuses to back itself up into a repository without encryption, since the archive holds private keys. It also refuses `keyfile` encryption: that key file is on the server that is lost.
+- A [repository](repositories.md) with `repokey` or `repokey-blake2` encryption. The server refuses to back itself up into a repository without encryption, since the archive holds private keys. It also refuses `keyfile` encryption: that key file is on the server that is lost. A [borg 2 repository](borg-2.md) is refused as well.
 - `pg_dump` and `pg_restore` of the database's PostgreSQL version or a newer one. The Docker image includes version 19, which also dumps older servers. On a package installation, install `postgresql-client` (Debian, Ubuntu) or `postgresql` (Fedora). See [`PG_DUMP_BINARY`](configuration.md#server-environment-variables) if they are not on the `PATH`.
 
 ### Choose the repository
@@ -53,6 +53,14 @@ In an [append-only repository](append-only.md), old server backups are never pru
 
 !!! note
     The server does not wake a [sleeping repository host](power-management.md) for its own backup. Choose a time when the host is on.
+
+### Storage quotas
+
+A server backup counts against the [storage quota](quotas.md) of its repository and of the [repository's host](server-quotas.md). When either is enabled, the server measures the repository with `borg info` after each of its backups, and notifies you when a threshold is reached.
+
+If the action for that threshold is `block_backups` or `disable_schedule`, later server backups skip the repository for as long as it is over the quota. The backup that crosses the threshold is still made, and other chosen repositories still get theirs. The skipped run is listed under **Recent runs** as **Failed** with the reason, the repository's **Note** says so too, and once its last backup is too old, the dashboard [warns](#warnings-on-the-dashboard) about it.
+
+The server uses the size it last measured. After you free space, sync the repository so that the server measures it again, or raise the quota. Nothing is pruned in a skipped repository.
 
 ## Export the recovery kit
 

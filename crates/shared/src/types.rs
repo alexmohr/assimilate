@@ -310,9 +310,55 @@ pub enum BorgEncryption {
     #[serde(rename = "none")]
     #[strum(serialize = "none")]
     None,
+    /// Borg 2: AES-256 in OCB mode, with the key stored in the repository.
+    #[serde(rename = "aes256-ocb")]
+    #[strum(serialize = "aes256-ocb")]
+    Aes256Ocb,
+    /// Like [`Aes256Ocb`](Self::Aes256Ocb), but with ChaCha20-Poly1305, which
+    /// is faster on processors without AES instructions.
+    #[serde(rename = "chacha20-poly1305")]
+    #[strum(serialize = "chacha20-poly1305")]
+    ChaCha20Poly1305,
+    /// Borg 2: no encryption, but archives are authenticated with SHA-256 to
+    /// detect tampering.
+    #[serde(rename = "authenticated-sha256")]
+    #[strum(serialize = "authenticated-sha256")]
+    AuthenticatedSha256,
+    /// Like [`AuthenticatedSha256`](Self::AuthenticatedSha256), but using
+    /// BLAKE3.
+    #[serde(rename = "authenticated-blake3")]
+    #[strum(serialize = "authenticated-blake3")]
+    AuthenticatedBlake3,
 }
 
 impl BorgEncryption {
+    /// The borg version whose repositories have this mode.
+    #[must_use]
+    pub const fn borg_version(self) -> crate::borg::CommandLine {
+        match self {
+            Self::Repokey
+            | Self::RepokeyBlake2
+            | Self::Keyfile
+            | Self::KeyfileBlake2
+            | Self::Authenticated
+            | Self::AuthenticatedBlake2
+            | Self::None => crate::borg::CommandLine::V1,
+            Self::Aes256Ocb
+            | Self::ChaCha20Poly1305
+            | Self::AuthenticatedSha256
+            | Self::AuthenticatedBlake3 => crate::borg::CommandLine::V2,
+        }
+    }
+
+    /// The mode a new repository of `version` gets unless another is chosen.
+    #[must_use]
+    pub const fn default_for(version: crate::borg::CommandLine) -> Self {
+        match version {
+            crate::borg::CommandLine::V1 => Self::RepokeyBlake2,
+            crate::borg::CommandLine::V2 => Self::Aes256Ocb,
+        }
+    }
+
     /// Returns the exact string borg expects as the `--encryption` argument
     /// value for this mode.
     #[must_use]
@@ -2298,6 +2344,32 @@ mod tests {
             assert_eq!(expected.parse::<BorgEncryption>().unwrap(), variant);
         }
         assert!("unknown".parse::<BorgEncryption>().is_err());
+    }
+
+    #[test]
+    fn every_encryption_belongs_to_one_borg_version() {
+        use crate::borg::CommandLine;
+
+        for (variant, _) in borg_encryption_variants() {
+            assert_eq!(variant.borg_version(), CommandLine::V1);
+        }
+        for mode in [
+            "aes256-ocb",
+            "chacha20-poly1305",
+            "authenticated-sha256",
+            "authenticated-blake3",
+        ] {
+            let variant: BorgEncryption = mode.parse().unwrap();
+            assert_eq!(variant.as_borg_arg(), mode);
+            assert_eq!(variant.borg_version(), CommandLine::V2);
+            assert_eq!(
+                serde_json::to_string(&variant).unwrap(),
+                format!("\"{mode}\"")
+            );
+        }
+        for version in [CommandLine::V1, CommandLine::V2] {
+            assert_eq!(BorgEncryption::default_for(version).borg_version(), version);
+        }
     }
 
     #[test]

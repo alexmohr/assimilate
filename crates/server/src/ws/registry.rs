@@ -41,6 +41,8 @@ pub struct AgentConnection {
     /// Whether the agent's host can run borg, from its Hello or its latest
     /// answer to a check; `None` for an agent too old to say.
     pub borg: Option<BorgStatus>,
+    /// The same of its borg 2. `None` until the agent says it has one.
+    pub borg_2: Option<BorgStatus>,
     /// The host's policy, as the agent reported it after its Hello; `None`
     /// until it has, or for an agent too old to.
     pub host_policy: Option<HostPolicyReport>,
@@ -309,6 +311,7 @@ impl AgentRegistry {
             instance_id,
             snapshot_tools: Vec::new(),
             borg: None,
+            borg_2: None,
             host_policy: None,
             stalled: CancellationToken::new(),
         };
@@ -341,6 +344,7 @@ impl AgentRegistry {
             instance_id,
             snapshot_tools: Vec::new(),
             borg: None,
+            borg_2: None,
             host_policy: None,
             stalled: CancellationToken::new(),
         };
@@ -650,6 +654,24 @@ impl AgentRegistry {
         if let Some(conn) = self.connections.write().await.get_mut(&agent_id) {
             conn.borg = status;
         }
+    }
+
+    /// Records whether a connected agent's host can run borg 2.
+    pub async fn set_borg_2(&self, agent_id: i64, status: BorgStatus) {
+        if let Some(conn) = self.connections.write().await.get_mut(&agent_id) {
+            conn.borg_2 = Some(status);
+        }
+    }
+
+    /// Whether a connected agent's host can run borg 2; `None` for an agent
+    /// that is not connected or has said nothing of it: it has none, or is
+    /// too old to know borg 2.
+    pub async fn borg_2(&self, agent_id: i64) -> Option<BorgStatus> {
+        self.connections
+            .read()
+            .await
+            .get(&agent_id)
+            .and_then(|conn| conn.borg_2.clone())
     }
 
     /// Records the host policy a connected agent reported.

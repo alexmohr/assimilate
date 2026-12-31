@@ -23,7 +23,10 @@ import {
 const props = defineProps<{ agentId: number }>()
 
 const host = useHostProtection(() => props.agentId)
-const rules = computed(() => rankedRules(host.value?.rules ?? []))
+/** A rule the host has no need of asks for nothing, so it is left out. */
+const rules = computed(() =>
+  rankedRules(host.value?.rules ?? []).filter((result) => result.outcome !== 'not_applicable'),
+)
 </script>
 
 <template>
@@ -41,7 +44,7 @@ const rules = computed(() => rankedRules(host.value?.rules ?? []))
       >
     </div>
     <p class="protection-note">
-      The points earned out of those that count. What is unknown or not needed does not count.
+      The points earned out of those that count. What is unknown does not count.
       <template v-if="host.limited_view">
         Only the repositories you may see are taken into account.
       </template>

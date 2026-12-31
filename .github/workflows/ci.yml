@@ -258,6 +258,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y openssh-server
           sudo mkdir -p /run/sshd
       - uses: ./.github/actions/setup-test-borg
+      - uses: ./.github/actions/setup-test-borg2
       - name: Run ignored library tests (require database)
         env:
           DATABASE_URL: postgres://borg:borg_secret@localhost:5432/borg
@@ -707,14 +708,6 @@ jobs:
     uses: ./.github/workflows/build-desktop.yml
     with:
       linux-and-windows: false
-    # Only main's builds, which become the nightly, are signed: no code of a
-    # pull request runs with these secrets.
-    secrets:
-      APPLE_CERTIFICATE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE || '' }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-      APPLE_API_ISSUER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_ISSUER || '' }}
-      APPLE_API_KEY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_KEY_ID || '' }}
-      APPLE_API_PRIVATE_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_PRIVATE_KEY || '' }}
   deps-audit:
     name: Rust Dependency Audit (cargo-deny)
     runs-on: ubuntu-26.04
@@ -1111,13 +1104,6 @@ jobs:
       linux-binaries: false
       windows-package: false
       macos-checks: true
-    # As for the installers above.
-    secrets:
-      APPLE_CERTIFICATE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE || '' }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-      APPLE_API_ISSUER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_ISSUER || '' }}
-      APPLE_API_KEY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_KEY_ID || '' }}
-      APPLE_API_PRIVATE_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_API_PRIVATE_KEY || '' }}
   docker:
     name: Docker Compose (build + start)
     runs-on: ubuntu-26.04
@@ -1193,16 +1179,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: lts/*
-      # The runner has a /dev/kvm that only root may use.
-      - name: Install QEMU
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils
-          sudo chmod 666 /dev/kvm
+      - uses: ./.github/actions/setup-vm-test
       - name: Download the images
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

@@ -28,7 +28,7 @@ use super::{
 use crate::{
     AppState,
     api::audit_trail::ClientIp,
-    catch_up, config_assembler,
+    catch_up,
     db::{self, open_checks::QueuedCheck, repo_jobs::Reconnect},
     job_queue, repo_jobs,
     restore_runs::{self},
@@ -700,7 +700,13 @@ pub(super) async fn send_reconnect_catchup<Si>(
 ) where
     Si: Sink<Message> + Unpin,
 {
-    match config_assembler::config_message(&state.pool, &state.encryption_key, agent_id).await {
+    let message = crate::borg_2::config_message(
+        &state.pool,
+        &state.registry,
+        &state.encryption_key,
+        agent_id,
+    );
+    match message.await {
         Ok(config) => {
             if !send_ws_message(ws_sink, &config).await {
                 tracing::debug!(hostname = %hostname, "ws send failed");

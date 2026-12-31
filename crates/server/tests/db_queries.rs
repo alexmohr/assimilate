@@ -18981,6 +18981,70 @@ async fn machine_settings_round_trip(pool: PgPool) {
     ));
 }
 
+/// A location lists the machines in it under the name of their role, and the
+/// protection score reads the location of both ends of a backup.
+#[sqlx::test(migrations = "./migrations")]
+async fn locations_name_their_machines(pool: PgPool) {
+    use server::{db::locations, error::ApiError};
+
+    let agent = db::insert_agent(&pool, "located", None, "hash", None, None)
+        .await
+        .unwrap();
+    let office = locations::create(&pool, "Office").await.unwrap();
+    let attic = locations::create(&pool, "attic").await.unwrap();
+    assert!(matches!(
+        locations::rename(&pool, attic.id, "OFFICE").await,
+        Err(ApiError::Conflict(_))
+    ));
+    let store = sqlx::query_scalar!(
+        "INSERT INTO repo_hosts (ssh_host, ssh_port) VALUES ('store.lan', 22) RETURNING machine_id"
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for machine_id in [agent.machine_id, store] {
+        locations::set_of_machine(&pool, machine_id, Some(office.id))
+            .await
+            .unwrap();
+    }
+    let listed: Vec<(String, Vec<String>)> = locations::list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| (l.name, l.machines))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("attic".to_owned(), Vec::new()),
+            (
+                "Office".to_owned(),
+                vec!["located".to_owned(), "store.lan".to_owned()]
+            ),
+        ]
+    );
+    assert_eq!(
+        locations::of_machine(&pool, store).await.unwrap(),
+        Some(office)
+    );
+}
+
+/// A database that does not answer is reported as that, not as something the
+/// caller did wrong.
+#[sqlx::test(migrations = "./migrations")]
+async fn locations_report_a_database_that_does_not_answer(pool: PgPool) {
+    use server::{db::locations, error::ApiError};
+
+    pool.close().await;
+    for result in [
+        locations::create(&pool, "Office").await.map(|_| ()),
+        locations::delete(&pool, 1).await,
+        locations::set_of_machine(&pool, 1, None).await,
+    ] {
+        assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+    }
+}
+
 /// The power and availability settings tests set up per role, applied to the
 /// role's machine - where they live since agents, repository hosts and
 /// dependency hosts became roles of one machine.
@@ -22176,4 +22240,48 @@ async fn every_channel_type_can_be_stored_and_others_cannot(pool: PgPool) {
     .execute(&pool)
     .await;
     assert!(unknown.unwrap_err().to_string().contains("channel_type"));
+}
+
+/// The table gives a new repository the borg version of its encryption mode,
+/// and refuses a mode of the other version afterwards.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_repository_keeps_the_borg_version_it_was_created_with(pool: PgPool) {
+    for (encryption, version, other) in [
+        ("repokey", "1", "aes256-ocb"),
+        ("authenticated-blake3", "2", "authenticated"),
+    ] {
+        let repo = db::insert_repo(
+            &pool,
+            &db::InsertRepoParams {
+                name: encryption,
+                repo_path: encryption,
+                ssh_user: "borg",
+                ssh_host: "backup.example.com",
+                ssh_port: 22,
+                passphrase_encrypted: b"encrypted_data",
+                compression: "lz4",
+                encryption,
+                owner_id: None,
+                sync_schedule: None,
+            },
+        )
+        .await
+        .unwrap();
+        let stored: String = sqlx::query_scalar("SELECT borg_version FROM repos WHERE id = $1")
+            .bind(repo.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, version, "{encryption}");
+        assert_eq!(
+            db::get_repo_borg_version(&pool, repo.id).await.unwrap(),
+            repo.encryption.borg_version()
+        );
+        assert!(
+            db::update_repo_encryption(&pool, repo.id, other)
+                .await
+                .is_err(),
+            "{encryption}"
+        );
+    }
 }

@@ -11,6 +11,7 @@ use axum::{
 use serde::Deserialize;
 use shared::{
     audit::AuditEvent,
+    borg::{Borg1Feature, CommandLine},
     crypto::encrypt_passphrase,
     provider::HostProvider,
     repo_address::RepoLocation,
@@ -49,6 +50,7 @@ mod sync_info_calls_tests;
 pub(crate) mod test_helpers;
 mod text_limits;
 
+pub(crate) use self::sync::measure_repo_size;
 pub use self::sync::{
     begin_server_sync_op, clear_import_progress_state, finish_server_sync_task, lock_for_sync,
     refresh_after_deletion, set_server_sync_op, sync_existing_archives, sync_new_archives,
@@ -76,7 +78,7 @@ use super::{
 use crate::{
     AppState, RepoLock,
     borg::Borg,
-    borg_failure, config_assembler,
+    borg_2, borg_failure, config_assembler,
     db::{self, InsertRepoParams, RepoRow, RepoWithStatsRow},
     error::{ApiError, ApiJson},
     repo_certificates::{self, ForNewRepository},
@@ -97,6 +99,7 @@ impl From<RepoRow> for RepoResponse {
             ssh_port: row.ssh_port,
             compression: row.compression,
             encryption: row.encryption,
+            borg_version: row.encryption.borg_version(),
             enabled: row.enabled,
             owner_id: row.owner_id,
             visibility: row.visibility,
@@ -126,6 +129,7 @@ impl From<RepoWithStatsRow> for RepoWithStatsResponse {
             ssh_host_key: row.ssh_host_key,
             compression: row.compression,
             encryption: row.encryption,
+            borg_version: row.encryption.borg_version(),
             enabled: row.enabled,
             importing: row.importing,
             import_error: row.import_error,
@@ -400,6 +404,16 @@ async fn new_repo_address(
     Ok((ssh_port, ssh_port_u16, provider))
 }
 
+/// Where borg of `version` finds the repository at `location`.
+fn repo_url_at(version: CommandLine, location: &RepoLocation, ssh_port: u16) -> String {
+    version.repo_url(
+        location.ssh_user.as_str(),
+        location.ssh_host.as_str(),
+        ssh_port,
+        location.repo_path.as_str(),
+    )
+}
+
 /// Stores the repository `$req` asks for - a [`CreateRepoRequest`] or an
 /// [`InitRepoRequest`] - at its checked `$location` with `$encryption` and its
 /// host pinned to `$host_key`, and evaluates to the stored repository.
@@ -474,13 +488,17 @@ pub async fn create_repo(
     let location = RepoLocation::parse(&req.ssh_user, &req.ssh_host, &req.repo_path)?;
     let (ssh_port, ssh_port_u16, provider) =
         new_repo_address(&state.pool, &req.ssh_host, req.ssh_port, req.provider).await?;
-    helpers::validate_path_exists(&req.ssh_host, &req.ssh_user, ssh_port_u16, &req.repo_path)
-        .await?;
+    let version =
+        helpers::validate_path_exists(&req.ssh_host, &req.ssh_user, ssh_port_u16, &req.repo_path)
+            .await?;
+    borg_2::check_host(&state.pool, version, &req.ssh_host, &req.ssh_user, provider).await?;
     let ssh_host_key = crate::ssh::host_keys::confirmed(&req.ssh_host, ssh_port_u16)
         .await
         .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
-    let repo_url = location.url(ssh_port_u16);
+    let repo_url = repo_url_at(version, &location, ssh_port_u16);
+    let mut env = helpers::borg_base_env_for_provider(&req.passphrase, provider);
+    helpers::add_repo_version(&mut env, version, provider, &repo_url, ssh_port_u16);
 
     let (repo, info_result) = super::append_only::with_new_repository_allowed(
         &state,
@@ -489,16 +507,14 @@ pub async fn create_repo(
         &req.repo_path,
         async {
             let at = (&*req.ssh_host, &*req.ssh_user, &*req.repo_path);
-            let env = helpers::borg_base_env_for_provider(&req.passphrase, provider);
             let (tasks, timeout) = (&state.task_registry, Duration::from_secs(30));
             let info = async |env| {
                 run_borg_info_with_env_if_available(&repo_url, &env, tasks, timeout).await
             };
             let info_result = with_new_repo_certificate(&state, at, env, info).await?;
 
-            let encryption = info_result
-                .as_ref()
-                .map_or("unknown".to_string(), |info| info.encryption.to_string());
+            let encryption =
+                encryption_to_store(info_result.as_ref().map(|info| info.encryption), version);
 
             let repo =
                 insert_new_repo!(&state, req, location, ssh_port, &encryption, &ssh_host_key);
@@ -602,6 +618,17 @@ struct InitialImportWork<'a> {
     op_guard: &'a RepoOpGuard,
 }
 
+/// The encryption mode to store for a new repository of `version`, for which
+/// borg reported `mode`, if it could already say.
+fn encryption_to_store(mode: Option<BorgEncryption>, version: CommandLine) -> String {
+    match (mode, version) {
+        (Some(mode), _) => mode.to_string(),
+        (None, CommandLine::V1) => "unknown".to_owned(),
+        // Its version has to be on record before borg opens it again.
+        (None, CommandLine::V2) => BorgEncryption::default_for(version).to_string(),
+    }
+}
+
 /// Stores the encryption a deferred `borg info` found.
 async fn record_encryption(pool: &PgPool, repo_id: i64, encryption: BorgEncryption) {
     if let Err(e) = db::update_repo_encryption(pool, repo_id, &encryption.to_string()).await {
@@ -657,6 +684,8 @@ async fn run_initial_import_work(work: InitialImportWork<'_>) {
             )
             .await?;
             repo_certificates::authorize(pool, &encryption_key, repo_id, &mut env).await?;
+            let version = db::get_repo_borg_version(pool, repo_id).await?;
+            helpers::add_repo_version(&mut env, version, bg_provider, bg_repo_url, bg_ssh_port);
             run_borg_info_with_retry(bg_repo_url, &env, timeout, &task_state.task_registry).await
         };
         match info.await {
@@ -826,7 +855,7 @@ pub async fn update_repo(
         location,
         ssh_port: req.ssh_port.unwrap_or(22),
         compression,
-        encryption: req.encryption.unwrap_or(BorgEncryption::RepokeyBlake2),
+        encryption: req.encryption.unwrap_or(existing.encryption),
         enabled: req.enabled.unwrap_or(true),
         sync_schedule: req
             .sync_schedule
@@ -1296,7 +1325,9 @@ pub async fn init_repo(
         .await
         .map_err(|e| ApiError::from_ssh(e, ApiError::BadGateway))?;
     check_known_repo_host(&state.pool, &req.ssh_host, ssh_port, &ssh_host_key).await?;
-    let repo_url = location.url(ssh_port_u16);
+    let version = req.encryption.borg_version();
+    borg_2::check_host(&state.pool, version, &req.ssh_host, &req.ssh_user, provider).await?;
+    let repo_url = repo_url_at(version, &location, ssh_port_u16);
 
     let (borg_output, repo) = super::append_only::with_new_repository_allowed(
         &state,
@@ -1305,7 +1336,8 @@ pub async fn init_repo(
         &req.repo_path,
         async {
             let at = (&*req.ssh_host, &*req.ssh_user, &*req.repo_path);
-            let env = helpers::borg_base_env_for_provider(&req.passphrase, provider);
+            let mut env = helpers::borg_base_env_for_provider(&req.passphrase, provider);
+            helpers::add_repo_version(&mut env, version, provider, &repo_url, ssh_port_u16);
             let init = async |env| {
                 run_borg_init(&repo_url, &env, req.encryption, &state.task_registry).await
             };
@@ -1447,7 +1479,9 @@ async fn repo_for_borg(
     repo_certificates::authorize(&state.pool, &state.encryption_key, repo_id, &mut env)
         .await
         .map_err(ApiError::shown_to_admin)?;
-    let repo_url = build_repo_url(&repo.ssh_user, &repo.ssh_host, ssh_port, &repo.repo_path);
+    let version = repo.encryption.borg_version();
+    let repo_url = version.repo_url(&repo.ssh_user, &repo.ssh_host, ssh_port, &repo.repo_path);
+    helpers::add_repo_version(&mut env, version, repo.provider, &repo_url, ssh_port);
     Ok((repo, env, repo_url))
 }
 
@@ -1588,6 +1622,7 @@ pub async fn exec_borg(
         ConsoleCommand::parse(&req.args).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let subcommand = command.subcommand();
 
+    borg_2::check_feature(&state.pool, repo_id, Borg1Feature::Console).await?;
     let (repo, env, repo_url) = repo_for_borg(&state, repo_id).await?;
     // A person reads the times it prints, and nothing else does.
     let mut env = helpers::in_local_time(&env);
@@ -1682,6 +1717,8 @@ pub async fn migrate_encryption(
         shared::crypto::decrypt_passphrase(&repo.passphrase_encrypted, &state.encryption_key)?;
 
     let current_encryption = repo.encryption;
+    Borg1Feature::ChangeEncryption.check(current_encryption.borg_version())?;
+    Borg1Feature::ChangeEncryption.check(req.target_encryption.borg_version())?;
 
     if current_encryption == req.target_encryption {
         return Err(ApiError::BadRequest(
@@ -2451,6 +2488,31 @@ mod tests {
         let recording = record_encryption(&pool, 1, BorgEncryption::Repokey);
         let ((), logs) = crate::test_support::formatted_logs_while(recording).await;
         assert!(logs.contains("failed to update encryption"), "{logs}");
+    }
+
+    #[test]
+    fn a_borg_2_repository_is_stored_as_one_before_borg_tells_its_mode() {
+        let stored = |mode, version| encryption_to_store(mode, version);
+        assert_eq!(stored(None, CommandLine::V1), "unknown");
+        assert_eq!(stored(None, CommandLine::V2), "aes256-ocb");
+        let mode = Some(BorgEncryption::ChaCha20Poly1305);
+        assert_eq!(stored(mode, CommandLine::V2), "chacha20-poly1305");
+    }
+
+    /// A repository keeps its borg version whatever borg reports.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reported_mode_of_the_other_borg_is_not_stored(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool, b"other-borg-mode");
+        let repo_id = crate::test_support::insert_test_repo(&state, "one").await;
+        for (reported, stored) in [
+            (BorgEncryption::Keyfile, BorgEncryption::Keyfile),
+            (BorgEncryption::Aes256Ocb, BorgEncryption::Keyfile),
+        ] {
+            record_encryption(&state.pool, repo_id, reported).await;
+            let repo = db::get_repo_with_passphrase(&state.pool, repo_id).await;
+            assert_eq!(repo.unwrap().encryption, stored);
+        }
     }
 
     use super::*;

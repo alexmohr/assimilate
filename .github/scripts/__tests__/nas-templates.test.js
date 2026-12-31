@@ -18,9 +18,9 @@ const { join } = require("node:path");
 
 /**
  * The Unraid templates and TrueNAS compose files (#721) repeat ports, paths and
- * variables of the images. Nobody installs them in CI, so these tests compare
- * them with the Dockerfiles, the entrypoint and the variables the code reads,
- * and check the rules both platforms put on their files.
+ * variables of the images. The tests that install them run on few pull requests,
+ * so these compare them with the Dockerfiles, the entrypoint and the variables
+ * the code reads, and check the rules both platforms put on their files.
  */
 const ROOT = join(__dirname, "..", "..", "..");
 const UNRAID = "contrib/unraid";

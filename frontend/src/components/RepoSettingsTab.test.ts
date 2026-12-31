@@ -73,6 +73,13 @@ describe('RepoSettingsTab', () => {
     expect(labels({ isAdmin: false })).not.toContain('Append-only')
   })
 
+  it('leaves out what borg 2 repositories cannot have', () => {
+    const labels = mount({ repo: repoFixture({ borg_version: '2' }) })
+      .findAll('.accordion-head .accordion-title')
+      .map((b) => b.text())
+    expect(labels).toEqual(['Repository', 'Power & dependencies', 'Tags', 'Danger zone'])
+  })
+
   it('renders the append-only pane for its section', async () => {
     const wrapper = mount({ section: 'append-only' })
     await flushPromises()

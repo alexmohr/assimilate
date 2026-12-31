@@ -388,6 +388,7 @@ pub async fn observe(pool: &PgPool, agent_id: i64, msg: &AgentToServer) {
         | AgentToServer::HostPolicy { .. }
         | AgentToServer::UpdateStaged { .. }
         | AgentToServer::BorgStatus { .. }
+        | AgentToServer::Borg2Status { .. }
         | AgentToServer::CanaryVerified { .. }
         | AgentToServer::InitRepoCompleted { .. }
         | AgentToServer::StatusUpdate { .. }

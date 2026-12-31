@@ -24,6 +24,7 @@ use axum::{
 };
 use futures_util::future::try_join_all;
 use shared::{
+    locations::UpdateMachineLocationRequest,
     machines::{
         MachineAgentRef, MachineAvailabilityResponse, MachineCheckResponse, MachineDependencyRef,
         MachineRepoHostRef, MachineResponse, MachineRoleKind, MachineRolesResponse,
@@ -314,6 +315,7 @@ async fn machine_response(
         roles: roles_response(&roles),
         power,
         can_shut_down: roles.can_shut_down(),
+        location: db::locations::of_machine(&state.pool, machine_id).await?,
         availability: MachineAvailabilityResponse {
             intermittent: machine.intermittent,
             catch_up_recheck_minutes: machine.catch_up_recheck_minutes,
@@ -538,6 +540,39 @@ pub async fn update_machine_availability(
         db::dependency_catch_ups::clear_dependency_catch_ups_for_machine(&state.pool, machine_id)
             .await?;
     }
+    state.ui_broadcast.send(ServerToUi::DataChanged);
+    Ok(Json(machine_response(&state, machine_id, &admin).await?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/machines/{machine_id}/location",
+    tag = "Machines",
+    operation_id = "updateMachineLocation",
+    params(("machine_id" = i64, Path, description = "Machine ID")),
+    request_body = UpdateMachineLocationRequest,
+    responses(
+        (status = 200, description = "Updated machine", body = MachineResponse),
+        (status = 400, description = "No such location"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found"),
+    )
+)]
+/// Say where a machine is, or that it is not known (admin only). It decides
+/// whether a backup on the machine is an offsite copy of another one.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] for a location that does not exist, or
+/// [`ApiError::NotFound`].
+pub async fn update_machine_location(
+    State(state): State<AppState>,
+    RequireAdmin(admin): RequireAdmin,
+    Path(machine_id): Path<i64>,
+    ApiJson(req): ApiJson<UpdateMachineLocationRequest>,
+) -> Result<Json<MachineResponse>, ApiError> {
+    db::locations::set_of_machine(&state.pool, machine_id, req.location_id).await?;
     state.ui_broadcast.send(ServerToUi::DataChanged);
     Ok(Json(machine_response(&state, machine_id, &admin).await?))
 }

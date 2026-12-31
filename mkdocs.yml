@@ -70,6 +70,7 @@ nav:
       - Repository Management: repositories.md
       - Repository Hosts: repository-hosts.md
       - Provider Guides: provider-guides.md
+      - Borg 2 Repositories: borg-2.md
       - Append-only Repositories: append-only.md
       - Offsite Copies: offsite-copies.md
       - Dependency Hosts: dependency-hosts.md
@@ -77,6 +78,7 @@ nav:
       - SSH Host Keys: ssh-host-keys.md
       - SSH Tunnels: ssh-tunnels.md
       - Power Management: power-management.md
+      - Locations: locations.md
       - VM Snapshots: vm-snapshots.md
       - Filesystem Snapshots: filesystem-snapshots.md
       - Database Dumps: database-dumps.md

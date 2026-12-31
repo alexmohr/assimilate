@@ -40,7 +40,11 @@ pub(super) fn escrowed(target: &TargetRow, escrow: Escrow) -> Verdict {
         BorgEncryption::Repokey
         | BorgEncryption::RepokeyBlake2
         | BorgEncryption::Authenticated
-        | BorgEncryption::AuthenticatedBlake2 => false,
+        | BorgEncryption::AuthenticatedBlake2
+        | BorgEncryption::Aes256Ocb
+        | BorgEncryption::ChaCha20Poly1305
+        | BorgEncryption::AuthenticatedSha256
+        | BorgEncryption::AuthenticatedBlake3 => false,
     };
     let missing = |detail: &str| {
         Verdict::Missing(

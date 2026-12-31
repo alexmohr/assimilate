@@ -43,6 +43,8 @@ A threshold can't be negative, and the warning threshold can't be higher than th
 
 Disabling a schedule pushes an updated configuration to every agent assigned to it, so the agent stops running that schedule immediately rather than waiting for its next check-in. A disabled schedule can be re-enabled at any time from the [Scheduling](scheduling.md) page.
 
+The [server's backup of itself](server-backup.md#storage-quotas) has no schedule here to disable. Both `block_backups` and `disable_schedule` make it skip the repository for as long as the repository is over the threshold. When a server backup is what crosses the threshold, `block_backups` also disables every schedule for the repository, while `disable_schedule` disables none of them.
+
 !!! tip
     Use `disable_schedule` for a targeted response when several schedules feed the same repository, and reserve `block_backups` for repositories where any further growth is unacceptable.
 
@@ -68,6 +70,8 @@ flowchart TD
     CritAction --> CDisable["disable_schedule: disable triggering schedule"]
 ```
 
+A [server backup](server-backup.md) is checked the same way, with the size the server measures right after it.
+
 Because enforcement runs after the triggering backup has already completed, the backup that crosses the threshold is never itself blocked — only *subsequent* runs of the affected schedule(s) are stopped.
 
 ### Whose numbers count
@@ -79,6 +83,10 @@ The size a backup is checked against is the one its agent reports at the end of 
 - `disable_schedule` disables the schedule the agent named only if that schedule runs on the agent and writes into this repository, as its main repository or as a copy. A report naming any other schedule is filed, notified and caught up as a run with no schedule.
 
 So a real breach stops the reporting host's schedules at once, and other hosts' schedules once the server's measurement has caught up, normally by the next backup into the repository.
+
+### Append-only storage
+
+borg does not count the data of pruned archives, but on [append-only](append-only.md) storage that data keeps its space until something with full access compacts the repository. If the storage provider restricts the key, as with BorgBase's [append-only access](provider-guides.md#append-only-keys), only the provider can do that. The size a quota is checked against can then be lower than what the provider bills or limits, so set the thresholds well below the provider's limit.
 
 ## Host Storage Quotas
 

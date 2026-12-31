@@ -112,6 +112,34 @@ pub struct ServerBackupRepoResponse {
     pub append_only: bool,
     /// When a server backup last succeeded there.
     pub last_success_at: Option<Timestamp>,
+    /// Which storage quota keeps server backups out of it now, if it is chosen
+    /// and one does.
+    pub over_quota: Option<ServerBackupQuotaBlock>,
+}
+
+/// A breached storage quota whose action stops server backups into a
+/// repository.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TS,
+    utoipa::ToSchema,
+    thiserror::Error,
+)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ServerBackupQuotaBlock {
+    /// The repository's own.
+    #[error("the repository is over its storage quota, whose action stops backups")]
+    Repository,
+    /// The one its host's repositories share.
+    #[error("the repository's host is over its storage quota, whose action stops backups")]
+    Host,
 }
 
 /// Why a repository cannot hold a server backup.
@@ -139,6 +167,12 @@ pub enum ServerBackupRefusal {
          without the server it is meant to replace"
     )]
     KeyfileOnServer,
+    /// It is a borg 2 repository.
+    #[error(
+        "it is a borg 2 repository, which is experimental: the server is backed up to borg 1.x \
+         repositories only"
+    )]
+    Borg2,
 }
 
 impl ServerBackupRefusal {
@@ -148,10 +182,13 @@ impl ServerBackupRefusal {
     pub const fn of(encryption: BorgEncryption) -> Option<Self> {
         match encryption {
             BorgEncryption::Repokey | BorgEncryption::RepokeyBlake2 => None,
+            BorgEncryption::Aes256Ocb | BorgEncryption::ChaCha20Poly1305 => Some(Self::Borg2),
             BorgEncryption::Keyfile | BorgEncryption::KeyfileBlake2 => Some(Self::KeyfileOnServer),
             BorgEncryption::None
             | BorgEncryption::Authenticated
-            | BorgEncryption::AuthenticatedBlake2 => Some(Self::NotEncrypted),
+            | BorgEncryption::AuthenticatedBlake2
+            | BorgEncryption::AuthenticatedSha256
+            | BorgEncryption::AuthenticatedBlake3 => Some(Self::NotEncrypted),
         }
     }
 }

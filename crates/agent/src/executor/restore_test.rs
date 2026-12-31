@@ -11,7 +11,7 @@ use std::path::Path;
 
 use shared::{
     borg::{
-        RepoHold,
+        CommandLine, RepoHold, WrittenArgs,
         log_json::{BorgLogLine, BorgMsgId, parse_diagnostics, stderr_lines, truncate_chars},
     },
     protocol::AgentToServer,
@@ -166,13 +166,16 @@ impl RestoreTestJob {
     }
 }
 
-async fn extract_and_compare(
+pub(super) async fn extract_and_compare(
     request: &RestoreTestRequest,
     borg: &Borg,
     env: &[(String, String)],
     dir: &Path,
 ) -> Result<RestoreTestReport, String> {
+    let failed_to_run = |e: std::io::Error| format!("failed to execute borg: {e}");
+    let line = CommandLine::of(env).map_err(failed_to_run)?;
     let extract = with_sample(
+        line,
         &[
             "extract",
             "--log-json",
@@ -189,7 +192,7 @@ async fn extract_and_compare(
     let extracted = borg
         .run_in_dir(&extract, env, dir)
         .await
-        .map_err(|e| format!("failed to execute borg: {e}"))?;
+        .map_err(failed_to_run)?;
     let mut warnings = None;
     match BorgEnd::of(&extracted) {
         BorgEnd::Done => {}
@@ -199,6 +202,7 @@ async fn extract_and_compare(
     }
 
     let list = with_sample(
+        line,
         &[
             "list",
             "--log-json",
@@ -213,7 +217,7 @@ async fn extract_and_compare(
     let listed = borg
         .run_in_dir(&list, env, dir)
         .await
-        .map_err(|e| format!("failed to execute borg: {e}"))?;
+        .map_err(failed_to_run)?;
     match BorgEnd::of(&listed) {
         BorgEnd::Done | BorgEnd::Warned(_) => {}
         BorgEnd::Failed(said) => return Ok(failed(format!("borg could not list: {said}"))),
@@ -230,14 +234,18 @@ async fn extract_and_compare(
 
 /// `flags` followed by the archive and a pattern for exactly each file of the
 /// sample, which may be stored with a leading `./`.
-fn with_sample(flags: &[&str], request: &RestoreTestRequest) -> Vec<String> {
-    let archive = format!("::{}", request.archive_name);
+fn with_sample(
+    line: CommandLine,
+    flags: &[&str],
+    request: &RestoreTestRequest,
+) -> WrittenArgs<String> {
+    let archive = line.archive("", &request.archive_name);
     let patterns = request
         .files
         .iter()
         .flat_map(|file| [format!("pf:{}", file.path), format!("pf:./{}", file.path)]);
     let positional: Vec<String> = std::iter::once(archive).chain(patterns).collect();
-    Borg::args_with_positional(flags, &positional)
+    line.args(Borg::args_with_positional(flags, &positional))
 }
 
 fn failed(failure: String) -> RestoreTestReport {

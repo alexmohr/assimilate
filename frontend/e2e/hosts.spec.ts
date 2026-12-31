@@ -91,11 +91,15 @@ test.describe('Hosts management', () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loginAsAdmin(page)
-    await mockRunningBackupOperation(page)
     await page.goto('/agents')
     await page.waitForLoadState('networkidle')
     await showEveryAgent(page)
-    await expect(agentRow(page, 'web-server-01').locator('.agents-running')).toBeVisible()
+    // The rows compared include one that says what is wrong and one that has
+    // nothing to say, which used to end at different places.
+    await expect(agentRow(page, 'unassigned-01').locator('.list-row-chips')).toHaveText(
+      'No schedules',
+    )
+    await expect(agentRow(page, 'disabled-only-01').locator('.list-row-chips')).toHaveText('')
 
     for (const selector of ['.agents-row-protection', '.agents-row-when']) {
       const edges = await page.locator(`.list-row ${selector}`).evaluateAll((cells) =>

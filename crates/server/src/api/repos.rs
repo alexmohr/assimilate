@@ -50,6 +50,7 @@ mod sync_info_calls_tests;
 pub(crate) mod test_helpers;
 mod text_limits;
 
+pub(crate) use self::sync::measure_repo_size;
 pub use self::sync::{
     begin_server_sync_op, clear_import_progress_state, finish_server_sync_task, lock_for_sync,
     refresh_after_deletion, set_server_sync_op, sync_existing_archives, sync_new_archives,

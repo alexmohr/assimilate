@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notification_rules (channel_id, event_type, enabled) SELECT $1, kind, true FROM UNNEST(ARRAY['backup_warning', 'backup_failed']) AS kind",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a50f94d8f547b7067e997fdecac35685916cefb8a9abc0bfe2be3ddcefc66a69"
+}

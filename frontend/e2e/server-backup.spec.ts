@@ -7,9 +7,21 @@ import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
 /**
  * The server's backup of itself (docs/server-backup.md). The demo seeds the
  * repository `server-self-backup` for it, one finished run and an exported
- * recovery kit (`seed-demo.sh`).
+ * recovery kit (`seed-demo.sh`). The repository has a storage quota it is far
+ * from reaching.
  */
+const SEEDED_QUOTA = {
+  warn_bytes: 8_589_934_592,
+  critical_bytes: 10_737_418_240,
+  warn_action: 'notify_only',
+  critical_action: 'block_backups',
+  enabled: true,
+}
+
 test.describe('Server backup', () => {
+  // In order, because only one server backup runs at a time.
+  test.describe.configure({ mode: 'default' })
+
   test('an admin backs the server up and takes a recovery kit away', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/server-backup')
@@ -35,6 +47,35 @@ test.describe('Server backup', () => {
     expect(JSON.parse(kit)).toMatchObject({ format: 1 })
     expect(kit).not.toContain('demo-passphrase-123')
     await expect(page.getByText('Up to date, exported')).toBeVisible()
+  })
+
+  test('a repository over its storage quota is skipped, and the page says why', async ({
+    page,
+  }) => {
+    await loginAsAdmin(page)
+    const repo = await seededIdByName(page, '/api/repos', 'server-self-backup')
+    const setQuota = async (quota: object): Promise<void> => {
+      const saved = await page.request.put(`/api/repos/${repo}/quota`, { data: quota })
+      expect(saved.status()).toBe(200)
+    }
+    const note = page.getByText('Over its storage quota: server backups skip it')
+    await setQuota({ ...SEEDED_QUOTA, warn_bytes: null, critical_bytes: 1 })
+    try {
+      await page.goto('/server-backup')
+      await expect(note).toBeVisible()
+
+      const runs = page.locator('.panel').filter({ hasText: 'Recent runs' }).locator('tbody tr')
+      const before = await runs.count()
+      await page.getByRole('button', { name: 'Back up now' }).click()
+      await expect(runs).toHaveCount(before + 1)
+      await expect(runs.first()).toContainText('Failed', { timeout: 60_000 })
+      await expect(runs.first()).toContainText('skipped: the repository is over its storage quota')
+    } finally {
+      await setQuota(SEEDED_QUOTA)
+    }
+    await page.reload()
+    await expect(page.getByRole('checkbox', { name: 'server-self-backup' })).toBeChecked()
+    await expect(note).toBeHidden()
   })
 
   test('its archives are not offered for browsing', async ({ page }) => {

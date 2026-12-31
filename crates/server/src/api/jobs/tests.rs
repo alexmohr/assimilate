@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use shared::{
-    job_queue::JobOrigin,
-    protocol::ServerToAgent,
-    time::Timestamp,
-    types::{RepoId, ScheduleType},
-};
+use shared::{job_queue::JobOrigin, protocol::ServerToAgent, time::Timestamp, types::ScheduleType};
 use sqlx::PgPool;
 
 use super::*;
@@ -102,6 +97,21 @@ impl Fixture {
             Err(e) => axum::response::IntoResponse::into_response(e).status(),
         }
     }
+
+    /// Connects the agent, and checks that cancelling the job `id` asks it to
+    /// stop its backup.
+    async fn cancel_reaches_agent(&self, user: &AuthUser, id: &str) {
+        let (tx, mut agent) = tokio::sync::mpsc::channel(4);
+        let registry = &self.state.registry;
+        registry
+            .register(self.agent_id, tx, false, None, None)
+            .await;
+        assert_eq!(self.cancel(user, id).await, StatusCode::ACCEPTED);
+        assert!(matches!(
+            agent.try_recv(),
+            Ok(ServerToAgent::CancelBackup { repo_id }) if repo_id.0 == self.repo_id
+        ));
+    }
 }
 
 #[ignore = "requires DATABASE_URL"]
@@ -184,19 +194,7 @@ async fn a_running_backup_is_cancelled_on_its_agent(pool: PgPool) {
     );
     assert!(!outcomes.try_recv().unwrap().success);
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-    let registry = &fixture.state.registry;
-    registry
-        .register(fixture.agent_id, tx, false, None, None)
-        .await;
-    assert_eq!(
-        fixture.cancel(&operator, &job.id).await,
-        StatusCode::ACCEPTED
-    );
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(ServerToAgent::CancelBackup { repo_id }) if repo_id.0 == fixture.repo_id
-    ));
+    fixture.cancel_reaches_agent(&operator, &job.id).await;
 }
 
 /// An agent only stops backups, and nobody cancels the server's maintenance.
@@ -529,19 +527,7 @@ async fn a_backup_the_queue_lost_is_listed_and_can_be_cancelled(pool: PgPool) {
         StatusCode::FORBIDDEN
     );
 
-    let (tx, mut agent) = tokio::sync::mpsc::channel(4);
-    let registry = &fixture.state.registry;
-    registry
-        .register(fixture.agent_id, tx, false, None, None)
-        .await;
-    assert_eq!(
-        fixture.cancel(&operator, &job.id).await,
-        StatusCode::ACCEPTED
-    );
-    assert!(matches!(
-        agent.try_recv(),
-        Ok(ServerToAgent::CancelBackup { repo_id }) if repo_id == RepoId(fixture.repo_id)
-    ));
+    fixture.cancel_reaches_agent(&operator, &job.id).await;
 
     let answered = stopped_backup::Announce::Always;
     stopped_backup::cancel(&fixture.state, fixture.agent_id, fixture.repo_id, answered)

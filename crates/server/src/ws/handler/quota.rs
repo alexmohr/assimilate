@@ -29,14 +29,39 @@ pub(super) fn quota_event_type(status: db::quota::QuotaStatus) -> EventType {
     }
 }
 
-/// Dispatches the notification for a repo- or server-quota breach. Shared by both the
-/// per-repo and per-host (shared SSH host) quota checks in [`handle_session_message`], which
-/// otherwise duplicate this status-to-label, status-to-`EventType`, and dispatch logic almost
-/// verbatim.
-fn dispatch_quota_breach_notification(
+/// What a notification says about a repository over its own quota.
+pub(crate) fn repo_quota_message(
+    status: db::quota::QuotaStatus,
+    repo_name: &str,
+    size: i64,
+) -> String {
+    let status = quota_status_label(status);
+    format!(
+        "Repository quota {status} for repo {repo_name}: current size {size} bytes exceeds \
+         configured limits"
+    )
+}
+
+/// What a notification says about a host whose repositories are over its quota.
+pub(crate) fn server_quota_message(
+    status: db::quota::QuotaStatus,
+    ssh_host: &str,
+    total: i64,
+) -> String {
+    let status = quota_status_label(status);
+    format!(
+        "Server quota {status} for host {ssh_host}: combined deduplicated size {total} bytes \
+         exceeds configured limits"
+    )
+}
+
+/// Dispatches the notification for a repo- or server-quota breach. Shared by the per-repo and
+/// per-host (shared SSH host) quota checks after an agent's backup and after the server's
+/// backup of itself, which has no `agent_id`.
+pub(crate) fn dispatch_quota_breach_notification(
     state: &AppState,
     hostname: &str,
-    agent_id: i64,
+    agent_id: Option<i64>,
     repo_name: &str,
     repo_id: i64,
     quota_status: db::quota::QuotaStatus,
@@ -50,7 +75,7 @@ fn dispatch_quota_breach_notification(
         error_message: Some(message),
         timestamp: Timestamp::now(),
         repo_id: Some(repo_id),
-        agent_id: Some(agent_id),
+        agent_id,
         schedule_id: None,
         schedule_name: None,
         archive_name: None,
@@ -143,14 +168,11 @@ pub(super) async fn check_repo_quota_after_backup(
         "repository quota exceeded"
     );
 
-    let message = format!(
-        "Repository quota {status_label} for repo {repo_name}: current size {repo_unique_csize} \
-         bytes exceeds configured limits",
-    );
+    let message = repo_quota_message(quota_status, repo_name, repo_unique_csize);
     dispatch_quota_breach_notification(
         state,
         hostname,
-        agent_id,
+        Some(agent_id),
         repo_name,
         repo_id,
         quota_status,
@@ -226,14 +248,11 @@ pub(super) async fn check_server_quota_after_backup(
         "server quota exceeded"
     );
 
-    let message = format!(
-        "Server quota {status_label} for host {ssh_host}: combined deduplicated size \
-         {total_deduplicated_size} bytes exceeds configured limits",
-    );
+    let message = server_quota_message(quota_status, &ssh_host, total_deduplicated_size);
     dispatch_quota_breach_notification(
         state,
         hostname,
-        agent_id,
+        Some(agent_id),
         repo_name,
         repo_id,
         quota_status,

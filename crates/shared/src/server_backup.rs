@@ -112,6 +112,34 @@ pub struct ServerBackupRepoResponse {
     pub append_only: bool,
     /// When a server backup last succeeded there.
     pub last_success_at: Option<Timestamp>,
+    /// Which storage quota keeps server backups out of it now, if it is chosen
+    /// and one does.
+    pub over_quota: Option<ServerBackupQuotaBlock>,
+}
+
+/// A breached storage quota whose action stops server backups into a
+/// repository.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TS,
+    utoipa::ToSchema,
+    thiserror::Error,
+)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ServerBackupQuotaBlock {
+    /// The repository's own.
+    #[error("the repository is over its storage quota, whose action stops backups")]
+    Repository,
+    /// The one its host's repositories share.
+    #[error("the repository's host is over its storage quota, whose action stops backups")]
+    Host,
 }
 
 /// Why a repository cannot hold a server backup.

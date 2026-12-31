@@ -29,6 +29,13 @@ describe('serverBackupRepoNote', () => {
     expect(serverBackupRepoNote(serverBackupRepoFixture({ refused }))).toBe(note)
   })
 
+  it.each([
+    ['repository', 'Over its storage quota: server backups skip it'],
+    ['host', "Its host is over the host's storage quota: server backups skip it"],
+  ] as const)('says which quota keeps backups out: %s', (over_quota, note) => {
+    expect(serverBackupRepoNote(serverBackupRepoFixture({ over_quota }))).toBe(note)
+  })
+
   it('names the hosts that share it and that it is never pruned', () => {
     const repo = serverBackupRepoFixture({ shared_with: ['web-1', 'web-2'], append_only: true })
     expect(serverBackupRepoNote(repo)).toBe(

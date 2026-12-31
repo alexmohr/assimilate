@@ -54,6 +54,14 @@ In an [append-only repository](append-only.md), old server backups are never pru
 !!! note
     The server does not wake a [sleeping repository host](power-management.md) for its own backup. Choose a time when the host is on.
 
+### Storage quotas
+
+A server backup counts against the [storage quota](quotas.md) of its repository and of the [repository's host](server-quotas.md). When either is enabled, the server measures the repository with `borg info` after each of its backups, and notifies you when a threshold is reached.
+
+If the action for that threshold is `block_backups` or `disable_schedule`, later server backups skip the repository for as long as it is over the quota. The backup that crosses the threshold is still made, and other chosen repositories still get theirs. The skipped run is listed under **Recent runs** as **Failed** with the reason, the repository's **Note** says so too, and once its last backup is too old, the dashboard [warns](#warnings-on-the-dashboard) about it.
+
+The server uses the size it last measured. After you free space, sync the repository so that the server measures it again, or raise the quota. Nothing is pruned in a skipped repository.
+
 ## Export the recovery kit
 
 The recovery kit is a small text file with the server's secret key, and the address and passphrase of each repository the server backs itself up into. It is encrypted with a recovery passphrase that you choose.

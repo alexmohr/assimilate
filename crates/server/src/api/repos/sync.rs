@@ -25,19 +25,16 @@ use crate::{
     ws::ui_broadcast::UiBroadcast,
 };
 
-/// Refreshes the authoritative repo statistics from `borg info --json`
-/// (`cache.stats`) plus the archive count from the just-completed `borg list`.
-/// These are the single source of truth for repo size/archive numbers; failures
-/// are logged but never abort a sync.
-pub(super) async fn refresh_repo_info_stats(
-    pool: &PgPool,
+/// The repository's statistics from `borg info --json` (`cache.stats`), or
+/// `None`, with the reason logged, if borg does not give them.
+async fn read_repo_info_stats(
     borg_repo: &str,
-    env: &std::collections::HashMap<String, String>,
+    env: &HashMap<String, String>,
     repo_id: i64,
     archive_count: i64,
     timeout: Duration,
     task_registry: &shared::task_registry::TaskRegistry,
-) {
+) -> Option<db::RepoInfoStats> {
     let options = ["--json", "--lock-wait", LOCK_WAIT_SECS, "--"];
     let output = match tokio::time::timeout(
         timeout,
@@ -50,7 +47,7 @@ pub(super) async fn refresh_repo_info_stats(
         Ok(Ok(output)) => output,
         Ok(Err(e)) => {
             warn!(repo_id, error = %e, "failed to run borg info for repo stats");
-            return;
+            return None;
         }
         Err(_) => {
             let timeout_secs = timeout.as_secs();
@@ -58,26 +55,26 @@ pub(super) async fn refresh_repo_info_stats(
                 repo_id,
                 timeout_secs, "borg info timed out refreshing repo stats"
             );
-            return;
+            return None;
         }
     };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         warn!(repo_id, %stderr, "borg info (repo stats) failed");
-        return;
+        return None;
     }
 
     let json: serde_json::Value = match serde_json::from_slice(&output.stdout) {
         Ok(v) => v,
         Err(e) => {
             warn!(repo_id, error = %e, "failed to parse borg info repo stats");
-            return;
+            return None;
         }
     };
 
     let stats = json.get("cache").and_then(|v| v.get("stats"));
-    let info_stats = db::RepoInfoStats {
+    Some(db::RepoInfoStats {
         original_size: stats
             .and_then(|s| s.get("total_size"))
             .and_then(serde_json::Value::as_i64)
@@ -99,10 +96,56 @@ pub(super) async fn refresh_repo_info_stats(
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(0),
         archive_count,
-    };
+    })
+}
 
-    if let Err(e) = db::update_repo_info_stats(pool, repo_id, &info_stats).await {
+/// Refreshes the authoritative repo statistics from `borg info --json`
+/// (`cache.stats`) plus the archive count from the just-completed `borg list`.
+/// These are the single source of truth for repo size/archive numbers; failures
+/// are logged but never abort a sync.
+pub(super) async fn refresh_repo_info_stats(
+    pool: &PgPool,
+    borg_repo: &str,
+    env: &HashMap<String, String>,
+    repo_id: i64,
+    archive_count: i64,
+    timeout: Duration,
+    task_registry: &shared::task_registry::TaskRegistry,
+) {
+    let Some(stats) = read_repo_info_stats(
+        borg_repo,
+        env,
+        repo_id,
+        archive_count,
+        timeout,
+        task_registry,
+    )
+    .await
+    else {
+        return;
+    };
+    if let Err(e) = db::update_repo_info_stats(pool, repo_id, &stats).await {
         warn!(repo_id, error = %e, "failed to persist repo info stats");
+    }
+}
+
+/// Measures the repository's size with `borg info` and stores it, for a backup
+/// no sync follows. How many archives there are stays as the last sync counted
+/// them. Failures are logged.
+pub(crate) async fn measure_repo_size(
+    state: &AppState,
+    borg_repo: &str,
+    env: &HashMap<String, String>,
+    repo_id: i64,
+) {
+    let timeout = get_borg_timeout(&state.pool).await;
+    let registry = &state.task_registry;
+    let Some(stats) = read_repo_info_stats(borg_repo, env, repo_id, 0, timeout, registry).await
+    else {
+        return;
+    };
+    if let Err(e) = db::update_repo_sizes(&state.pool, repo_id, &stats).await {
+        warn!(repo_id, error = %e, "failed to persist the repository's measured size");
     }
 }
 

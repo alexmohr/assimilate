@@ -19,6 +19,8 @@ use crate::{
     test_support::{build_test_state, insert_test_repo, install_fake_borg, write_script},
 };
 
+mod quota;
+
 /// Notes its arguments, checks that the staged files are where it runs, and
 /// answers like borg. `FAIL` and `HANG` stand for a command.
 const BORG: &str = r#"#!/bin/sh

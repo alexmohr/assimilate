@@ -61,7 +61,7 @@ mod login_refused_tests;
 mod maintenance;
 mod notify;
 pub(crate) use self::notify::spawn_notification_dispatch;
-mod quota;
+pub(crate) mod quota;
 mod replies;
 mod run_event;
 mod session;

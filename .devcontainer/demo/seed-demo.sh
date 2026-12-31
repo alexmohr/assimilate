@@ -2921,6 +2921,15 @@ SERVER_REPO_ID=$(api POST "/api/repos" "{
     \"passphrase\": \"demo-passphrase-123\",
     \"compression\": \"zstd,3\"
 }" | jq -r '.id')
+# docs/server-backup.md#storage-quotas. With a quota, the server measures the
+# repository after its own backup.
+api PUT "/api/repos/$SERVER_REPO_ID/quota" '{
+    "warn_bytes": 8589934592,
+    "critical_bytes": 10737418240,
+    "warn_action": "notify_only",
+    "critical_action": "block_backups",
+    "enabled": true
+}' > /dev/null
 # The backup waits in the repository's queue until its first sync is over.
 api PUT /api/server-backup "{
     \"enabled\": true,
@@ -2938,6 +2947,12 @@ for _attempt in $(seq 1 60); do
 done
 if [ "$(echo "$SERVER_BACKUP" | jq -r '.health')" != "current" ]; then
     echo "expected the server to be backed up, the server said: $SERVER_BACKUP" >&2
+    exit 1
+fi
+MEASURED=$(PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -tAc \
+    "SELECT deduplicated_size > 0 FROM repo_stats WHERE repo_id = $SERVER_REPO_ID")
+if [ "$MEASURED" != "t" ]; then
+    echo "expected the server backup to be measured for its repository's quota" >&2
     exit 1
 fi
 api POST /api/server-backup/recovery-kit '{"passphrase": "demo-recovery-passphrase"}' > /dev/null

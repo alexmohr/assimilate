@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports br SET schedule_id = s.id\n           FROM agents a\n           JOIN schedule_targets st ON st.agent_id = a.id\n           JOIN schedules s ON s.id = st.schedule_id AND s.schedule_type = 'backup'\n           JOIN schedule_repos sr ON sr.schedule_id = s.id\n           WHERE br.repo_id = $1 AND sr.repo_id = br.repo_id AND a.id = br.agent_id\n             AND br.schedule_id IS NULL AND br.run_id IS NULL AND br.borg_command IS NULL\n             AND br.status = 'success' AND NOT br.incomplete\n             AND starts_with(br.archive_name, a.hostname || '-s' || s.id || '-')\n             AND substr(br.archive_name, length(a.hostname || '-s' || s.id || '-') + 1)\n                 ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'\n             AND NOT EXISTS (\n                 SELECT 1 FROM backup_reports run\n                 WHERE run.repo_id = br.repo_id AND run.agent_id = br.agent_id\n                   AND run.schedule_id = s.id\n                   AND (run.status IN ('pending', 'started')\n                        OR br.started_at BETWEEN run.started_at AND run.finished_at\n                        OR run.archive_name = br.archive_name))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c7e6328d16b7c20a41350e39237225c1a8924961ca520124e3494bb8ba8c9964"
+}

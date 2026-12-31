@@ -599,6 +599,7 @@ pub(super) async fn import_and_persist_archives(
         .collect();
     db::bulk_insert_backup_reports(pool, &report_params).await?;
     db::incomplete_archives::mark_imported_set_aside(pool, repo_id).await?;
+    db::imported_reports::link_to_schedules(pool, repo_id).await?;
 
     Ok(ImportOutcome {
         processed,
@@ -707,6 +708,9 @@ pub(super) async fn sync_archives(
     };
 
     if to_import.is_empty() {
+        // An archive imported while a run was still going is linked once that
+        // run has ended.
+        db::imported_reports::link_to_schedules(pool, repo_id).await?;
         refresh_repo_info_stats(
             pool,
             &borg_repo,

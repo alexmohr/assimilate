@@ -22,6 +22,8 @@ pub mod dependency_hosts;
 pub mod dispatch;
 /// Enrollment tokens: single-use tokens a new host trades for an agent token.
 pub mod enrollment_tokens;
+/// Imported archives and the schedules they name.
+pub mod imported_reports;
 /// Archives of runs that lost a backup source, and their one catch-up.
 pub mod incomplete_archives;
 /// What the job queue records in the reports of the runs it holds.

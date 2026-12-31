@@ -152,6 +152,14 @@ During import, each archive's hostname is resolved to a registered agent:
 
 Unmatched archives can be resolved later by adding hostname patterns and running a re-scan.
 
+An imported archive also counts as a backup of the schedule that wrote it, for example in the [protection score](protection-score.md), when nothing else tells the server about that run:
+
+- its name is the one the schedule gives its archives, `<hostname>-s<schedule id>-<timestamp>`,
+- the schedule backs up this host to this repository,
+- no run on record lists the archive, was under way when the archive was begun, or is still going.
+
+Every sync checks this again, also for archives imported earlier. Any other archive is listed for its host without a schedule.
+
 ## Re-scanning Unmatched Archives
 
 After adding hostname aliases to agents, you can re-scan a repository to match previously unmatched archives against the updated patterns.

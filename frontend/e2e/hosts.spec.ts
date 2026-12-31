@@ -91,6 +91,11 @@ test.describe('Hosts management', () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loginAsAdmin(page)
+    // A backup from years ago is the longest time a row has to fit.
+    await mockScheduleOneHealth(page, {
+      hostname: 'disabled-only-01',
+      last_success_at: '2020-01-01T02:00:00Z',
+    })
     await page.goto('/agents')
     await page.waitForLoadState('networkidle')
     await showEveryAgent(page)
@@ -100,6 +105,9 @@ test.describe('Hosts management', () => {
       'No schedules',
     )
     await expect(agentRow(page, 'disabled-only-01').locator('.list-row-chips')).toHaveText('')
+    await expect(agentRow(page, 'disabled-only-01').locator('.agents-row-when')).toHaveText(
+      /^\d{4}d ago$/,
+    )
 
     for (const selector of ['.agents-row-protection', '.agents-row-when']) {
       const edges = await page.locator(`.list-row ${selector}`).evaluateAll((cells) =>

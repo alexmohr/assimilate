@@ -13,8 +13,9 @@ CREATE TABLE locations (
 -- "Office" and "office" are one place.
 CREATE UNIQUE INDEX locations_name_key ON locations (LOWER(name));
 
--- A location a machine is in cannot be deleted.
+-- A location a machine is in cannot be deleted. NO ACTION rather than RESTRICT,
+-- which newer PostgreSQL versions report under another error code.
 ALTER TABLE machines
-    ADD COLUMN location_id BIGINT REFERENCES locations (id) ON DELETE RESTRICT;
+    ADD COLUMN location_id BIGINT REFERENCES locations (id);
 
 CREATE INDEX idx_machines_location_id ON machines (location_id);

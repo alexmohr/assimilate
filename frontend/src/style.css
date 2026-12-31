@@ -2942,6 +2942,11 @@
       padding-right: calc(16px + var(--space-3));
     }
 
+    /* With nothing in it, it would still take a gap off the line above. */
+    .list-row-chips:empty {
+      display: none;
+    }
+
     .list-row-chevron {
       position: absolute;
       top: var(--space-5);

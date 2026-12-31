@@ -86,6 +86,27 @@ test.describe('Hosts management', () => {
     await expect(reported.locator('[data-col="last-backup"]')).toHaveText(/^\d+d ago$/)
   })
 
+  test('on a phone the score and the last backup line up from row to row', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loginAsAdmin(page)
+    await mockRunningBackupOperation(page)
+    await page.goto('/agents')
+    await page.waitForLoadState('networkidle')
+    await showEveryAgent(page)
+    await expect(agentRow(page, 'web-server-01').locator('.agents-running')).toBeVisible()
+
+    for (const selector of ['.agents-row-protection', '.agents-row-when']) {
+      const edges = await page.locator(`.list-row ${selector}`).evaluateAll((cells) =>
+        cells.map((cell) => {
+          const { left, right } = cell.getBoundingClientRect()
+          return `${Math.round(left)}-${Math.round(right)}`
+        }),
+      )
+      expect(edges.length).toBeGreaterThan(1)
+      expect(new Set(edges).size, `${selector}: ${edges.join(', ')}`).toBe(1)
+    }
+  })
+
   test('hosts list groups its rows by the agent version each host reports', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/agents')

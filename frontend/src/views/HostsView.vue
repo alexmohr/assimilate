@@ -1749,10 +1749,17 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
     border-top: 1px solid var(--border);
   }
 
-  /* The last-backup figure sits at the end of the name's line, clear of the
-     chevron pinned to the row's top-right corner. */
+  /* The score and the last-backup figure keep one width whatever they say, so
+     both line up from row to row. */
   .agents-row-when {
-    padding-right: var(--space-8);
+    flex-shrink: 0;
+    min-width: 3.75rem;
+    text-align: right;
+  }
+
+  .agents-row-protection {
+    justify-content: center;
+    min-width: 4rem;
   }
 }
 </style>

@@ -20224,60 +20224,40 @@ esac
         assert!(detail.unwrap().contains("a-2"));
     }
 
-    #[tokio::test]
-    #[ignore = "requires DATABASE_URL"]
-    async fn maintenance_stops_when_an_archive_no_run_wrote_appears_during_the_check() {
+    /// Runs maintenance while whoever holds the agents' key makes an archive
+    /// up, during the `during` that reads `hook`, which the prune would take
+    /// for one of the schedule's. The run has to stop before its next write.
+    /// Returns how many archives it removed.
+    async fn run_while_an_archive_is_made_up(during: &str, hook: &str) -> i64 {
         let _borg_lock = borg_binary_lock().await;
         let _keys = KeyDir::new().await;
         let pool = setup_pool().await;
         clean_tables(&pool).await;
-        let repo_id = append_only_repo(&pool, "ao-planted", &["a-1"]).await;
+        let repo_id = append_only_repo(&pool, "ao-planted", &["a-1", "a-2"]).await;
         let schedule_id = add_schedule(&pool, repo_id, "ao-planted-host").await;
-        let borg = FakeRepo::new(&["a-1"]).await;
-        // Whoever holds the agents' key makes an archive up that the prune
-        // would take for one of the schedule's.
-        let planted = format!("ao-planted-host-s{schedule_id}-2026-11-03T02:00:00");
-        let added = borg.dir.path().join("check_adds");
-        tokio::fs::write(added, format!("{planted}\n"))
-            .await
-            .unwrap();
-        let (_app, state) = build_test_app_with_state(pool.clone());
+        queue_deletion(&pool, repo_id, "a-2").await;
+        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
+        let planted = format!("ao-planted-host-s{schedule_id}-2026-11-03T02:00:00\n");
+        let hook = borg.dir.path().join(hook);
+        tokio::fs::write(hook, &planted).await.unwrap();
 
+        let (_app, state) = build_test_app_with_state(pool.clone());
         run_maintenance(&state, repo_id).await;
 
-        let calls = borg.calls().await;
-        assert_nothing_written_after(&calls, "check");
-        let (outcome, _, _, detail) = latest_run(&pool, repo_id).await;
-        assert_eq!(outcome, "stopped");
-        assert!(detail.unwrap().contains(&planted));
+        assert_nothing_written_after(&borg.calls().await, during);
+        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
+        assert_eq!(outcome, "stopped", "{detail:?}");
+        assert!(detail.is_some_and(|d| d.contains(planted.trim())));
+        removed
     }
 
     #[tokio::test]
     #[ignore = "requires DATABASE_URL"]
-    async fn maintenance_stops_before_pruning_when_an_archive_no_run_wrote_appears() {
-        let _borg_lock = borg_binary_lock().await;
-        let _keys = KeyDir::new().await;
-        let pool = setup_pool().await;
-        clean_tables(&pool).await;
-        let repo_id = append_only_repo(&pool, "ao-slipped", &["a-1", "a-2"]).await;
-        let schedule_id = add_schedule(&pool, repo_id, "ao-slipped-host").await;
-        let borg = FakeRepo::new(&["a-1", "a-2"]).await;
-        queue_deletion(&pool, repo_id, "a-2").await;
-        // Somebody makes an archive up while the queued deletion runs, after
-        // the last look.
-        let planted = format!("ao-slipped-host-s{schedule_id}-2026-11-03T02:00:00");
-        tokio::fs::write(borg.dir.path().join("delete_replaces"), &planted)
-            .await
-            .unwrap();
-        let (_app, state) = build_test_app_with_state(pool.clone());
-
-        run_maintenance(&state, repo_id).await;
-
-        let calls = borg.calls().await;
-        assert_nothing_written_after(&calls, "delete");
-        let (outcome, removed, _, detail) = latest_run(&pool, repo_id).await;
-        assert_eq!((outcome.as_str(), removed), ("stopped", 1), "{detail:?}");
-        assert!(detail.unwrap().contains(&planted));
+    async fn maintenance_stops_when_an_archive_no_run_wrote_appears() {
+        let during_check = run_while_an_archive_is_made_up("check", "check_adds").await;
+        assert_eq!(during_check, 0);
+        let during_delete = run_while_an_archive_is_made_up("delete", "delete_replaces").await;
+        assert_eq!(during_delete, 1, "only the queued deletion was carried out");
     }
 
     #[tokio::test]

@@ -136,19 +136,6 @@ CI tests this with Docker running as root. Rootless Docker and Podman map user i
 xattr -dr com.apple.quarantine /Applications/Assimilate.app
 ```
 
-The build can sign the app once the project has an Apple certificate; see [Sign the macOS builds](contributing/releasing.md#sign-the-macos-builds). This command shows whether your copy is signed:
-
-```bash
-spctl --assess --verbose /Applications/Assimilate.app
-```
-
-`source=Notarized Developer ID` means it is. For such a version:
-
-- The `xattr` command isn't needed. macOS asks once whether to open an app from the internet.
-- When you replace an unsigned version, macOS can ask once for each of the app's three [keychain entries](#data-and-secrets) whether the app may use it. Choose **Always Allow**. Later signed versions count as the same app, while each unsigned one counts as a new app.
-- For the same reason, permissions given in **System Settings > Privacy & Security**, such as **Full Disk Access**, have to be given once more after that change.
-- The data, repositories and schedules stay as they are.
-
 ### What the installer contains
 
 The installer ships everything the app runs: the server and the agent, PostgreSQL 18 (built by [theseus-rs/postgresql-binaries](https://github.com/theseus-rs/postgresql-binaries)) and borg 1.4 (BorgBackup's own release build; on Windows, which BorgBackup doesn't build for, the [marcpope/borg-windows](https://github.com/marcpope/borg-windows) build), with their license texts in the app's `licenses` folder. The notices of the libraries inside the app itself are linked under **System** > **Version**. On Linux it also ships the libxml2 2.13 library PostgreSQL links (`libxml2.so.2`), built from source, because Ubuntu 26.04 no longer provides that version. The window's WebKitGTK, OpenSSL 3 and, except on Debian and Ubuntu, the `ssh` client come from the distribution, as dependencies of the package. Nothing is downloaded when the app runs.

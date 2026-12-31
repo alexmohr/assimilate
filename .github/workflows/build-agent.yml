@@ -49,17 +49,6 @@ on:
         description: >-
           The public half of AGENT_SIGNING_KEY, which every Linux and Windows agent build embeds, signed or not. It is not confidential, only kept next to the key it belongs to.
         required: false
-      # These sign the macOS packages; build-desktop.yml describes them.
-      APPLE_CERTIFICATE:
-        required: false
-      APPLE_CERTIFICATE_PASSWORD:
-        required: false
-      APPLE_API_ISSUER:
-        required: false
-      APPLE_API_KEY_ID:
-        required: false
-      APPLE_API_PRIVATE_KEY:
-        required: false
 env:
   # Pinned stable compiler for the release agent binaries. Reusable workflows
   # don't inherit the caller's env, so this mirrors RUST_STABLE_TOOLCHAIN in
@@ -375,17 +364,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      # Without the Apple secrets, the steps with `steps.signing` in their `if`
-      # do nothing. With only some of them, the build stops here.
-      - name: Check whether the macOS build is signed
-        id: signing
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY != '' }}
-        run: scripts/macos-signing.sh check
       - name: Set up the package build
         uses: ./.github/actions/setup-agent-package-build
         with:
@@ -430,25 +408,6 @@ jobs:
               --notices "target/$target/notices.txt" \
               --out "dist/assimilate-agent-${VERSION}-${target}.tar.gz"
           done
-      - name: Set up the Apple certificate and API key
-        if: steps.signing.outputs.enabled == 'true'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: scripts/macos-signing.sh setup
-      # Replaces whatever signature the agent and borg have from their builds.
-      - name: Sign and notarize the packages
-        if: steps.signing.outputs.enabled == 'true'
-        run: |
-          for target in $TARGETS; do
-            scripts/macos-signing.sh agent "dist/assimilate-agent-${VERSION}-${target}.tar.gz"
-          done
-      - name: Delete the Apple certificate and API key
-        if: always() && steps.signing.outputs.enabled == 'true'
-        run: scripts/macos-signing.sh cleanup
       - name: Check the packages
         run: |
           for target in $TARGETS; do

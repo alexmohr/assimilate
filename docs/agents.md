@@ -382,7 +382,7 @@ sudo BORG_SERVER_URL=https://your-server BORG_AGENT_TOKEN=<token> BORG_SERVER_KE
   /Library/Assimilate/assimilate-agent/assimilate-agent service install
 ```
 
-The `xattr` command clears the quarantine flag macOS puts on a file downloaded with a browser; without it, Gatekeeper blocks the unsigned agent. An agent signed with the project's Apple Developer ID doesn't need the command; for one, `codesign -dvv /Library/Assimilate/assimilate-agent/assimilate-agent` lists `Authority=Developer ID Application`. `service install` writes `/Library/LaunchDaemons/com.assimilate.agent.plist`, which runs the agent at boot with `KeepAlive`, so launchd starts it again after every exit, and loads it. The token is read from `BORG_AGENT_TOKEN` only, never from the command line, which other local users can read while it runs.
+The `xattr` command clears the quarantine flag macOS puts on a file downloaded with a browser; without it, Gatekeeper blocks the unsigned agent. `service install` writes `/Library/LaunchDaemons/com.assimilate.agent.plist`, which runs the agent at boot with `KeepAlive`, so launchd starts it again after every exit, and loads it. The token is read from `BORG_AGENT_TOKEN` only, never from the command line, which other local users can read while it runs.
 
 The daemon keeps the server URL, token and server key in `/var/db/assimilate-agent/agent.json`, which only root can open (`service install` refuses to use a folder or file there that another user owns, since they would keep access whatever its permissions say), and logs to `/var/log/assimilate-agent.log`, which only root can read. macOS doesn't rotate that file; add it to `/etc/newsyslog.d` if it grows. Run `service install` again to change the URL, token or server key; the daemon restarts with them. `service uninstall` unloads the daemon and removes its property list and stored configuration, but leaves the log, and so does running `service install` again. Both need `sudo`.
 
@@ -396,7 +396,7 @@ macOS stops even root from reading folders such as `~/Library`, Mail, Messages, 
 2. Click **+**, press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd>, and add `/Library/Assimilate/assimilate-agent/assimilate-agent`, then `/Library/Assimilate/assimilate-agent/borg/borg.exe` the same way.
 3. Restart the daemon so it picks the permission up: `sudo launchctl kickstart -k system/com.assimilate.agent`.
 
-macOS may ask for the grant again after you replace the agent with a newer one, unless both are signed with the project's Apple Developer ID.
+macOS may ask for the grant again after you replace the agent with a newer one.
 
 #### What macOS agents don't do
 

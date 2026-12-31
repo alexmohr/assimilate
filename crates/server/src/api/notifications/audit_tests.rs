@@ -180,6 +180,7 @@ async fn deleting_a_missing_rule_or_channel_is_not_audited(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn replacing_the_vapid_keys_is_audited_without_them(pool: PgPool) {
     let state = build_test_state(pool.clone(), KEY);
+    let encryption_key = state.encryption_key;
     let admin = insert_auth_user(&pool, "notify-admin").await;
 
     set_vapid_keys(
@@ -215,12 +216,17 @@ async fn replacing_the_vapid_keys_is_audited_without_them(pool: PgPool) {
             .as_deref(),
         Some("vapid-public")
     );
+    let stored = db::get_setting(&pool, vapid::PRIVATE_KEY_SETTING)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored.contains("vapid-private-secret"), "{stored}");
+    let Ok(vapid::StoredPrivateKey::Sealed(encrypted)) = stored.parse() else {
+        panic!("not encrypted: {stored}");
+    };
     assert_eq!(
-        db::get_setting(&pool, vapid::PRIVATE_KEY_SETTING)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("vapid-private-secret")
+        shared::crypto::decrypt_passphrase(&encrypted, &encryption_key).unwrap(),
+        "vapid-private-secret"
     );
 }
 

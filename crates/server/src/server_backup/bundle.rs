@@ -87,6 +87,10 @@ pub struct SealedServer {
     pub server_version: String,
     /// When it was written.
     pub created_at: Timestamp,
+    /// The archive it was written for. A server before this was added left it
+    /// out.
+    #[serde(default)]
+    archive_name: Option<String>,
     dump_sha256: String,
     /// The server's settings, by environment variable.
     pub settings: BTreeMap<String, String>,
@@ -120,6 +124,12 @@ pub enum BundleError {
          with that version"
     )]
     TooNew(String),
+    /// The sealed part belongs to another archive than the one it was in.
+    #[error(
+        "this archive holds what the server wrote as {0}, so somebody else put it there under \
+         another name; it was not restored"
+    )]
+    OtherArchive(String),
     /// The dump is not the one the sealed part was written with.
     #[error(
         "the database dump in this archive is not the one the server wrote, so it was not restored"
@@ -237,6 +247,8 @@ pub struct Sources<'a> {
     pub key_dir: &'a Path,
     /// The key the sealed part is encrypted under.
     pub encryption_key: &'a [u8; 32],
+    /// The name of the archive the backup goes into.
+    pub archive_name: &'a str,
 }
 
 /// Writes the files of a server backup into `staging`.
@@ -261,6 +273,7 @@ pub async fn stage(sources: &Sources<'_>, staging: &Path) -> Result<(), BundleEr
         format: FORMAT,
         server_version: env!("CARGO_PKG_VERSION").to_owned(),
         created_at: Timestamp::now(),
+        archive_name: Some(sources.archive_name.to_owned()),
         dump_sha256: sha256_of(&dump).await.map_err(BundleError::Staging)?,
         settings: SETTINGS
             .iter()
@@ -282,6 +295,24 @@ pub async fn stage(sources: &Sources<'_>, staging: &Path) -> Result<(), BundleEr
     Ok(())
 }
 
+/// Opens the sealed part extracted into `staging`.
+///
+/// # Errors
+///
+/// Returns a [`BundleError`] if the key does not fit or the file was changed.
+pub async fn open(staging: &Path, encryption_key: &[u8; 32]) -> Result<SealedServer, BundleError> {
+    let sealed = tokio::fs::read(staging.join(SEALED_FILE))
+        .await
+        .map_err(BundleError::Staging)?;
+    let json = crypto::decrypt_passphrase(&sealed, encryption_key)?;
+    let sealed: SealedServer =
+        serde_json::from_str(&json).map_err(|e| BundleError::Malformed(e.to_string()))?;
+    if sealed.format > FORMAT {
+        return Err(BundleError::TooNew(sealed.server_version));
+    }
+    Ok(sealed)
+}
+
 /// Opens the sealed part extracted into `staging` and checks that the dump
 /// beside it is the one it was written with.
 ///
@@ -293,15 +324,7 @@ pub async fn unseal(
     staging: &Path,
     encryption_key: &[u8; 32],
 ) -> Result<SealedServer, BundleError> {
-    let sealed = tokio::fs::read(staging.join(SEALED_FILE))
-        .await
-        .map_err(BundleError::Staging)?;
-    let json = crypto::decrypt_passphrase(&sealed, encryption_key)?;
-    let sealed: SealedServer =
-        serde_json::from_str(&json).map_err(|e| BundleError::Malformed(e.to_string()))?;
-    if sealed.format > FORMAT {
-        return Err(BundleError::TooNew(sealed.server_version));
-    }
+    let sealed = open(staging, encryption_key).await?;
     let dump = sha256_of(&staging.join(DUMP_FILE))
         .await
         .map_err(BundleError::Staging)?;
@@ -321,7 +344,31 @@ fn is_file_name(name: &str) -> bool {
     )
 }
 
+/// Whether the sealed part proves which archive it was written for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// It names the archive it was in.
+    Bound,
+    /// An older server wrote it, which did not name the archive.
+    Unnamed,
+}
+
 impl SealedServer {
+    /// Checks that this was written for the archive `name`. Whoever may write
+    /// into the repository could otherwise pass an old backup off as the
+    /// newest one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BundleError::OtherArchive`] if it names another archive.
+    pub fn check_archive(&self, name: &str) -> Result<Binding, BundleError> {
+        match &self.archive_name {
+            None => Ok(Binding::Unnamed),
+            Some(own) if own == name => Ok(Binding::Bound),
+            Some(own) => Err(BundleError::OtherArchive(own.clone())),
+        }
+    }
+
     /// Puts the server's SSH keys into `dir`. A different key already there,
     /// such as the one a new server generated, is kept beside it, renamed.
     ///
@@ -371,6 +418,7 @@ mod tests {
     use crate::test_support::write_script;
 
     const KEY: [u8; 32] = [7; 32];
+    const ARCHIVE: &str = "assimilate-server:2026-12-26T03:15:00";
 
     async fn mode_of(path: &Path) -> u32 {
         tokio::fs::metadata(path)
@@ -412,6 +460,7 @@ mod tests {
             tools: PgTools::in_dir(programs),
             key_dir: keys,
             encryption_key: &KEY,
+            archive_name: ARCHIVE,
         };
         stage(&sources, staging.path()).await?;
         Ok(staging)
@@ -502,6 +551,25 @@ mod tests {
             unseal(staging.path(), &KEY).await,
             Err(BundleError::Staging(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_backup_only_fits_the_archive_it_was_written_for() {
+        let (keys, programs) = server("the dump").await;
+        let staging = staged(keys.path(), programs.path()).await.unwrap();
+        let sealed = unseal(staging.path(), &KEY).await.unwrap();
+
+        assert_eq!(sealed.check_archive(ARCHIVE).unwrap(), Binding::Bound);
+        let error = sealed
+            .check_archive("assimilate-server:9999-01-01T00:00:00")
+            .unwrap_err();
+        assert!(matches!(&error, BundleError::OtherArchive(own) if own == ARCHIVE));
+
+        // An older server did not write the name.
+        let mut json = serde_json::to_value(&sealed).unwrap();
+        json.as_object_mut().unwrap().remove("archive_name");
+        let older: SealedServer = serde_json::from_value(json).unwrap();
+        assert_eq!(older.check_archive(ARCHIVE).unwrap(), Binding::Unnamed);
     }
 
     #[tokio::test]

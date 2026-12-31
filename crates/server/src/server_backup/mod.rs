@@ -141,25 +141,27 @@ async fn run(state: &AppState, actor: &str, handle: &RunHandle) {
     state.ui_broadcast.send(ServerToUi::DataChanged);
 
     let cancel = handle.token();
+    // Named before anything is written, because the backup says which archive
+    // it belongs in.
+    let archive = format!(
+        "{ARCHIVE_PREFIX}{}",
+        Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S")
+    );
     // Dropping this at the end of the run removes the files.
     let staged = tokio::select! {
         biased;
         () = cancel.cancelled() => Err(cancelled()),
-        staged = stage(state) => staged.map_err(failed),
+        staged = stage(state, &archive) => staged.map_err(failed),
     };
     for run in runs {
         let result = match &staged {
             Err(result) => result.clone(),
             Ok(staging) => {
-                back_up_into(
-                    state,
-                    &settings,
-                    &run.destination,
-                    staging.path(),
-                    actor,
-                    cancel,
-                )
-                .await
+                let staged = Staged {
+                    dir: staging.path(),
+                    archive: &archive,
+                };
+                back_up_into(state, &settings, &run.destination, staged, actor, cancel).await
             }
         };
         finish(state, &run, &result, actor).await;
@@ -174,8 +176,16 @@ async fn run(state: &AppState, actor: &str, handle: &RunHandle) {
     }
 }
 
-/// Writes the files of the backup into a new staging directory.
-async fn stage(state: &AppState) -> Result<tempfile::TempDir, ApiError> {
+/// The files of one run's backup, and the archive they go into.
+#[derive(Clone, Copy)]
+struct Staged<'a> {
+    dir: &'a Path,
+    archive: &'a str,
+}
+
+/// Writes the files of the backup that goes into `archive` into a new staging
+/// directory.
+async fn stage(state: &AppState, archive: &str) -> Result<tempfile::TempDir, ApiError> {
     let staging = bundle::staging_dir().map_err(internal)?;
     let major = pg::server_major(&state.pool).await?;
     let sources = Sources {
@@ -183,6 +193,7 @@ async fn stage(state: &AppState) -> Result<tempfile::TempDir, ApiError> {
         tools: PgTools::from_env(major),
         key_dir: &crate::ssh::ssh_key_dir(),
         encryption_key: &state.encryption_key,
+        archive_name: archive,
     };
     bundle::stage(&sources, staging.path())
         .await
@@ -200,7 +211,7 @@ async fn back_up_into(
     state: &AppState,
     settings: &SettingsRow,
     destination: &DestinationRow,
-    staging: &Path,
+    staged: Staged<'_>,
     actor: &str,
     cancel: &CancellationToken,
 ) -> RunResult {
@@ -232,7 +243,7 @@ async fn back_up_into(
         op.begin().await;
         broadcast_op(state, repo_id).await;
         let (hold, borg_gone) = RepoHold::watched();
-        let writing = hold.scope(write_archive(state, settings, destination, staging));
+        let writing = hold.scope(write_archive(state, settings, destination, staged));
         let result = tokio::select! {
             biased;
             () = cancel.cancelled() => cancelled(),
@@ -266,15 +277,11 @@ async fn write_archive(
     state: &AppState,
     settings: &SettingsRow,
     destination: &DestinationRow,
-    staging: &Path,
+    staged: Staged<'_>,
 ) -> Result<RunResult, ApiError> {
     let repo_id = destination.repo_id;
     let (url, env) = get_repo_env(&state.pool, &state.encryption_key, repo_id).await?;
     let borg = Borg::new().with_registry(state.task_registry.clone());
-    let name = format!(
-        "{ARCHIVE_PREFIX}{}",
-        Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S")
-    );
     let mut create = args(&[
         "create",
         "--json",
@@ -285,9 +292,9 @@ async fn write_archive(
         "--files-cache",
         "disabled",
     ]);
-    create.push(format!("{url}::{name}"));
+    create.push(format!("{url}::{}", staged.archive));
     create.extend(args(&bundle::FILES));
-    let created = run_borg(&borg, "borg create failed", &create, &env, Some(staging)).await?;
+    let created = run_borg(&borg, "borg create failed", &create, &env, Some(staged.dir)).await?;
 
     let pruned = if destination.append_only {
         // The key in use there only pretends to delete.
@@ -302,7 +309,7 @@ async fn write_archive(
         } else {
             ServerBackupOutcome::Warning
         },
-        archive_name: Some(name),
+        archive_name: Some(staged.archive.to_owned()),
         size_bytes: original_size(&created.stdout),
         error: pruned.err().map(|error| error.to_string()),
     })

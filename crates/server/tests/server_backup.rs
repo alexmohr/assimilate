@@ -450,6 +450,29 @@ async fn a_lost_server_comes_back_from_its_backup_and_the_recovery_kit(pool: PgP
         .await
         .unwrap();
 
+    // Somebody who knows the repository's passphrase, as every agent there
+    // does, puts the backup in once more under the name of a newer one.
+    let borg = async |args: &[&str]| {
+        let borg = std::env::var_os("ASSIMILATE_TEST_BORG").unwrap_or_else(|| "borg".into());
+        let output = Command::new(borg)
+            .args(args)
+            .current_dir(storage.path())
+            .env("BORG_PASSPHRASE", REPO_PASSPHRASE)
+            .env("BORG_BASE_DIR", storage.path())
+            .env("BORG_RELOCATED_REPO_ACCESS_IS_OK", "yes")
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let genuine = borg(&["list", "--short", &repo_path]).await;
+    let genuine = genuine.trim();
+    borg(&["extract", &format!("{repo_path}::{genuine}")]).await;
+    let forged = "assimilate-server:9999-01-01T00:00:00";
+    let forged_archive = format!("{repo_path}::{forged}");
+    borg(&["create", &forged_archive, "database.dump", "server.enc"]).await;
+
     let fresh = Machine::new(&pool).await;
     let kit = kit.get("content").and_then(Value::as_str).unwrap();
     tokio::fs::write(fresh.path("kit.json"), kit).await.unwrap();
@@ -479,6 +502,11 @@ async fn a_lost_server_comes_back_from_its_backup_and_the_recovery_kit(pool: PgP
     let logged = String::from_utf8_lossy(&recovered.stderr).into_owned();
     assert!(recovered.status.success(), "{said}{logged}");
     assert!(said.contains("in offsite"), "{said}");
+    assert!(
+        said.contains(&format!("the server from {genuine}")),
+        "{said}"
+    );
+    assert!(said.contains(&format!("Passed over {forged}: ")), "{said}");
     for secret in [SECRET, RECOVERY_PASSPHRASE, REPO_PASSPHRASE] {
         assert!(!said.contains(secret) && !logged.contains(secret));
     }

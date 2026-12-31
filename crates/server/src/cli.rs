@@ -145,12 +145,19 @@ fn summary(recovered: &Recovered) -> String {
         .iter()
         .map(|(name, value)| format!("  {name}={value}\n"))
         .collect();
+    let passed_over: Vec<String> = recovered
+        .passed_over
+        .iter()
+        .map(|(archive, why)| format!("Passed over {archive}: {why}\n"))
+        .collect();
     format!(
-        "Recovered the server from {} in {} (written by server version {}).\nIt ran with these \
-         settings; carry over the ones this server needs:\n{}\nStart the server with the kit's \
-         ASSIMILATE_SECRET_KEY. Its agents then reconnect on their own.\n",
+        "{}Recovered the server from {} in {} (written on {} by server version {}).\nIt ran with \
+         these settings; carry over the ones this server needs:\n{}\nStart the server with the \
+         kit's ASSIMILATE_SECRET_KEY. Its agents then reconnect on their own.\n",
+        passed_over.concat(),
         recovered.archive,
         recovered.repository,
+        recovered.created_at,
         recovered.server_version,
         settings.concat()
     )

@@ -591,3 +591,55 @@ async fn the_certificate_authority_moves_to_the_current_key(pool: PgPool) {
         "{error}"
     );
 }
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn the_vapid_private_key_moves_to_the_current_key(pool: PgPool) {
+    use crate::notifications::vapid;
+
+    let store = async |value: &str| {
+        crate::db::set_setting(&pool, vapid::PRIVATE_KEY_SETTING, value)
+            .await
+            .unwrap();
+    };
+    let stored = async || {
+        crate::db::get_setting(&pool, vapid::PRIVATE_KEY_SETTING)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    store(&vapid::seal("push-key", &previous()).unwrap()).await;
+    for _ in 0..2 {
+        rotate_stored_secrets(&pool, &keys()).await.unwrap();
+        let Ok(vapid::StoredPrivateKey::Sealed(encrypted)) = stored().await.parse() else {
+            panic!("the key is no longer encrypted");
+        };
+        assert_eq!(
+            decrypt_passphrase(&encrypted, &current()).unwrap(),
+            "push-key"
+        );
+    }
+
+    // One an older version left in plaintext is encrypted later at startup.
+    store("plain-key").await;
+    rotate_stored_secrets(&pool, &keys()).await.unwrap();
+    assert_eq!(stored().await, "plain-key");
+
+    let foreign = vapid::seal("push-key", &key(b"some other server")).unwrap();
+    for unusable in [foreign.as_str(), "enc:v1:%"] {
+        store(unusable).await;
+        let error = rotate_stored_secrets(&pool, &keys()).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                SecretRotationError::Undecryptable {
+                    kind: StoredSecretKind::VapidPrivateKey,
+                    owner,
+                } if owner == "the VAPID key pair"
+            ),
+            "{error}"
+        );
+        assert_eq!(stored().await, unusable);
+    }
+}

@@ -9,8 +9,14 @@
 //! pair from the environment is copied into it; otherwise a fresh pair is
 //! generated. Once the database holds a pair, the environment is ignored, and
 //! the pair is replaced only through `PUT /api/notifications/push/vapid-key`.
+//!
+//! The private key is encrypted under the server's key. Older versions stored
+//! it in plaintext; the first start after the upgrade encrypts it.
 
 use std::fmt;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use shared::crypto::{CryptoError, decrypt_passphrase, encrypt_passphrase};
 
 use super::{NotificationError, NotificationService};
 
@@ -18,6 +24,65 @@ use super::{NotificationError, NotificationService};
 pub const PRIVATE_KEY_SETTING: &str = "vapid_private_key";
 /// The `system_settings` key holding the URL-safe base64 public key.
 pub const PUBLIC_KEY_SETTING: &str = "vapid_public_key";
+
+/// What a stored private key starts with once it is encrypted. A key in
+/// plaintext is URL-safe base64, which has no colon.
+const SEALED_PREFIX: &str = "enc:v1:";
+
+/// The private key as `system_settings` holds it.
+pub(crate) enum StoredPrivateKey {
+    /// Encrypted under the server's key.
+    Sealed(Vec<u8>),
+    /// In plaintext, as older versions stored it.
+    Plain(String),
+}
+
+/// A stored value that claims to be encrypted but is not base64.
+#[derive(Debug, thiserror::Error)]
+#[error("the stored VAPID private key is damaged")]
+pub(crate) struct DamagedPrivateKey;
+
+impl std::str::FromStr for StoredPrivateKey {
+    type Err = DamagedPrivateKey;
+
+    fn from_str(stored: &str) -> Result<Self, Self::Err> {
+        match stored.strip_prefix(SEALED_PREFIX) {
+            Some(encoded) => STANDARD
+                .decode(encoded)
+                .map(Self::Sealed)
+                .map_err(|_| DamagedPrivateKey),
+            None => Ok(Self::Plain(stored.to_owned())),
+        }
+    }
+}
+
+/// The value to store for an already encrypted private key.
+pub(crate) fn sealed_setting(encrypted: &[u8]) -> String {
+    format!("{SEALED_PREFIX}{}", STANDARD.encode(encrypted))
+}
+
+/// Encrypts `private_key` into the value to store for it.
+///
+/// # Errors
+///
+/// Returns [`CryptoError`] if the encryption fails.
+pub fn seal(private_key: &str, encryption_key: &[u8; 32]) -> Result<String, CryptoError> {
+    encrypt_passphrase(private_key, encryption_key).map(|sealed| sealed_setting(&sealed))
+}
+
+/// The private key a stored value holds.
+pub(super) fn unseal(stored: &str, encryption_key: &[u8; 32]) -> Result<String, NotificationError> {
+    match stored.parse() {
+        Ok(StoredPrivateKey::Plain(private_key)) => Ok(private_key),
+        Ok(StoredPrivateKey::Sealed(encrypted)) => decrypt_passphrase(&encrypted, encryption_key)
+            .map_err(|e| {
+                NotificationError::Config(format!(
+                    "the stored VAPID private key cannot be decrypted: {e}"
+                ))
+            }),
+        Err(e @ DamagedPrivateKey) => Err(NotificationError::Config(e.to_string())),
+    }
+}
 
 const PUBLIC_KEY_ENV: &str = "VAPID_PUBLIC_KEY";
 const PRIVATE_KEY_ENV: &str = "VAPID_PRIVATE_KEY";
@@ -77,7 +142,6 @@ impl VapidEnvSeed {
 
 /// A freshly generated pair, URL-safe base64 encoded as browsers expect.
 fn generate_pair() -> (String, String) {
-    use base64::Engine;
     use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
@@ -94,16 +158,23 @@ fn generate_pair() -> (String, String) {
 impl NotificationService {
     /// Makes sure the database holds a VAPID key pair, seeding it from `seed`
     /// when it holds none yet and generating one when `seed` has no complete pair.
+    /// Encrypts a private key an older version stored in plaintext.
     ///
     /// # Errors
     ///
-    /// Returns [`NotificationError::Config`] if the database cannot be read or written.
+    /// Returns [`NotificationError::Config`] if the database cannot be read or written, or
+    /// the private key cannot be encrypted.
     pub async fn ensure_vapid_keys(&self, seed: VapidEnvSeed) -> Result<(), NotificationError> {
         let existing = crate::db::get_setting(&self.pool, PRIVATE_KEY_SETTING)
             .await
             .map_err(|e| NotificationError::Config(format!("DB error: {e}")))?;
 
-        if existing.is_some() {
+        if let Some(stored) = existing {
+            if let Ok(StoredPrivateKey::Plain(private_key)) = stored.parse() {
+                self.store(&[(PRIVATE_KEY_SETTING, &self.seal(&private_key)?)])
+                    .await?;
+                tracing::info!("encrypted the VAPID private key stored in plaintext");
+            }
             if matches!(seed, VapidEnvSeed::Pair { .. } | VapidEnvSeed::Incomplete) {
                 tracing::info!(
                     "ignoring {PUBLIC_KEY_ENV}/{PRIVATE_KEY_ENV}: the database already holds a \
@@ -140,18 +211,25 @@ impl NotificationService {
         // fresh database can each get past the check above, and separate writes
         // could then interleave into a public key from one pair and a private
         // key from the other. One statement leaves one writer's whole pair.
-        crate::db::set_settings(
-            &self.pool,
-            &[
-                (PUBLIC_KEY_SETTING, public_key.as_str()),
-                (PRIVATE_KEY_SETTING, private_key.as_str()),
-            ],
-        )
-        .await
-        .map_err(|e| NotificationError::Config(format!("DB error saving the key pair: {e}")))?;
+        self.store(&[
+            (PUBLIC_KEY_SETTING, public_key.as_str()),
+            (PRIVATE_KEY_SETTING, &self.seal(&private_key)?),
+        ])
+        .await?;
 
         tracing::info!("VAPID keys stored in database");
         Ok(())
+    }
+
+    fn seal(&self, private_key: &str) -> Result<String, NotificationError> {
+        seal(private_key, &self.encryption_key)
+            .map_err(|e| NotificationError::Config(format!("encrypting the VAPID key: {e}")))
+    }
+
+    async fn store(&self, settings: &[(&str, &str)]) -> Result<(), NotificationError> {
+        crate::db::set_settings(&self.pool, settings)
+            .await
+            .map_err(|e| NotificationError::Config(format!("DB error saving the key pair: {e}")))
     }
 }
 
@@ -169,11 +247,30 @@ mod tests {
         }
     }
 
+    /// The stored pair, the private key decrypted: it is never in plaintext.
     async fn stored(pool: &PgPool) -> (Option<String>, Option<String>) {
+        let key = crate::test_support::test_notification_service(pool.clone()).encryption_key;
+        let private_key = db::get_setting(pool, PRIVATE_KEY_SETTING).await.unwrap();
         (
             db::get_setting(pool, PUBLIC_KEY_SETTING).await.unwrap(),
-            db::get_setting(pool, PRIVATE_KEY_SETTING).await.unwrap(),
+            private_key.map(|stored| {
+                assert!(stored.starts_with(SEALED_PREFIX), "{stored}");
+                unseal(&stored, &key).unwrap()
+            }),
         )
+    }
+
+    #[test]
+    fn a_sealed_key_opens_only_with_the_key_it_was_sealed_under() {
+        let sealed = seal("private-material", &[1; 32]).unwrap();
+        assert!(!sealed.contains("private-material"), "{sealed}");
+        assert_eq!(unseal(&sealed, &[1; 32]).unwrap(), "private-material");
+        assert_eq!(unseal("still-plain", &[1; 32]).unwrap(), "still-plain");
+
+        let other = unseal(&sealed, &[2; 32]).unwrap_err().to_string();
+        assert!(other.contains("cannot be decrypted"), "{other}");
+        let damaged = unseal("enc:v1:%", &[1; 32]).unwrap_err().to_string();
+        assert!(damaged.contains("is damaged"), "{damaged}");
     }
 
     #[test]
@@ -216,8 +313,6 @@ mod tests {
 
     #[test]
     fn generated_pairs_are_fresh_and_well_formed() {
-        use base64::Engine;
-
         let (public_key, private_key) = generate_pair();
         let decode = |v: &str| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -308,6 +403,22 @@ mod tests {
             stored(&pool).await,
             (Some("db-public".to_owned()), Some("db-private".to_owned()))
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL"]
+    async fn an_encrypted_key_is_not_written_again(pool: PgPool) {
+        let service = crate::test_support::test_notification_service(pool.clone());
+        let sealed = service.seal("db-private").unwrap();
+        db::set_setting(&pool, PRIVATE_KEY_SETTING, &sealed)
+            .await
+            .unwrap();
+        service
+            .ensure_vapid_keys(VapidEnvSeed::Absent)
+            .await
+            .unwrap();
+        let left = db::get_setting(&pool, PRIVATE_KEY_SETTING).await.unwrap();
+        assert_eq!(left, Some(sealed));
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -1,5 +1,5 @@
 {
   "test": "settings pages",
   "pages": ["frontend/src/views/ServerBackupView.vue"],
-  "fingerprint": "846ff658a1158cee0ab04d82e0cd6eeb089cd430da410b4b77888158ba2f85ac"
+  "fingerprint": "1f0fb7a7293c9321e6c50fe7091809444230613ae2e8645cdeecc80b15979b45"
 }

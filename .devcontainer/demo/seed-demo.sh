@@ -763,6 +763,14 @@ api POST "/api/schedules" "{
     \"backup_sources\": [\"/etc\"]
 }" > /dev/null
 
+# The month of the yearly schedules below, which must not come up while the demo
+# runs. January, except from December until it is over: the Schedules page would
+# then list their runs, and the overlaps they cause, as coming up.
+case "$(date -u +%m)" in
+    12 | 01) YEARLY_MONTH=7 ;;
+    *) YEARLY_MONTH=1 ;;
+esac
+
 # What pressing Run now on a host that is offline leaves behind: a pending
 # report the server holds until the agent reconnects. offline-due-01 never
 # connects in the demo, so this stays queued for the life of the container and
@@ -780,7 +788,7 @@ QUEUED_RUN_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Queued run demo\",
     \"agent_ids\": [$OFFLINE_DUE_ID],
     \"repo_id\": $REPO_DAILY_ID,
-    \"cron_expression\": \"0 4 1 1 *\",
+    \"cron_expression\": \"0 4 1 $YEARLY_MONTH *\",
     \"enabled\": true,
     \"keep_hourly\": 0,
     \"keep_daily\": 7,
@@ -834,7 +842,7 @@ FLEET_RUNS_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Fleet nightly demo\",
     \"agent_ids\": [$DB01_ID, $MEDIA_ID],
     \"repo_id\": $REPO_DAILY_ID,
-    \"cron_expression\": \"0 5 1 1 *\",
+    \"cron_expression\": \"0 5 1 $YEARLY_MONTH *\",
     \"enabled\": true,
     \"keep_hourly\": 0,
     \"keep_daily\": 7,

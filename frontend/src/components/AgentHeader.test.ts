@@ -59,6 +59,10 @@ describe('AgentHeader', () => {
     expect(wrapper.find('.badge--success').text()).toContain('Online')
   })
 
+  it('has no documentation link beside the hostname', () => {
+    expect(mount().find('.docs-link').exists()).toBe(false)
+  })
+
   it('marks a disconnected agent offline', () => {
     expect(mount({ is_connected: false }).find('.badge--neutral').text()).toContain('Offline')
   })

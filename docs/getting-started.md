@@ -302,7 +302,7 @@ After changing the password, the dashboard loads and shows no agents yet.
 
 The buttons at the bottom of the sidebar open the documentation (**Docs**), the API reference (**API**) and the project page (**GitHub**), where the source code, releases and issue tracker are. Each opens in a new tab.
 
-The question mark beside a page title, a dashboard panel, a settings section or a dialog's close button opens the part of this documentation that describes it, also in a new tab, so a half-filled form stays as it is. A smaller question mark beside a single setting explains that setting in place.
+The question mark beside a page title, a dashboard panel, a settings section or a dialog's close button opens the part of this documentation that describes it, also in a new tab, so a half-filled form stays as it is. An agent's page has none beside its hostname. A smaller question mark beside a single setting explains that setting in place.
 
 ## Adding Your First Agent
 

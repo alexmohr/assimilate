@@ -30,8 +30,8 @@ defineProps<{
   monoMeta?: boolean
   /** The line under the name: a display name, a type and cadence, a path. */
   subtitle?: string | null
-  /** The documentation the `?` beside the name opens. */
-  docs: DocsTopic
+  /** The documentation the `?` beside the name opens. Without it there is no `?`. */
+  docs?: DocsTopic
 }>()
 </script>
 
@@ -45,7 +45,10 @@ defineProps<{
         >
           {{ name }}
         </h1>
-        <DocsLink :topic="docs" />
+        <DocsLink
+          v-if="docs"
+          :topic="docs"
+        />
         <slot name="badges" />
       </div>
       <p

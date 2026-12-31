@@ -33,7 +33,6 @@ export const DOCS_TARGETS = {
     heading: 'SSH Deploy from Dashboard',
     anchor: 'ssh-deploy-from-dashboard',
   },
-  agentDetail: { page: 'agents', heading: 'Agent Detail View', anchor: 'agent-detail-view' },
   agentMerge: {
     page: 'agents',
     heading: 'Merging Imported Agents',

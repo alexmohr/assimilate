@@ -106,7 +106,6 @@ const restartNote = computed(() =>
 <template>
   <DetailHeader
     :name="agent.hostname"
-    docs="agentDetail"
     mono
     mono-meta
     :subtitle="agent.display_name"

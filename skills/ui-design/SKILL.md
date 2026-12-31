@@ -199,8 +199,9 @@ Reach for these rather than rebuilding them.
   be true with the field left empty.
 * **Documentation links** — `DocsLink` (`topic`), the `?` that opens the
   matching part of `docs/` in a new tab. Every page title has one beside it
-  (CI checks this); `DetailHeader` (`docs`), `BaseModal` (`docs`) and a
-  `SettingsRail` section (`docs`) render their own. In a panel header, wrap the
+  (CI checks this); `DetailHeader` (`docs`, left out for an agent),
+  `BaseModal` (`docs`) and a `SettingsRail` section (`docs`) render their own.
+  In a panel header, wrap the
   title and the link in `.title-with-docs`, so the link stays out of the
   heading's name. Topics live in `src/utils/docs.ts`, and `docs.test.ts` fails
   when one names a page or heading that does not exist. Give a new page, create

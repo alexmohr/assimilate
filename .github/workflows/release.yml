@@ -45,15 +45,6 @@ jobs:
             echo "::error::Set the secrets AGENT_SIGNING_KEY and AGENT_SIGNING_PUBLIC_KEY to release; see 'Before the first release' in docs/contributing/releasing.md"
             exit 1
           fi
-      # The builds check it too, but only once they have a macOS runner.
-      - name: Check that the Apple secrets are complete
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY != '' }}
-        run: scripts/macos-signing.sh check
 
   # Dockerfile.server bundles prebuilt agent binaries from agents/, so they must
   # be built for every architecture before the server image.
@@ -67,11 +58,6 @@ jobs:
     secrets:
       AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
       AGENT_SIGNING_PUBLIC_KEY: ${{ secrets.AGENT_SIGNING_PUBLIC_KEY }}
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
 
   desktop:
     name: Build Desktop
@@ -79,12 +65,6 @@ jobs:
     uses: ./.github/workflows/build-desktop.yml
     with:
       version: ${{ needs.version.outputs.version }}
-    secrets:
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
 
   # Waits for the installers too, so that no image, and no `latest`, is out
   # when one of the builds fails. The image tags leave out sha-<commit>: that

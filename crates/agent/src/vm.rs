@@ -298,6 +298,9 @@ pub enum VmError {
         policy = shared::host_policy::POLICY_FILE
     )]
     NotAllowed(String),
+    /// The text is not a name a virtual machine can have.
+    #[error("{0:?} is not a valid virtual machine name")]
+    InvalidName(String),
 }
 
 /// One writable disk of a domain.
@@ -1463,15 +1466,15 @@ impl VmStager {
         outcome
     }
 
-    /// Whether `domain`, named by whoever asks for the run, may be staged on
-    /// a host whose policy lists its domains: only a listed one libvirt has,
-    /// so that no other text ever reaches `virsh`.
+    /// Whether `domain`, named by whoever asks for the run, may be staged:
+    /// only one libvirt has, and that the host's policy lists if it lists
+    /// any, so that no other text ever reaches `virsh` or names a folder.
     async fn check_one(&self, domain: &str) -> Result<(), VmError> {
-        if self.allowed.is_none() {
-            return Ok(());
-        }
-        if !shared::host_policy::is_vm_domain_name(domain) || !self.is_allowed(domain) {
+        if !self.is_allowed(domain) {
             return Err(VmError::NotAllowed(domain.to_owned()));
+        }
+        if !shared::host_policy::is_vm_domain_name(domain) {
+            return Err(VmError::InvalidName(domain.to_owned()));
         }
         if self.list_domains().await?.iter().any(|name| name == domain) {
             Ok(())
@@ -4501,6 +4504,35 @@ mod tests {
                 .await
                 .unwrap_or(false),
             "a domain the request did not name must not be touched"
+        );
+    }
+
+    /// Whatever the server names is checked before it reaches `virsh` or
+    /// becomes a folder, on a host whose policy lists no domains too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stage_one_refuses_what_is_not_a_domain_of_the_host() {
+        let host = FakeHost::new().await;
+        host.define("web01", "running", "web01.qcow2", 8).await;
+        let stager = host.stager(host.config());
+
+        for name in ["../../etc", "--config", ""] {
+            let outcome = stager.stage_one(name).await;
+            assert_eq!(outcome.action, VmRunAction::Skipped);
+            assert_eq!(
+                outcome.error,
+                Some(format!("{name:?} is not a valid virtual machine name"))
+            );
+        }
+        let outcome = stager.stage_one("web02").await;
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("this host has no virtual machine named web02")
+        );
+        assert!(
+            !tokio::fs::try_exists(host.staged("web02"))
+                .await
+                .unwrap_or(false)
         );
     }
 

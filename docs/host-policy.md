@@ -41,7 +41,7 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9ok
 | `restore` | `anywhere`, `staging`, `off` | `anywhere` | Where [file restores](restore.md) may write. `staging` allows only `/var/lib/assimilate/restore` and folders inside it. [Mounts](mounts.md#safety) follow it too. |
 | `database_dumps` | `true`, `false` | `true` | Whether the agent dumps and restores [databases](database-dumps.md). |
 | `vms` | `true`, `false` | `true` | Whether the agent snapshots and builds [virtual machines](vm-snapshots.md). |
-| `vm_staging_dir` | An absolute folder | Any folder | The only folder virtual machines may be staged in. Needed for the [virtual machine helper](#virtual-machines-without-root). |
+| `vm_staging_dir` | An absolute folder | Any absolute folder other than `/`, without `..` | The only folder virtual machines may be staged in. Needed for the [virtual machine helper](#virtual-machines-without-root). |
 | `vm_domains` | A list of libvirt domain names | Any domain | The only virtual machines that may be staged. An empty list allows none. Needed for the [virtual machine helper](#virtual-machines-without-root). |
 | `ssh_deploy` | `true`, `false` | `true` | Whether the server may deploy the agent over SSH. |
 | `destinations` | A list of repository hosts | Any host | Where backups may go. See [Where backups go](#where-backups-go). An empty list allows none. |
@@ -310,7 +310,7 @@ The rest works as with a root agent: the same modes, chains, limits and status i
 
 | | Root agent | Helper |
 |---|---|---|
-| Staging folder | Any, unless `vm_staging_dir` is set | Only `vm_staging_dir`. Another one set on the server is refused, naming both. |
+| Staging folder | Any absolute folder other than `/`, without `..`, unless `vm_staging_dir` is set | Only `vm_staging_dir`. Another one set on the server is refused, naming both. |
 | Machines | Any, unless `vm_domains` is set | Only those in `vm_domains`. One that is turned on by name on the server and not listed fails the backup. |
 | Free space | Not checked where it cannot be measured | Nothing is staged where it cannot be measured |
 | Images while borg reads them | Another schedule may stage meanwhile | Kept as they are until borg is done |

@@ -1043,6 +1043,7 @@ impl VmStager {
     /// points the definition at the copy, so the restored machine boots the
     /// way it did rather than falling back to defaults. A domain without one
     /// is not a UEFI domain, which is not an error.
+    #[cfg(not(target_os = "linux"))]
     async fn place_nvram(
         source: &Path,
         image_dir: &Path,
@@ -1186,6 +1187,41 @@ impl VmStager {
     /// disk's chain, moves the merged images into place, points a copy of the
     /// definition at them, and defines the domain under its new name.
     ///
+    /// The files come out of an archive, which someone other than this host
+    /// may have written, and may belong to someone who still changes them. So
+    /// they are checked and copied first, the way `assimilate-agent build-vm`
+    /// does it, and nothing that is there already is replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VmError::Job`] when the request or the restored files are not
+    /// what they should be, or [`VmError::Command`] when qemu-img or libvirt
+    /// refuses.
+    #[cfg(target_os = "linux")]
+    pub async fn build(&self, request: &VmBuildRequest) -> Result<VmBuildOutcome, VmError> {
+        let outcome = build::Builder {
+            request,
+            stager: self,
+        }
+        .run_unattended()
+        .await
+        .map_err(|e| match e {
+            build::BuildError::Vm(e) => e,
+            refused => VmError::Job(refused.to_string()),
+        })?;
+        info!(
+            domain = request.name,
+            defined = outcome.defined,
+            started = outcome.started,
+            "restored domain built"
+        );
+        Ok(outcome)
+    }
+
+    /// Builds a domain out of files a restore put back on disk: merges each
+    /// disk's chain, moves the merged images into place, points a copy of the
+    /// definition at them, and defines the domain under its new name.
+    ///
     /// The merge rewrites the restored copy, which is why this works on a
     /// restore target and never on a host's staging directory.
     ///
@@ -1193,9 +1229,16 @@ impl VmStager {
     ///
     /// Returns [`VmError::Io`] when the source directory is not a staged
     /// domain, or [`VmError::Command`] when qemu-img or libvirt refuses.
+    #[cfg(not(target_os = "linux"))]
     pub async fn build(&self, request: &VmBuildRequest) -> Result<VmBuildOutcome, VmError> {
         let source = PathBuf::from(&request.source_dir);
         let image_dir = PathBuf::from(&request.image_dir);
+        if !shared::host_policy::is_vm_domain_name(&request.name) {
+            return Err(VmError::Job(format!(
+                "{:?} cannot name a virtual machine",
+                request.name
+            )));
+        }
 
         let chain_text = tokio::fs::read_to_string(source.join(CHAIN_FILE))
             .await
@@ -1208,6 +1251,16 @@ impl VmStager {
             return Err(VmError::Job(format!(
                 "{} holds no chain.txt entries, so it is not a staged domain",
                 source.display()
+            )));
+        }
+        // Each is one file in the folder, and nothing that leads out of it.
+        if let Some(bad) = chain
+            .iter()
+            .flat_map(|entry| std::iter::once(&entry.target).chain(&entry.files))
+            .find(|name| !shared::host_policy::is_vm_domain_name(name))
+        {
+            return Err(VmError::Job(format!(
+                "{CHAIN_FILE} names {bad:?}, which is not a plain disk or file name"
             )));
         }
 
@@ -5029,6 +5082,36 @@ mod tests {
         );
     }
 
+    /// The header of a qcow2 image that refers to no other file, which a
+    /// restored image has to have. A raw disk may start with anything.
+    fn empty_qcow2() -> Vec<u8> {
+        let mut image = b"QFI\xfb\0\0\0\x03".to_vec();
+        image.resize(4096, 0);
+        image
+    }
+
+    /// A chain is checked before anything is merged, but the images could
+    /// still go away before that.
+    #[tokio::test]
+    async fn a_merge_without_all_images_of_the_chain_fails() {
+        let host = FakeHost::new().await;
+        let source = restored_domain(&host, "vda vda.full.qcow2\n").await;
+        let stager = host.stager(host.config());
+        let merge = async |files: &[&str]| {
+            let entry = ChainEntry {
+                target: "vda".to_owned(),
+                files: files.iter().map(|&file| file.to_owned()).collect(),
+            };
+            let merged = stager.merge_disk(&source, &entry).await;
+            merged.expect_err("nothing to merge").to_string()
+        };
+
+        assert!(merge(&[]).await.contains("no files in chain.txt"));
+        assert!(merge(&["gone"]).await.contains("cannot be merged"));
+        let incomplete = merge(&["vda.full.qcow2", "gone"]).await;
+        assert!(incomplete.contains("is incomplete"), "{incomplete}");
+    }
+
     /// Lays out a restored domain directory the way stage one leaves it.
     async fn restored_domain(host: &FakeHost, chain: &str) -> PathBuf {
         let dir = host.root.path().join("restored").join("web01");
@@ -5043,7 +5126,7 @@ mod tests {
             .lines()
             .filter_map(|line| line.split_whitespace().nth(1))
         {
-            tokio::fs::write(dir.join(file), vec![0u8; 4096])
+            tokio::fs::write(dir.join(file), empty_qcow2())
                 .await
                 .expect("image");
         }

@@ -456,6 +456,27 @@ async fn a_host_that_turns_restores_off_is_not_tested() {
     assert_eq!(error, PolicyRefusal::RestoreOff.to_string());
 }
 
+/// The archive could lead borg out of the only directory the host lets files
+/// be restored to.
+#[tokio::test]
+async fn a_sample_below_a_link_is_not_extracted_where_restores_are_staged() {
+    let host = Host::new().await;
+    let borg = stand_in(
+        &host,
+        r#"if [ "$1" = extract ]; then echo ran > "$0.extracted"; fi
+        echo '{"type": "l", "path": "etc", "source": "/etc"}'
+        echo '{"type": "-", "path": "etc/motd", "source": ""}'"#,
+    )
+    .await;
+    let mut job = host.job(one_file());
+    job.rules = RestoreRules::Staging(host.staging());
+    let error = host.error(job, &borg).await;
+    assert!(
+        error.contains("files below \"etc\", which is a symbolic link"),
+        "{error}"
+    );
+}
+
 /// The executor refuses what it cannot test, and answers for what it can,
 /// even where the repository is out of reach.
 #[tokio::test]

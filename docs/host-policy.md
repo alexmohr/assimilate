@@ -38,8 +38,8 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9ok
 |---|---|---|---|
 | `updates` | `signed`, `off` | `signed` | Whether the server may update the agent. With `signed`, the host installs only builds signed with the [release key](#signed-agent-updates). With `off`, updates are installed on the host only. |
 | `hooks` | `any`, `local`, `off` | `any` | Which [pre- and post-backup commands](scheduling.md#pre-and-post-backup-commands) run. `local` runs only scripts in `/etc/assimilate/hooks.d`, named by the schedule. `off` runs none. |
-| `restore` | `anywhere`, `staging`, `off` | `anywhere` | Where [file restores](restore.md) may write. `staging` allows only `/var/lib/assimilate/restore` and folders inside it. [Mounts](mounts.md#safety) follow it too. |
-| `database_dumps` | `true`, `false` | `true` | Whether the agent dumps and restores [databases](database-dumps.md). |
+| `restore` | `anywhere`, `staging`, `off` | `anywhere` | Where [file restores](restore.md) may write. `staging` allows only `/var/lib/assimilate/restore` and folders inside it. [Mounts](mounts.md#safety) and [building virtual machines](#restores-to-a-staging-folder) follow it too. |
+| `database_dumps` | `true`, `false` | `true` | Whether the agent dumps and restores [databases](database-dumps.md). A restore runs the SQL in the dump with the rights of the database user. With `hooks` limited, the [settings of the server](#database-settings-when-hooks-are-limited) are checked too. |
 | `vms` | `true`, `false` | `true` | Whether the agent snapshots and builds [virtual machines](vm-snapshots.md). |
 | `vm_staging_dir` | An absolute folder | Any folder | The only folder virtual machines may be staged in. Needed for the [virtual machine helper](#virtual-machines-without-root). |
 | `vm_domains` | A list of libvirt domain names | Any domain | The only virtual machines that may be staged. An empty list allows none. Needed for the [virtual machine helper](#virtual-machines-without-root). |
@@ -75,6 +75,7 @@ The agent reports its policy each time it connects. The agent's **Settings > Hos
 - The schedule editor lists the host's scripts when `hooks = "local"` and warns that commands make backups fail when `hooks = "off"`.
 - The schedule editor and the host's **Sources > Files** warn about a backup path outside the host's `sources`.
 - The restore dialog offers only the staging folder when `restore = "staging"`, and no restore to the host when `restore = "off"`.
+- The virtual machine restore ends with a command to run on the host when `restore = "staging"`.
 - **VM snapshots** says who takes them: the agent itself as root, the helper, or nobody because the helper is missing. **Allowed VMs** and **VM staging folder** show `vm_domains` and `vm_staging_dir`.
 - **Upgrade all** shows a host with `updates = "off"` as **Locked by host**.
 - **Deploy agent** is refused for a host with `ssh_deploy = false`.
@@ -93,11 +94,25 @@ A name may contain letters, digits, `.`, `_` and `-`, and must not start with a 
 
 With `hooks = "off"`, a backup that has any command fails the same way, before anything runs.
 
+### Database settings when hooks are limited
+
+The [database settings](database-dumps.md) that the server sends name programs and files on the host. They could be a way around `hooks`, so with `local` or `off` the agent also requires that:
+
+- Each **programs directory** and the **kubeconfig** are owned by root and writable by no one else, along with every folder above them. The path must not lead through a symbolic link, and must not lie in `/var/lib/assimilate`.
+- The **dump directory** is the default one or a folder inside it.
+- A restore into a SQLite file on the host replaces, or creates its copy next to, a SQLite database that is already there.
+
+Otherwise the backup, scan or restore fails before anything runs, and says which setting it is and what is wrong with it. If the programs directory is a link, enter the folder it leads to.
+
 ## Restores to a staging folder
 
 With `restore = "staging"`, the agent restores files only into `/var/lib/assimilate/restore` or a folder inside it, and refuses a restore to the files' original paths. An admin on the host moves the files into place. The agent creates the staging folder, readable by its own user only, and checks the real path of the target, so a symbolic link cannot lead a restore out of it.
 
-With `restore = "off"`, the agent refuses every file restore, and no [restore test](restore-tests.md) runs. With `restore = "staging"`, a restore test extracts its sample only inside the staging folder, and deletes it afterwards. [Database restores](database-dumps.md) follow `database_dumps`.
+Before it extracts anything there, the agent lists the archive. If a file in it would be written through a symbolic link, one in the archive or one an earlier restore left in the folder, or if a path or hard link points outside the folder, nothing is restored and the run names the path. `borg create` only writes such an archive when a backup path itself leads through a link that is backed up too, such as `/var` together with `/var/run/app`. Select the paths to restore without the link then. Listing a large archive takes a while before the restore starts.
+
+A virtual machine restored on such a host is not built by the agent, root or not: its images belong outside the staging folder, and its definition can hand the machine any file or disk of the host. The restore puts the files into the staging folder and shows the [command an admin runs](vm-snapshots.md#restore-with-a-command-on-the-host) to build it.
+
+With `restore = "off"`, the agent refuses every file restore, builds no virtual machine, and no [restore test](restore-tests.md) runs. With `restore = "staging"`, a restore test extracts its sample only inside the staging folder, and deletes it afterwards. [Database restores](database-dumps.md) follow `database_dumps`.
 
 ## Where backups go
 
@@ -105,7 +120,7 @@ A server that can choose where backups go can send a host's files anywhere, `/et
 
 Each `[[destinations]]` entry names a `host`, and optionally a `port`, a `user` and a `path`. A repository matches an entry when its host is the entry's host, compared without regard to case, and every other field the entry sets matches too. A `path` matches the folder itself and everything inside it, compared by whole folders: `/srv/borg` allows `/srv/borg/web` but not `/srv/borg-other`.
 
-When a new configuration arrives from the server, the agent takes out every repository at a destination its host does not list, and every schedule with a backup path outside `sources`. It also takes out every schedule with an include or exclude pattern that holds a line break, because borg would read the second line as a rule of its own, which can name another folder to back up. Nothing the agent runs later reaches them. A backup, check, dry run, restore or deletion that names one fails, and its run says which rule refused it. Creating a repository at an unlisted destination fails the same way.
+When a new configuration arrives from the server, the agent takes out every repository at a destination its host does not list, and every schedule with a backup path outside `sources`. It also takes out every schedule with an include or exclude pattern that holds a line break, because borg would read the second line as a rule of its own, which can name another folder to back up. Policy or not, it also takes out a repository whose SSH user, host or path is not one, such as a user that `ssh` would read as an option. Nothing the agent runs later reaches any of them. A backup, check, dry run, restore or deletion that names one fails, and its run says which rule refused it. Creating a repository at an unlisted destination fails the same way.
 
 `host_key` pins the SSH host key of a destination. The agent then trusts that key for the repository host and ignores the one the server sends, so a server that changes the repository's host key cannot point a backup at a machine pretending to be the repository host. Copy the key from the repository host's `/etc/ssh/ssh_host_ed25519_key.pub`, or from `ssh-keyscan`, and check it there.
 
@@ -314,7 +329,7 @@ The rest works as with a root agent: the same modes, chains, limits and status i
 | Machines | Any, unless `vm_domains` is set | Only those in `vm_domains`. One that is turned on by name on the server and not listed fails the backup. |
 | Free space | Not checked where it cannot be measured | Nothing is staged where it cannot be measured |
 | Images while borg reads them | Another schedule may stage meanwhile | Kept as they are until borg is done |
-| [Restoring a machine](vm-snapshots.md#restore-on-a-host-whose-agent-is-not-root) | From the UI | The last step runs on the host |
+| [Restoring a machine](vm-snapshots.md#restore-with-a-command-on-the-host) | From the UI, unless `restore = "staging"` | The last step runs on the host |
 
 If the agent stops in the middle of a snapshot, the helper stops too, but first moves the machine off its [temporary snapshot](vm-snapshots.md#the-temporary-snapshot). For the same reason systemd waits up to an hour for the helper to stop. An [update](#how-a-host-updates-itself) that arrives while the helper is taking snapshots, or holds them for borg, fails with a message saying so; start it again later. After an update, a helper of the old version makes way for the new one by itself. **Deploy agent** keeps the units of an installed helper up to date, and never installs one.
 

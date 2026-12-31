@@ -34,9 +34,10 @@ import type { VmBuildAction, VmBuildOutcome, VmBuildRequest } from '../types/gen
  * Stage two reads whatever directory it is pointed at, so an operator who
  * restored the files earlier can skip stage one entirely.
  *
- * An agent that is not root cannot do stage two, and nothing else does it for
- * the server either: a definition can hand a machine any file or device of
- * the host. There the wizard ends with the command an admin runs on the host.
+ * An agent that is not root cannot do stage two, and one whose host keeps
+ * restores in its staging directory does not do it for the server: a definition
+ * can hand a machine any file or device of the host. There the wizard ends with
+ * the command an admin runs on the host.
  */
 const props = defineProps<{
   open: boolean
@@ -91,6 +92,11 @@ const imageDir = ref('/var/lib/libvirt/images')
 const action = ref<VmBuildAction>('define')
 
 const byHand = computed<boolean>(() => buildsVmsByHand(props.agent.host_policy))
+const byHandReason = computed<string>(() =>
+  props.agent.host_policy?.runs_as_root
+    ? `The policy of ${props.agent.hostname} only lets the agent restore into its staging directory`
+    : `The agent on ${props.agent.hostname} does not run as root`,
+)
 /** The command an admin runs on the host, once the files are there. */
 const buildCommand = ref<string | null>(null)
 
@@ -150,10 +156,7 @@ function reset(): void {
   filesRestored.value = false
   // The only folder an agent without root, or one held to staging, can
   // restore to.
-  workingDir.value =
-    byHand.value || props.agent.host_policy?.policy.restore === 'staging'
-      ? RESTORE_STAGING_DIR
-      : '/var/tmp/assimilate-restore'
+  workingDir.value = byHand.value ? RESTORE_STAGING_DIR : '/var/tmp/assimilate-restore'
   sourceDirInput.value = ''
   restoreAs.value = `${props.domainName}-restored`
   imageDir.value = '/var/lib/libvirt/images'
@@ -305,9 +308,7 @@ async function requestClose(): Promise<void> {
           <span class="stage-pending" />
           <span>
             <span class="stage-label">Build the virtual machine on the host</span>
-            <span class="field-hint">
-              The agent on {{ agent.hostname }} does not run as root, so an admin does this step.
-            </span>
+            <span class="field-hint"> {{ byHandReason }}, so an admin does this step. </span>
           </span>
         </li>
         <li

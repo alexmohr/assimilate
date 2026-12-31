@@ -40,6 +40,7 @@ mod redis;
 mod restore;
 #[cfg(test)]
 pub(crate) mod script_tests;
+mod sql_script;
 mod sqlite;
 mod stdin;
 mod target;
@@ -55,6 +56,7 @@ pub use self::{
     host::{HostExec, host_sources},
     progress::{DumpMonitor, ReportDump, RunningDumps, dump_limit},
     restore::{RestoreError, restore_dump},
+    sqlite::is_database_file,
     stdin::Stdin,
     target::{CommandExec, DumpTarget, RuntimeClients},
 };

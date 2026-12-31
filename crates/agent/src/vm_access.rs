@@ -96,11 +96,26 @@ impl VmAccess {
     }
 }
 
-/// Why an agent that is not root does not build a restored domain, with the
-/// command that does. The helper never does it either: a definition can hand
-/// the machine any file or device of the host, so an admin has to see it.
-#[cfg(target_os = "linux")]
-pub fn build_refusal(request: &VmBuildRequest) -> String {
+/// Why the agent leaves building a restored domain to an admin on the host. A
+/// definition can hand the machine any file or device of the host, so where
+/// the server may not have those, an admin has to see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BuildsByHand {
+    /// The virtual machine helper does not build one either.
+    #[cfg(target_os = "linux")]
+    #[error("this agent does not run as root")]
+    NotRoot,
+    #[error(
+        "this host's policy ({}) only restores files into its staging directory, and a virtual \
+         machine is built outside it",
+        shared::host_policy::POLICY_FILE
+    )]
+    StagedRestores,
+}
+
+/// The answer to `request` where an admin builds the machine: `why`, with the
+/// command that does it.
+pub fn build_refusal(why: BuildsByHand, request: &VmBuildRequest) -> String {
     use shared::vm::VmBuildAction;
 
     let action = match request.action {
@@ -109,8 +124,8 @@ pub fn build_refusal(request: &VmBuildRequest) -> String {
         VmBuildAction::DefineAndStart => " --start",
     };
     format!(
-        "this agent does not run as root, so an admin builds the virtual machine on the host: \
-         sudo assimilate-agent build-vm --source {} --name {} --image-dir {}{action}",
+        "{why}, so an admin builds the virtual machine on the host: sudo assimilate-agent \
+         build-vm --source {} --name {} --image-dir {}{action}",
         quote(&request.source_dir),
         quote(&request.name),
         quote(&request.image_dir),
@@ -118,7 +133,6 @@ pub fn build_refusal(request: &VmBuildRequest) -> String {
 }
 
 /// `text` as one word of a shell command.
-#[cfg(target_os = "linux")]
 fn quote(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-');
     if !text.is_empty() && text.chars().all(plain) {
@@ -185,15 +199,17 @@ mod tests {
     #[test]
     fn a_refused_build_names_the_command_an_admin_runs() {
         let command = |action| {
-            build_refusal(&VmBuildRequest {
+            let request = VmBuildRequest {
                 source_dir: "/var/lib/assimilate/restore/web 01".to_owned(),
                 name: "it's".to_owned(),
                 image_dir: "/var/lib/libvirt/images".to_owned(),
                 action,
-            })
+            };
+            build_refusal(BuildsByHand::NotRoot, &request)
         };
 
         let define = command(VmBuildAction::Define);
+        assert!(define.starts_with("this agent does not run as root, so an admin builds"));
         assert!(
             define.ends_with(
                 "sudo assimilate-agent build-vm --source '/var/lib/assimilate/restore/web 01' \

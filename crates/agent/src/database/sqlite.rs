@@ -43,7 +43,9 @@ const DROP_SCRIPT: &str = concat!(remove_function!(), r#"remove "$1""#);
 
 /// Loads the dump on stdin into a scratch file next to the database, then
 /// copies it into the database with `.restore`. The scratch file's name is
-/// digits and letters only, so `.restore` reads it as one argument.
+/// digits and letters only, so `.restore` reads it as one argument. The dump
+/// is loaded with [`LOAD_ARGS`]: it comes from an archive, and may hold
+/// anything.
 ///
 /// Arguments: the database file, then `sqlite3`.
 const RESTORE_SCRIPT: &str = concat!(
@@ -54,10 +56,18 @@ cd -- "$(dirname -- "$file")"
 scratch=.assimilate-restore-$$
 trap 'remove "$scratch"' EXIT
 remove "$scratch"
-"$program" -bail "$scratch"
+"$program" -safe -bail -cmd ".dbconfig defensive off" "$scratch"
 "$program" -bail "$file" ".restore $scratch"
 "#
 );
+
+/// How `sqlite3` is told to load a dump. `-safe`, there since 3.37, keeps the
+/// dump's SQL to the database it is loaded into: no other file is attached or
+/// written, no extension loaded and no program run. It also stops SQL from
+/// writing the schema directly, which a dump with virtual tables does to the
+/// file it is loaded into, so that is allowed again. The commands of
+/// `sqlite3` itself never reach it, see [`super::sql_script`].
+const LOAD_ARGS: [&str; 4] = ["-safe", "-bail", "-cmd", ".dbconfig defensive off"];
 
 /// The commands for one source's database files.
 #[derive(Debug, Clone, Copy)]
@@ -103,7 +113,11 @@ impl Sqlite<'_> {
         match &restore.target {
             DatabaseRestoreTarget::NewDatabase { name } => {
                 let file = new_database(&restore.database, name);
-                [self.program, "-bail", &file].map(str::to_owned).to_vec()
+                std::iter::once(self.program)
+                    .chain(LOAD_ARGS)
+                    .chain([file.as_str()])
+                    .map(str::to_owned)
+                    .collect()
             }
             DatabaseRestoreTarget::Original => {
                 Self::script(RESTORE_SCRIPT, &[&restore.database, self.program])
@@ -212,7 +226,14 @@ mod tests {
             sqlite.restore(&restoring(DatabaseRestoreTarget::NewDatabase {
                 name: "copy".to_owned()
             })),
-            ["sqlite3", "-bail", "/data/copy.sqlite3"]
+            [
+                "sqlite3",
+                "-safe",
+                "-bail",
+                "-cmd",
+                ".dbconfig defensive off",
+                "/data/copy.sqlite3"
+            ]
         );
         let original = sqlite.restore(&restoring(DatabaseRestoreTarget::Original));
         assert_eq!(original.first().map(String::as_str), Some(SHELL));
@@ -322,6 +343,58 @@ mod tests {
                     .success()
             );
             assert!(!tokio::fs::try_exists(&copy).await.unwrap());
+        }
+
+        #[tokio::test]
+        async fn virtual_tables_are_restored() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("app.db");
+            let file_str = file.to_string_lossy().into_owned();
+            query(
+                &file,
+                "CREATE VIRTUAL TABLE t USING fts5(v); INSERT INTO t VALUES ('two words');",
+            )
+            .await;
+            let sqlite = Sqlite { program: "sqlite3" };
+            let dump = sh(&sqlite.dump(&file_str), "").await;
+            let dump = String::from_utf8(dump.stdout).unwrap();
+            query(&file, "DELETE FROM t;").await;
+            let mut restore = restoring(DatabaseRestoreTarget::Original);
+            restore.database.clone_from(&file_str);
+
+            let restored = sh(&sqlite.restore(&restore), &dump).await;
+
+            assert!(restored.status.success(), "{restored:?}");
+            let found = query(&file, "SELECT v FROM t WHERE t MATCH 'words';").await;
+            assert_eq!(found, "two words");
+        }
+
+        #[tokio::test]
+        async fn the_sql_of_a_dump_reaches_no_other_file() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("app.db");
+            query(
+                &file,
+                "CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('kept');",
+            )
+            .await;
+            let other = dir.path().join("other");
+            let mut restore = restoring(DatabaseRestoreTarget::Original);
+            restore.database = file.to_string_lossy().into_owned();
+            let sqlite = Sqlite { program: "sqlite3" };
+
+            for script in [
+                format!("SELECT writefile('{}', 'x');\n", other.display()),
+                format!("ATTACH '{}' AS o; CREATE TABLE o.t(v);\n", other.display()),
+                format!("VACUUM INTO '{}';\n", other.display()),
+                format!("SELECT edit('x', 'touch {};');\n", other.display()),
+            ] {
+                let restored = sh(&sqlite.restore(&restore), &script).await;
+
+                assert!(!restored.status.success(), "{script}: {restored:?}");
+                assert_eq!(files_in(dir.path()).await, ["app.db"], "{script}");
+                assert_eq!(query(&file, "SELECT v FROM t;").await, "kept", "{script}");
+            }
         }
 
         #[tokio::test]

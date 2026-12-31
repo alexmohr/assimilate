@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! `assimilate-agent build-vm`: an admin builds a restored domain on a host
-//! whose agent is not root.
+//! Building a restored domain: `assimilate-agent build-vm` for an admin on a
+//! host whose agent is not root or keeps restores in its staging directory,
+//! and the same without questions for the server on any other host.
 //!
-//! The restored files belong to the agent's user, who may change them at any
-//! moment and who may have written them in the first place. So they are first
-//! copied to where only root can write, the images are checked for anything
-//! that would make `qemu-img` or QEMU read another file, and the admin sees
-//! what the definition gives the machine before it is defined.
+//! The restored files may belong to the agent's user, who may change them at
+//! any moment, and whoever wrote the archive may have made them up. So they
+//! are first copied to where only root can write, and the images are checked
+//! for anything that would make `qemu-img` or QEMU read another file. The
+//! admin also sees what the definition gives the machine before it is
+//! defined.
 
 mod describe;
 mod source;
@@ -62,6 +64,8 @@ pub enum BuildError {
     Empty(PathBuf),
     #[error("{CHAIN_FILE} names {0:?}, which is not a plain disk or file name")]
     BadChain(String),
+    #[error("{file} is missing, so the chain of {target} is incomplete")]
+    MissingImage { file: String, target: String },
     #[error("not building this machine: {0}")]
     Definition(#[from] DescribeError),
     #[error("{} is already there; use another name or folder", .0.display())]
@@ -148,6 +152,69 @@ impl LocalBuild<'_> {
         if !self.root {
             return Err(BuildError::NotRoot);
         }
+        let builder = Builder {
+            request: self.request,
+            stager: self.stager,
+        };
+        let (files, image_dir, plan) = builder.prepare().await?;
+        show(&self.request.name, &plan, out)?;
+        if !yes && !confirmed(input, out).map_err(BuildError::Terminal)? {
+            writeln!(out, "Nothing was built.").map_err(BuildError::Terminal)?;
+            return Ok(None);
+        }
+
+        self.make_image_dir(&image_dir).await?;
+        builder.build(&files, plan, &image_dir).await.map(Some)
+    }
+
+    /// Creates the image folder if need be, and checks that only root can
+    /// change anything on the way to it.
+    async fn make_image_dir(&self, dir: &Path) -> Result<(), BuildError> {
+        let mut folders: Vec<&Path> = dir
+            .ancestors()
+            .take_while(|folder| folder.starts_with(self.anchor))
+            .collect();
+        folders.reverse();
+        for folder in folders {
+            match tokio::fs::create_dir(folder).await {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(io(format!("create {}", folder.display()))(e));
+                }
+                Ok(()) | Err(_) => {}
+            }
+            check_path(folder, Expect::Directory, self.owner)
+                .await
+                .map_err(BuildError::UntrustedDir)?;
+        }
+        Ok(())
+    }
+}
+
+/// The part of building a restored domain that is the same whoever asked.
+pub struct Builder<'a> {
+    pub request: &'a VmBuildRequest,
+    pub stager: &'a VmStager,
+}
+
+impl Builder<'_> {
+    /// Builds the domain for a server that may have files restored anywhere
+    /// on this host: nobody is asked, and any image folder will do. The files
+    /// themselves are checked all the same, as they come out of an archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError`]; nothing is defined then.
+    pub async fn run_unattended(&self) -> Result<VmBuildOutcome, BuildError> {
+        let (files, image_dir, plan) = self.prepare().await?;
+        tokio::fs::create_dir_all(&image_dir)
+            .await
+            .map_err(io(format!("create {}", image_dir.display())))?;
+        self.build(&files, plan, &image_dir).await
+    }
+
+    /// Checks the request and the restored files, and works out what building
+    /// the domain means. Returns the files, the image folder and the plan.
+    async fn prepare(&self) -> Result<(RestoredFiles, PathBuf, Plan), BuildError> {
         let name = &self.request.name;
         if !is_vm_domain_name(name) {
             return Err(BuildError::BadName(name.clone()));
@@ -158,17 +225,20 @@ impl LocalBuild<'_> {
         if self.request.action.defines() {
             self.stager.ensure_name_is_free(name).await?;
         }
-        show(name, &plan, out)?;
-        if !yes && !confirmed(input, out).map_err(BuildError::Terminal)? {
-            writeln!(out, "Nothing was built.").map_err(BuildError::Terminal)?;
-            return Ok(None);
-        }
+        Ok((files, image_dir, plan))
+    }
 
-        self.make_image_dir(&image_dir).await?;
-        let work = private_dir(&image_dir).await?;
-        let built = self.carry_out(&files, plan, &work).await;
+    /// Carries out `plan` in a folder of its own, which is gone afterwards.
+    async fn build(
+        &self,
+        files: &RestoredFiles,
+        plan: Plan,
+        image_dir: &Path,
+    ) -> Result<VmBuildOutcome, BuildError> {
+        let work = private_dir(image_dir).await?;
+        let built = self.carry_out(files, plan, &work).await;
         remove_work(&work).await;
-        built.map(Some)
+        built
     }
 
     /// Works out from the restored files what building the domain means.
@@ -205,6 +275,16 @@ impl LocalBuild<'_> {
             .has(NVRAM_FILE)
             .await?
             .then(|| placed_nvram(image_dir, name));
+        for PlannedDisk { entry, .. } in &disks {
+            for file in &entry.files {
+                if !files.has(file).await? {
+                    return Err(BuildError::MissingImage {
+                        file: file.clone(),
+                        target: entry.target.clone(),
+                    });
+                }
+            }
+        }
         if let Some(nvram) = &nvram {
             xml.repath_nvram(&nvram.to_string_lossy());
         }
@@ -257,28 +337,6 @@ impl LocalBuild<'_> {
             defined,
             started,
         })
-    }
-
-    /// Creates the image folder if need be, and checks that only root can
-    /// change anything on the way to it.
-    async fn make_image_dir(&self, dir: &Path) -> Result<(), BuildError> {
-        let mut folders: Vec<&Path> = dir
-            .ancestors()
-            .take_while(|folder| folder.starts_with(self.anchor))
-            .collect();
-        folders.reverse();
-        for folder in folders {
-            match tokio::fs::create_dir(folder).await {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-                    return Err(io(format!("create {}", folder.display()))(e));
-                }
-                Ok(()) | Err(_) => {}
-            }
-            check_path(folder, Expect::Directory, self.owner)
-                .await
-                .map_err(BuildError::UntrustedDir)?;
-        }
-        Ok(())
     }
 }
 

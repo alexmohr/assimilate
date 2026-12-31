@@ -21,8 +21,9 @@ use tracing::{info, warn};
 use super::{Executor, send_outbound};
 use crate::{
     backup::{BackupEngine, BackupTarget},
+    host_policy::{PolicyRefusal, RestoreRules},
     vm::{VmError, VmStager},
-    vm_access::VmAccess,
+    vm_access::{BuildsByHand, VmAccess, build_refusal},
 };
 
 /// Keeps the images of a staging run as they are until borg has read them,
@@ -325,6 +326,15 @@ impl VmWork {
     }
 
     async fn build_here(&self, request: &VmBuildRequest) -> Result<VmBuildOutcome, String> {
+        // Images and a definition with devices of the host are a restore that
+        // goes anywhere, whichever folder the server names for them.
+        match self.engine.host_limits().restore {
+            RestoreRules::Anywhere => {}
+            RestoreRules::Off => return Err(PolicyRefusal::RestoreOff.to_string()),
+            RestoreRules::Staging(_) => {
+                return Err(build_refusal(BuildsByHand::StagedRestores, request));
+            }
+        }
         match self.engine.vm_access() {
             VmAccess::InProcess => self
                 .engine
@@ -334,7 +344,7 @@ impl VmWork {
                 .map_err(|e| e.to_string()),
             #[cfg(target_os = "linux")]
             VmAccess::Helper(_) | VmAccess::Unavailable => {
-                Err(crate::vm_access::build_refusal(request))
+                Err(build_refusal(BuildsByHand::NotRoot, request))
             }
         }
     }

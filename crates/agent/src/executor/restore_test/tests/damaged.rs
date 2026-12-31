@@ -16,6 +16,7 @@ use crate::{
         archives::run_restore_task,
         database_restore::{DatabaseRestoreTaskParams, run_database_restore_task},
     },
+    host_policy::DatabaseRules,
     tests::host_postgres::HostPostgres,
 };
 
@@ -108,6 +109,7 @@ impl Damaged {
                 },
                 runtimes: pg.runtimes(),
                 request_id: "req-1".to_owned(),
+                rules: DatabaseRules::Any,
             },
             self.ctx(&outbound_tx),
             &self.repo.borg,

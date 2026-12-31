@@ -60,6 +60,16 @@ async fn run_task(
     runtimes: DatabaseRuntimes,
     borg: Borg,
 ) -> serde_json::Value {
+    run_task_under(DatabaseRules::Any, restore, runtimes, borg).await
+}
+
+/// Runs the restore task on a host that holds the server to `rules`.
+async fn run_task_under(
+    rules: DatabaseRules,
+    restore: DatabaseRestore,
+    runtimes: DatabaseRuntimes,
+    borg: Borg,
+) -> serde_json::Value {
     let (tx, mut rx) = mpsc::channel(8);
     let ctx = OwnedTaskContext {
         hostname: "hostname".to_owned(),
@@ -75,6 +85,7 @@ async fn run_task(
             restore,
             runtimes,
             request_id: "req-db".to_owned(),
+            rules,
         },
         ctx.borrowed(),
         &ctx.borg,
@@ -578,6 +589,88 @@ fn a_new_database_needs_a_plain_name() {
     };
     let reason = rejection(&restore).unwrap();
     assert!(reason.contains("\"-orders\""), "{reason}");
+}
+
+#[test]
+fn a_database_name_from_an_archive_is_checked() {
+    let mut restore = into_new();
+    restore.database = "shop\n\\! id".to_owned();
+    let reason = rejection(&restore).unwrap();
+    assert!(reason.contains("control characters"), "{reason}");
+
+    for connection in ["host=evil", "postgres://evil/x", "postgresql://evil/x"] {
+        restore.database = connection.to_owned();
+        let reason = rejection(&restore).unwrap();
+        assert!(reason.contains("connection settings"), "{reason}");
+    }
+    restore.format = DumpFormat::MysqlSql;
+    assert_eq!(rejection(&restore), None);
+    restore.format = DumpFormat::SqliteSql;
+    let reason = rejection(&restore).unwrap();
+    assert!(reason.contains("absolute path"), "{reason}");
+    restore.database = "/data/app.db".to_owned();
+    assert_eq!(rejection(&restore), None);
+}
+
+/// A restore into the SQLite file `file` of a host whose settings list
+/// `listed`.
+fn restoring_sqlite(file: &str, listed: &str) -> (DatabaseRestore, DatabaseRuntimes) {
+    let restore = DatabaseRestore {
+        source: DatabaseSourceId {
+            name: "sqlite".to_owned(),
+            ..host_source_id()
+        },
+        database: file.to_owned(),
+        format: DumpFormat::SqliteSql,
+        ..restoring(host_source_id(), DatabaseRestoreTarget::Original)
+    };
+    let runtimes = DatabaseRuntimes {
+        host_sqlite: shared::database::HostSqlite {
+            enabled: true,
+            files: vec![listed.to_owned()],
+            ..shared::database::HostSqlite::default()
+        },
+        ..DatabaseRuntimes::default()
+    };
+    (restore, runtimes)
+}
+
+#[tokio::test]
+async fn an_sqlite_file_only_the_archive_names_is_not_written() {
+    let (restore, runtimes) = restoring_sqlite("/etc/cron.d/job", "/srv/app.db");
+
+    let reply = run_task(restore, runtimes, with_mock_borg(&[])).await;
+
+    assert_eq!(kind(&reply), "OperationFailed");
+    let error = error(&reply);
+    assert!(
+        error.contains("does not list it among its SQLite databases"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_host_that_limits_hooks_checks_where_a_restore_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app.db").to_string_lossy().into_owned();
+    let (restore, mut runtimes) = restoring_sqlite(&file, &file);
+    let guarded = || DatabaseRules::Guarded(crate::host_policy::Guard::below(dir.path()));
+
+    let missing = run_task_under(
+        guarded(),
+        restore.clone(),
+        runtimes.clone(),
+        with_mock_borg(&[]),
+    )
+    .await;
+    assert!(error(&missing).contains("cannot be read"), "{missing}");
+
+    runtimes.host_sqlite.bin_dir = Some("bin".to_owned());
+    let programs = run_task_under(guarded(), restore, runtimes, with_mock_borg(&[])).await;
+    assert!(
+        error(&programs).contains("the SQLite programs directory"),
+        "{programs}"
+    );
 }
 
 #[tokio::test]

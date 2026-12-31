@@ -307,6 +307,8 @@ impl<'a> Admin<'a> {
 
     async fn maintain(&self) -> (MaintenanceOutcome, Option<String>) {
         maintenance::run(&self.host.state, self.host.repo_id, "admin").await;
+        // What it left running reads the repository, and would lock it.
+        self.host.settled().await;
         let run = self.status().await.recent_runs.into_iter().next().unwrap();
         (run.outcome, run.detail)
     }
@@ -417,6 +419,64 @@ async fn a_late_report_or_an_admin_lets_maintenance_go_on(pool: PgPool) {
         assert_eq!(fx.noted().await, Vec::<String>::new());
     })
     .await;
+}
+
+/// What a sync finds after an admin put the repository back from a snapshot:
+/// `newer` is missing, and `deleted` is there again without its report.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_repository_back_from_a_snapshot_needs_one_decision(pool: PgPool) {
+    let fx = Fixture::new(pool).await;
+    let (deleted, kept, newer) = (fx.name("deleted"), fx.name("kept"), fx.name("newer"));
+    let written = ago(days(3));
+    let snapshot = [
+        (deleted.as_str(), Some(written)),
+        (kept.as_str(), Some(ago(days(2)))),
+    ];
+    let sync = async |archives: &[(&str, Option<Timestamp>)]| {
+        let listed = listing(archives);
+        let known = db::list_archive_names_for_repo(&fx.pool, fx.repo_id)
+            .await
+            .unwrap();
+        let gone = maintenance::gone_from(&fx.pool, fx.repo_id, &known, &listed)
+            .await
+            .unwrap();
+        maintenance::reconcile_listing(&fx.pool, fx.repo_id, &listed, &gone)
+            .await
+            .unwrap();
+    };
+
+    // Before the first look every archive is taken as it is.
+    fx.report(Some(&newer), ago(days(1))).await;
+    sync(&snapshot).await;
+    assert_eq!(fx.noted().await, Vec::<String>::new());
+
+    let now = [snapshot[1], (newer.as_str(), Some(ago(days(1))))];
+    sync(&now).await;
+    assert_eq!(fx.look(&now).await, Vec::<String>::new());
+
+    sync(&snapshot).await;
+    let vanished = db::append_only::list_vanished(&fx.pool, fx.repo_id)
+        .await
+        .unwrap();
+    assert_eq!(vanished, slice::from_ref(&newer));
+    assert_eq!(fx.noted().await, slice::from_ref(&deleted));
+
+    // What "Accept and resume" does with the two.
+    db::delete_archive_records_by_names(&fx.pool, fx.repo_id, &vanished)
+        .await
+        .unwrap();
+    db::append_only::clear_all_vanished(&fx.pool, fx.repo_id)
+        .await
+        .unwrap();
+    db::unreported_archives::accept_noted(&fx.pool, fx.repo_id, &fx.noted().await)
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.look(&snapshot).await,
+        Vec::<String>::new(),
+        "both accepted"
+    );
 }
 
 #[ignore = "requires DATABASE_URL"]

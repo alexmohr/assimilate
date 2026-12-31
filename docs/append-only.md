@@ -403,7 +403,7 @@ Copy the repository out of the snapshot instead of rolling the dataset back. A r
 
 4. Move the damaged repository aside, and put the copy at its path with the same owner. Keep the damaged one until everything works again.
 5. Make borg forget the newer repository, as described below.
-6. Select **Sync now** on the repository. Archives written after the snapshot are missing from it, so expect **Archives vanished** and [decide about them](#what-to-do-about-a-stopped-repository).
+6. Select **Sync now** on the repository. Archives written after the snapshot are missing from it, so expect **Archives vanished** and [decide about them](#what-to-do-about-a-stopped-repository). Archives deleted or pruned since the snapshot are there again, but the records of their backup runs are gone, so they are listed as [having no backup run](#when-an-archive-has-no-backup-run). **Accept and resume** settles both. If nothing is missing, maintenance stops for them at its next run instead.
 7. Turn the schedules and the maintenance on again.
 
 borg remembers the newest state of each repository it has used. It refuses the older copy with `Cache, or information obtained from the security directory is newer than repository`, since an attacker could have put it there. Do this on the Assimilate server and on every backup machine that uses the repository, as the user borg runs as there, and only because you put the copy there yourself:

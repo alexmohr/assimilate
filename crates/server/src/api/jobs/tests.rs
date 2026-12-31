@@ -518,7 +518,7 @@ async fn a_backup_the_queue_lost_is_listed_and_can_be_cancelled(pool: PgPool) {
     assert_eq!(job.hostname.as_deref(), Some("queued-host"));
     assert_eq!(job.schedule_name.as_deref(), Some("queued-schedule"));
     assert!(job.can_cancel && job.started_at.is_some());
-    assert_eq!(fixture.listed(&operator).await.jobs[0].id, job.id);
+    assert_eq!(fixture.listed(&operator).await.jobs.remove(0).id, job.id);
     assert_eq!(fixture.listed(&stranger).await.jobs, []);
     assert_eq!(
         fixture.cancel(&stranger, &job.id).await,

@@ -1749,17 +1749,34 @@ useQueryOverride(() => route.query.coverage, isCoverageFilter, filterCoverage)
     border-top: 1px solid var(--border);
   }
 
-  /* The score and the last-backup figure keep one width whatever they say, so
-     both line up from row to row. */
-  .agents-row-when {
-    flex-shrink: 0;
-    min-width: 3.75rem;
+  /* The score sits over the last backup at the end of the row, which leaves the
+     name the width. Both keep one width whatever they say, so they line up from
+     row to row. */
+  .agents-list .list-row-main {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: var(--space-1);
+  }
+
+  .agents-list .list-row-main > * {
+    grid-row: 1 / span 2;
+  }
+
+  .agents-list .agents-row-protection {
+    grid-area: 1 / 3;
+    justify-content: center;
+    min-width: 4rem;
+  }
+
+  .agents-list .agents-row-when {
+    grid-column: 3;
+    min-width: 4rem;
     text-align: right;
   }
 
-  .agents-row-protection {
-    justify-content: center;
-    min-width: 4rem;
+  /* Without a score the time has both lines to itself. */
+  .agents-list .agents-row-protection + .agents-row-when {
+    grid-row: 2;
   }
 }
 </style>

@@ -86,7 +86,9 @@ test.describe('Hosts management', () => {
     await expect(reported.locator('[data-col="last-backup"]')).toHaveText(/^\d+d ago$/)
   })
 
-  test('on a phone the score and the last backup line up from row to row', async ({ page }) => {
+  test('on a phone the score sits over the last backup, lined up from row to row', async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loginAsAdmin(page)
     await mockRunningBackupOperation(page)
@@ -105,6 +107,11 @@ test.describe('Hosts management', () => {
       expect(edges.length).toBeGreaterThan(1)
       expect(new Set(edges).size, `${selector}: ${edges.join(', ')}`).toBe(1)
     }
+
+    const row = agentRow(page, 'unassigned-01')
+    const score = await row.locator('.agents-row-protection').boundingBox()
+    const when = await row.locator('.agents-row-when').boundingBox()
+    expect(when!.y).toBeGreaterThanOrEqual(score!.y + score!.height)
   })
 
   test('hosts list groups its rows by the agent version each host reports', async ({ page }) => {

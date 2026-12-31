@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 //! One pre- or post-backup command of a run, and the error it fails the run
-//! with. A host and a schedule can both define commands while only one of the
-//! two sets runs, so the error names the command by its position and by where
-//! it is defined. The command's text stays out of it: it may hold a password,
+//! with. A host and a schedule can both define commands, and a run takes those
+//! of one or of both, so the error names the command by its position and by
+//! where it is defined. The command's text stays out of it: it may hold a password,
 //! and more people read a report than may read the commands.
 
 use std::process::Output;
@@ -26,6 +26,8 @@ pub(super) struct HookRun<'a> {
     /// Position among the commands of its phase, from 1.
     number: usize,
     total: usize,
+    /// Where the command is defined, unless the server did not say.
+    source: Option<HookSource>,
     target: &'a BackupTarget,
 }
 
@@ -35,17 +37,28 @@ impl<'a> HookRun<'a> {
         target: &'a BackupTarget,
         phase: HookPhase,
     ) -> impl Iterator<Item = HookRun<'a>> {
-        let commands = match phase {
-            HookPhase::PreBackup => &target.pre_backup_commands,
-            HookPhase::PostBackup => &target.post_backup_commands,
+        let each = target.hook_command_sources.as_ref();
+        let (commands, sources) = match phase {
+            HookPhase::PreBackup => (
+                &target.pre_backup_commands,
+                each.map(|sources| &sources.pre_backup),
+            ),
+            HookPhase::PostBackup => (
+                &target.post_backup_commands,
+                each.map(|sources| &sources.post_backup),
+            ),
         };
-        (1..).zip(commands).map(move |(number, cmd)| HookRun {
-            cmd,
-            phase,
-            number,
-            total: commands.len(),
-            target,
-        })
+        commands
+            .iter()
+            .enumerate()
+            .map(move |(index, cmd)| HookRun {
+                cmd,
+                phase,
+                number: index.saturating_add(1),
+                total: commands.len(),
+                source: sources.map_or(target.hook_source, |all| all.get(index).copied()),
+                target,
+            })
     }
 
     pub(super) fn timeout_seconds(&self) -> u32 {
@@ -88,7 +101,7 @@ impl<'a> HookRun<'a> {
             .collect();
         BackupError::HookFailed {
             message: lines.join("\n"),
-            defined_in: self.target.hook_source,
+            defined_in: self.source,
         }
     }
 
@@ -96,9 +109,10 @@ impl<'a> HookRun<'a> {
         let BackupTarget {
             hostname,
             schedule_name,
+            hook_command_sources,
             ..
         } = self.target;
-        self.target.hook_source.map(|source| match source {
+        self.source.map(|source| match source {
             HookSource::Host => format!("Defined in: host {hostname} (Sources > Files)."),
             HookSource::Schedule => {
                 let schedule = if schedule_name.is_empty() {
@@ -106,10 +120,12 @@ impl<'a> HookRun<'a> {
                 } else {
                     format!("schedule \"{schedule_name}\"")
                 };
-                format!(
-                    "Defined in: {schedule} (own files). The commands set on host {hostname} are \
-                     not used."
-                )
+                let defined_in = format!("Defined in: {schedule} (own files).");
+                if hook_command_sources.is_some() {
+                    defined_in
+                } else {
+                    format!("{defined_in} The commands set on host {hostname} are not used.")
+                }
             }
         })
     }

@@ -449,6 +449,7 @@ function populateForm(s: ScheduleRow): void {
     backup_sources: '',
     files_mode: s.files_mode,
     run_host_commands: s.run_host_commands,
+    run_host_commands_with_own_files: s.run_host_commands_with_own_files,
   }
   onFailure.value = s.on_failure
 }

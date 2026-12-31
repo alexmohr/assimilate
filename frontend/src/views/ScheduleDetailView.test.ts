@@ -143,6 +143,7 @@ const mockSchedule = {
   missed_backup_threshold: 3,
   files_mode: 'host',
   run_host_commands: true,
+  run_host_commands_with_own_files: false,
 }
 
 const mockCheckSchedule = {
@@ -2761,6 +2762,25 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
       expect.objectContaining({ files_mode: 'off', run_host_commands: false }),
+    )
+  })
+
+  it("reopens on whether the hosts' commands run with own files and sends it back", async () => {
+    setupWithSources({ backup_sources: ['/srv'], backup_sources_per_agent: [] })
+    const saved = { ...mockSchedule, files_mode: 'own', run_host_commands_with_own_files: true }
+    const fallback = mockApiClient.get.getMockImplementation()!
+    mockApiClient.get.mockImplementation((url: string) =>
+      url === '/schedules/1' ? Promise.resolve({ data: saved }) : fallback(url),
+    )
+    mockApiClient.put.mockResolvedValue({ data: saved })
+    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
+    await flushPromises()
+    await goToSettings(wrapper)
+
+    await saveChanges(wrapper)
+    expect(mockApiClient.put).toHaveBeenCalledWith(
+      '/schedules/1',
+      expect.objectContaining({ files_mode: 'own', run_host_commands_with_own_files: true }),
     )
   })
 

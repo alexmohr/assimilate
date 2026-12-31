@@ -504,6 +504,39 @@ async fn a_failing_command_of_the_host_names_the_host() {
     );
 }
 
+/// A run with the commands of both names, for each one, where it is, and does
+/// not say that the host's are left out.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_command_of_a_run_with_both_sets_names_its_own_place() {
+    let mut target = test_target();
+    target.hostname = "dragon".to_owned();
+    target.schedule_name = "Dragon Local".to_owned();
+    target.hook_command_sources = Some(shared::hooks::HookCommandSources {
+        pre_backup: vec![HookSource::Host, HookSource::Schedule],
+        post_backup: vec![HookSource::Schedule, HookSource::Host],
+    });
+    target.pre_backup_commands = vec![HookCommand::new("true"), HookCommand::new("exit 1")];
+    target.post_backup_commands = vec![HookCommand::new("true"), HookCommand::new("exit 2")];
+
+    let (message, defined_in) = hook_failure(&target).await;
+    assert_eq!(defined_in, Some(HookSource::Schedule));
+    assert_eq!(
+        message,
+        "pre-backup command 2 of 2 failed with exit code 1\nDefined in: schedule \"Dragon Local\" \
+         (own files)."
+    );
+
+    target.pre_backup_commands = vec![HookCommand::new("true"); 2];
+    let (message, defined_in) = hook_failure(&target).await;
+    assert_eq!(defined_in, Some(HookSource::Host));
+    assert_eq!(
+        message,
+        "post-backup command 2 of 2 failed with exit code 2\nDefined in: host dragon (Sources > \
+         Files)."
+    );
+}
+
 /// A server older than the setting does not say where the commands are from.
 #[cfg(unix)]
 #[tokio::test]

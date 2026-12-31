@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 use crate::{
     audit::{RepoPermission, RolePermission},
-    hooks::{HookCommand, HookSource},
+    hooks::{HookCommand, HookCommandSources, HookSource},
     repo_address::SshHost,
     time::Timestamp,
 };
@@ -603,7 +603,8 @@ pub enum ScheduleFilesMode {
 }
 
 impl ScheduleFilesMode {
-    /// Whose hook commands a schedule in this mode runs; none without files.
+    /// Whose hook commands belong to the files a schedule in this mode reads;
+    /// none without files.
     #[must_use]
     pub const fn hook_source(self) -> Option<HookSource> {
         match self {
@@ -2205,9 +2206,14 @@ pub struct ScheduleConfig {
     #[serde(default = "default_hook_timeout_seconds")]
     pub hook_timeout_seconds: u32,
     /// Where the hook commands are defined, for the error of one that fails.
-    /// Absent from a server too old to say.
+    /// Absent from a server too old to say, and when `hook_command_sources`
+    /// says it for each command.
     #[serde(default)]
     pub hook_source: Option<HookSource>,
+    /// Where each hook command is defined, when the host's and the schedule's
+    /// both run. An agent too old to read it names no place at all.
+    #[serde(default)]
+    pub hook_command_sources: Option<HookCommandSources>,
     /// The schedule's display name, for that same error.
     #[serde(default)]
     pub name: String,

@@ -968,6 +968,10 @@ pub struct ScheduleBackupPolicy {
     pub pre_backup_commands: Vec<HookCommand>,
     /// Commands to run after the backup.
     pub post_backup_commands: Vec<HookCommand>,
+    /// Whether a schedule with its own files also runs the hosts' pre- and
+    /// post-backup commands.
+    #[serde(default)]
+    pub run_host_commands_with_own_files: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
@@ -3701,6 +3705,7 @@ mod tests {
                 rate_limit_kbps: None,
                 pre_backup_commands: Vec::new(),
                 post_backup_commands: Vec::new(),
+                run_host_commands_with_own_files: false,
             }
         );
         assert_eq!(export.files_mode, None);

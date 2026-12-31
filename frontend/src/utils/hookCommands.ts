@@ -32,6 +32,25 @@ export function sameCommands(a: readonly HookCommand[], b: readonly HookCommand[
   )
 }
 
+/**
+ * The commands of `list` that `other` does not have too. The server matches a
+ * schedule's commands with the host's the same way, by their trimmed text
+ * alone, to run one that both have once (`merge_repeats` in `file_set.rs`).
+ * Each copy in `other` matches one in `list`, so further copies are missing.
+ */
+export function commandsMissingFrom(
+  other: readonly HookCommand[],
+  list: readonly HookCommand[],
+): HookCommand[] {
+  const unmatched = other.map((command) => command.command.trim())
+  return list.filter((command) => {
+    const index = unmatched.indexOf(command.command.trim())
+    if (index === -1) return true
+    unmatched.splice(index, 1)
+    return false
+  })
+}
+
 /** The value of `?open=` that a failed command's link carries. */
 export function opensCommands(value: unknown): value is 'commands' {
   return value === 'commands'

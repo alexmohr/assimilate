@@ -221,6 +221,7 @@ pub(super) fn make_schedule(id: i64, sources: Vec<&str>) -> shared::types::Sched
         post_backup_commands: Vec::new(),
         hook_timeout_seconds: 60,
         hook_source: None,
+        hook_command_sources: None,
         name: String::new(),
         file_change_patterns: Vec::new(),
     }

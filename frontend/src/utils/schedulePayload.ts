@@ -35,6 +35,7 @@ export function scheduleFormPayload(form: ScheduleFormState): ScheduleFormPayloa
       : {}),
     files_mode: form.files_mode,
     run_host_commands: form.run_host_commands,
+    run_host_commands_with_own_files: form.run_host_commands_with_own_files,
     exclude_patterns_raw: form.exclude_patterns,
     include_patterns_raw: form.include_patterns,
     file_change_patterns_raw: form.file_change_patterns,

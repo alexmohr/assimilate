@@ -255,7 +255,12 @@ fn build_schedule_config(
         pre_backup_commands: files.pre_backup_commands,
         post_backup_commands: files.post_backup_commands,
         hook_timeout_seconds,
-        hook_source: schedule.files_mode.hook_source(),
+        hook_source: if files.command_sources.is_some() {
+            None
+        } else {
+            schedule.files_mode.hook_source()
+        },
+        hook_command_sources: files.command_sources,
         name: schedule.name,
     })
 }

@@ -16,7 +16,7 @@ import { getScheduleMachines } from '../api/machines'
 import ScheduleSettingsTab from './ScheduleSettingsTab.vue'
 import type * as SchedulesApi from '../api/schedules'
 import { DEFAULT_SCHEDULE_FORM_STATE } from '../types/scheduleForm'
-import type { ScheduleFormState, ScheduleAgentOverrides } from '../types/scheduleForm'
+import type { ScheduleFormState } from '../types/scheduleForm'
 import type { AgentRow } from '../types/agent'
 import type { Repo } from '../types/repo'
 
@@ -40,15 +40,6 @@ vi.mock('../api/machines', () => ({
   updateScheduleMachines: vi.fn(),
 }))
 
-// The Sources section counts the VMs and databases each host includes, to
-// warn about hosts with none; answer with none found so no request goes out.
-vi.mock('../api/vms', () => ({
-  getAgentVms: vi.fn().mockResolvedValue({ vms: [] }),
-}))
-vi.mock('../api/databases', () => ({
-  getAgentDatabases: vi.fn().mockResolvedValue({ sources: [] }),
-}))
-
 vi.mock('../api/dependencyHosts', () => ({
   getScheduleDependencies: vi.fn(),
   listDependencyHosts: vi.fn(),
@@ -68,22 +59,14 @@ function agentPower(wakeEnabled: boolean) {
   }
 }
 
-/** What the Sources section's preview reads from each host. */
-const HOST_FILES = {
-  default_backup_paths: ['/etc'],
-  default_pre_backup_commands: [],
-  default_post_backup_commands: [],
-}
-
 const AGENTS = [
   {
     id: 10,
     hostname: 'web-server-01',
     display_name: 'Web Server',
     power: agentPower(true),
-    ...HOST_FILES,
   },
-  { id: 11, hostname: 'db-server-01', display_name: null, power: agentPower(false), ...HOST_FILES },
+  { id: 11, hostname: 'db-server-01', display_name: null, power: agentPower(false) },
 ] as unknown as AgentRow[]
 
 const REPOS = [
@@ -106,20 +89,6 @@ function baseForm(): ScheduleFormState {
   return { ...DEFAULT_SCHEDULE_FORM_STATE }
 }
 
-function baseOverrides(): ScheduleAgentOverrides {
-  return {
-    usePerHostExcludes: false,
-    perHostExcludes: {},
-    usePerHostIncludes: false,
-    perHostIncludes: {},
-    usePerHostFileChangePatterns: false,
-    perHostFileChangePatterns: {},
-    usePerAgentCmds: false,
-    perAgentPreCmds: {},
-    perAgentPostCmds: {},
-  }
-}
-
 function mount(props: Record<string, unknown> = {}) {
   return renderWithPlugins(ScheduleSettingsTab, {
     props: {
@@ -129,12 +98,9 @@ function mount(props: Record<string, unknown> = {}) {
       repos: REPOS,
       agentLabel: (id: number) => AGENTS.find((a) => a.id === id)?.display_name ?? `#${id}`,
       form: baseForm(),
-      overrides: baseOverrides(),
       selectedAgentIds: [10, 11],
       repoTargets: [{ repo_id: 20, required: true }],
       onFailure: 'stop',
-      usePerHostPaths: false,
-      perHostSources: {},
       canSeeWakeDetails: true,
       ...props,
     },
@@ -157,11 +123,10 @@ function openSections(wrapper: ReturnType<typeof mount>): string[] {
 }
 
 describe('ScheduleSettingsTab', () => {
-  it('shows all six sections for a backup schedule', () => {
+  it('shows all five sections for a backup schedule', () => {
     expect(navLabels(mount())).toEqual([
       'General',
       'Targets',
-      'Sources',
       'Power & dependencies',
       'Retention',
       'Advanced',
@@ -320,53 +285,13 @@ describe('ScheduleSettingsTab', () => {
   })
 
   // The backup paths and their per-host switch moved from Targets to the
-  // Sources section (ScheduleSourcesPane), next to the rest of what a
+  // Sources tab (ScheduleSourcesTab), next to the rest of what a
   // schedule backs up.
   it('keeps the backup paths out of the Targets section', () => {
     const wrapper = mount({ section: 'targets', selectedAgentIds: [10, 11] })
     expect(wrapper.find('textarea').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Configure paths per agent')
     expect(wrapper.text()).toContain('What it backs up from each host is under Sources.')
-  })
-
-  it('renders the Sources section via ScheduleSourcesPane, over the selected hosts', () => {
-    const commit = vi.fn()
-    const overrides = { ...baseOverrides(), usePerAgentCmds: true }
-    const perHostSources = { 10: '/data' }
-    const wrapper = mount({
-      section: 'sources',
-      overrides,
-      usePerHostPaths: true,
-      perHostSources,
-      commit,
-    })
-    const pane = wrapper.findComponent({ name: 'ScheduleSourcesPane' })
-    expect(pane.exists()).toBe(true)
-    expect(pane.props()).toMatchObject({
-      agentIds: [10, 11],
-      agents: AGENTS,
-      overrides,
-      usePerHostPaths: true,
-      perHostSources,
-      commit,
-    })
-  })
-
-  it('propagates ScheduleSourcesPane updates for every model it edits', async () => {
-    const wrapper = mount({ section: 'sources' })
-    const pane = wrapper.findComponent({ name: 'ScheduleSourcesPane' })
-
-    const newForm = { ...baseForm(), files_mode: 'own' as const }
-    const newOverrides = { ...baseOverrides(), clearPerHost: true }
-    await pane.vm.$emit('update:form', newForm)
-    await pane.vm.$emit('update:overrides', newOverrides)
-    await pane.vm.$emit('update:usePerHostPaths', true)
-    await pane.vm.$emit('update:perHostSources', { 11: '/srv' })
-
-    expect(wrapper.emitted('update:form')?.at(-1)?.[0]).toEqual(newForm)
-    expect(wrapper.emitted('update:overrides')?.at(-1)?.[0]).toEqual(newOverrides)
-    expect(wrapper.emitted('update:usePerHostPaths')?.at(-1)?.[0]).toBe(true)
-    expect(wrapper.emitted('update:perHostSources')?.at(-1)?.[0]).toEqual({ 11: '/srv' })
   })
 
   it('says in the Retention pane head what the section covers', () => {
@@ -588,49 +513,6 @@ describe('ScheduleSettingsTab', () => {
     expect(wrapper.emitted('update:onFailure')?.at(-1)?.[0]).toBe('continue')
   })
 
-  it("writes the Sources section's own backup paths into the form and saves", async () => {
-    const form = { ...baseForm(), files_mode: 'own' as const }
-    const commit = vi.fn().mockResolvedValue(null)
-    const wrapper = mount({ section: 'sources', selectedAgentIds: [10, 11], form, commit })
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Edit')!
-      .trigger('click')
-    await wrapper.find('#file-sources-paths').setValue('/data\n/etc')
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save')!
-      .trigger('click')
-    await flushPromises()
-
-    expect(form.backup_sources).toBe('/data\n/etc')
-    expect(commit).toHaveBeenCalledTimes(1)
-  })
-
-  it('writes into a per-host Backup Paths textarea in the Sources section', async () => {
-    const perHostSources: Record<number, string> = {}
-    const wrapper = mount({
-      section: 'sources',
-      selectedAgentIds: [10, 11],
-      form: { ...baseForm(), files_mode: 'own' },
-      usePerHostPaths: true,
-      perHostSources,
-    })
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Edit')!
-      .trigger('click')
-    await wrapper.findAll('textarea')[0].setValue('/custom/path')
-    // The form edits a copy until Save, like every other field in it.
-    expect(perHostSources[10]).toBeUndefined()
-    await wrapper
-      .findAll('button')
-      .find((b) => b.text() === 'Save')!
-      .trigger('click')
-    await flushPromises()
-    expect(wrapper.emitted('update:perHostSources')?.at(-1)).toEqual([{ 10: '/custom/path' }])
-  })
-
   it('writes into each retention field', async () => {
     const form = baseForm()
     const wrapper = mount({ section: 'retention', form })
@@ -649,7 +531,7 @@ describe('ScheduleSettingsTab', () => {
   })
 
   // The per-host overrides left Advanced for Sources; their propagation is
-  // covered by the ScheduleSourcesPane test above.
+  // covered by the ScheduleSourcesTab tests.
   it('propagates ScheduleAdvancedTab updates for the form', async () => {
     const wrapper = mount({ section: 'advanced' })
     const advancedTab = wrapper.findComponent({ name: 'ScheduleAdvancedTab' })

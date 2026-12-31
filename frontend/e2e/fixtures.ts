@@ -665,6 +665,14 @@ export async function mutate(page: Page, method: 'POST' | 'DELETE', url: string)
   }).toPass({ intervals: [1_000, 5_000], timeout: 90_000 })
 }
 
+/** Opens a schedule's Sources tab with every section unfolded, and returns them all. */
+export async function openScheduleSources(page: Page, scheduleId: number): Promise<Locator> {
+  await page.goto(`/schedules/${scheduleId}?tab=sources`)
+  const sources = page.getByRole('group', { name: 'Schedule backup sources' })
+  await sources.getByRole('button', { name: 'Expand all' }).click()
+  return sources
+}
+
 /** Saves the new notification channel on the wizard's review step and returns the server's answer. */
 export async function submitNewChannel(page: Page): Promise<Response> {
   const [created] = await Promise.all([

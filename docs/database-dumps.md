@@ -64,9 +64,9 @@ Every place you turn on must be reachable when a backup runs: a backup whose clu
 
 A source that is simply not there, such as a stopped container or a workload scaled to zero, does not stop the backup of everything else. If you turned that source on yourself, the run ends with a **warning** that names it, also when none of your sources is there. This includes a source in a place you turned off, unless every place is off. A source you never touched, which **All except excluded** only includes by default, may come and go without a warning. If a source is gone for good, turn it off to end the warning.
 
-Every schedule takes **Databases** under its **Settings → Sources** (or the **Sources** step of a new schedule); turn it off to leave the dumps out of that schedule. See [Sources](scheduling.md#sources).
+Every schedule takes **Databases** on its **Sources** tab (or the **Sources** step of a new schedule); turn it off to leave the dumps out of that schedule. See [Sources](scheduling.md#sources).
 
-A schedule that takes databases on a host that includes no source backs that host up without them, and says so: the schedule's page and its Sources section name every such host with a link to its database settings, and the host's **Databases** section names the schedules asking. The same applies to [virtual machines](vm-snapshots.md) on a host that includes no domain.
+A schedule that takes databases on a host that includes no source backs that host up without them, and says so: the schedule's page and its Sources tab name every such host with a link to its database settings, and the host's **Databases** section names the schedules asking. The same applies to [virtual machines](vm-snapshots.md) on a host that includes no domain.
 
 A host whose settings were saved with every place above turned off has no databases on purpose, so neither page warns about it: the schedule's table shows **No databases (all runtimes off)** for it instead. A host whose settings were never saved also starts with everything off, but still gets the warning, because it may only be waiting to be set up. If it has no databases, open its **Databases** section, click **Edit**, leave everything off and click **Save**.
 

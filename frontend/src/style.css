@@ -1410,7 +1410,8 @@
     padding-top: var(--space-8);
   }
 
-  .settings-pane > .pane-section:first-child {
+  .settings-pane > .pane-section:first-child,
+  .settings-pane > .form-stack > .pane-section:first-child {
     border-top: none;
     padding-top: 0;
   }

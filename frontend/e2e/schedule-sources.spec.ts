@@ -2,7 +2,14 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { Locator, Page } from '@playwright/test'
-import { expect, loginAsAdmin, openSettingsSection, seededIdByName, test } from './fixtures'
+import {
+  expect,
+  loginAsAdmin,
+  openScheduleSources,
+  openSettingsSection,
+  seededIdByName,
+  test,
+} from './fixtures'
 
 /**
  * A schedule takes each host's files, sets its own, or reads none (see
@@ -73,8 +80,7 @@ test.describe('Schedule sources', () => {
     const name = `e2e own files ${Date.now()}`
     const id = await pausedSchedule(page, name)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
 
       // Each host's files: the table shows db-server-01's own paths.
       const files = sources.getByRole('radiogroup', { name: 'Files' })
@@ -115,8 +121,7 @@ test.describe('Schedule sources', () => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e include outside ${Date.now()}`)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
       const own = await editOwnFiles(sources)
       await own.locator('#file-sources-paths').fill('/home')
       await own.getByRole('button', { name: 'Include patterns' }).click()
@@ -142,8 +147,7 @@ test.describe('Schedule sources', () => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e data stream ${Date.now()}`)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
       const own = await editOwnFiles(sources)
       await own.locator('#file-sources-paths').fill('C:\\data\\report.txt:notes')
       await own.getByRole('button', { name: 'Save' }).click()
@@ -162,8 +166,7 @@ test.describe('Schedule sources', () => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e files off ${Date.now()}`)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
 
       await sources
         .getByRole('radiogroup', { name: 'Files' })
@@ -203,8 +206,7 @@ test.describe('Schedule sources', () => {
       ['db-server-01', 'web-server-01'],
     )
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
       await sources.getByRole('switch', { name: 'Different paths per host' }).click()
 
       const own = sources.locator('.own-files')

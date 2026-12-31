@@ -672,7 +672,8 @@ test.describe('signed in', () => {
     // The databases-only schedule warns that web-server-01 has none set up
     // (seed-demo.sh), next to the table of what each host backs up.
     const dumps = await seededIdByName(page, '/api/schedules', 'Database dumps')
-    await visit(page, `/schedules/${dumps}?tab=settings&section=sources`)
+    await visit(page, `/schedules/${dumps}?tab=sources&section=databases`)
+    await page.getByRole('button', { name: 'What each host will back up' }).click()
     await expect(page.getByTestId('source-not-set-up-databases').first()).toBeVisible()
     await shot(page, 'schedule-sources')
 

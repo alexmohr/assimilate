@@ -1398,7 +1398,7 @@ SQL
 
 # A databases-only schedule (Files: Off) on three hosts, only one of which has
 # database sources. web-server-01 never had its database settings saved, so the
-# schedule's page and its Sources section warn that no databases will be dumped
+# schedule's page and its Sources tab warn that no databases will be dumped
 # there (docs/database-dumps.md, docs/scheduling.md#sources). build-runner-01
 # has them saved with every runtime off: it has no databases on purpose, and is
 # not named in the warning. Left disabled so it

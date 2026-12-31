@@ -322,7 +322,7 @@ test.describe('Virtual machine staging', () => {
     )
     expect(optedIn, 'seed-demo.sh seeds one schedule with vm_snapshot_enabled').toBeDefined()
 
-    await page.goto(`/schedules/${optedIn!.id}?tab=settings&section=sources`)
+    await page.goto(`/schedules/${optedIn!.id}?tab=sources&section=vms`)
     await page.waitForLoadState('networkidle')
 
     const pane = page.locator('.settings-pane')

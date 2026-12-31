@@ -18,7 +18,7 @@ import type { SourcesSection } from '../utils/agentSources'
  * Everything on this host worth backing up: its files (paths, excludes, file
  * change patterns and the commands that run around them), its virtual
  * machines and its databases. A schedule takes it as it is, or sets its own
- * paths under its Settings › Sources; Used by shows which does what.
+ * paths on its own Sources tab; Used by shows which does what.
  *
  * Files used to be "Backup defaults" under Settings; they answer the same
  * question as VMs and databases, so they sit beside them.

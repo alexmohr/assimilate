@@ -121,12 +121,10 @@ describe('AgentSourcesUsedBy', () => {
     ])
   })
 
-  it('links each schedule to its sources settings', async () => {
+  it('links each schedule to its Sources tab', async () => {
     sourcesById = { 7: sources() }
     const wrapper = await mount([schedule(7, { name: 'Nightly' })])
-    expect(wrapper.get('tbody a').attributes('href')).toBe(
-      '/schedules/7?tab=settings&section=sources',
-    )
+    expect(wrapper.get('tbody a').attributes('href')).toBe('/schedules/7?tab=sources')
   })
 
   it('names an unnamed schedule by its number', async () => {

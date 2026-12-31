@@ -26,7 +26,7 @@ describe('FailedCommandLink', () => {
 
   it('leads to the files of the schedule that defines the command', () => {
     expect(link({ failed_command_source: 'schedule' })?.to).toBe(
-      '/schedules/10?tab=settings&section=sources&open=commands',
+      '/schedules/10?tab=sources&open=commands',
     )
   })
 

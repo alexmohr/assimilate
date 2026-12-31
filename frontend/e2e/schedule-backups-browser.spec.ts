@@ -32,7 +32,7 @@ test.describe('Schedule backups tab - archive browser', () => {
     await expect(page.getByRole('tab', { name: 'Backups' })).toBeVisible()
   })
 
-  test('save bar shows only on the Settings tab', async ({ page }) => {
+  test('save bar shows only on the Sources and Settings tabs', async ({ page }) => {
     await loginAsAdmin(page)
     await page.goto('/schedules/1')
     await page.waitForLoadState('networkidle')
@@ -42,6 +42,10 @@ test.describe('Schedule backups tab - archive browser', () => {
 
     await page.getByRole('tab', { name: 'Settings' }).click()
     await page.waitForTimeout(500)
+    await expect(page.locator('.save-bar')).toBeVisible()
+
+    await page.getByRole('tab', { name: 'Sources' }).click()
+    await expect(page.getByRole('group', { name: 'Schedule backup sources' })).toBeVisible()
     await expect(page.locator('.save-bar')).toBeVisible()
 
     await page.getByRole('tab', { name: 'Backups' }).click()

@@ -2446,14 +2446,19 @@ echo "==> Seeding an in-progress run on web-server-01..."
 # from a persisted backup_reports row with status = 'started', not only from
 # a live WS event, so the scenario needs to exist even when nobody is
 # actively watching the page when a backup happens to start.
+# The Queue page lists it under Running for the same reason: the job queue
+# never held it, which is how a backup looks that carried on across a server
+# restart (see docs/job-queue.md). Its time there keeps growing, and its
+# Cancel button works: that ends the row for good, and takes it off the cards
+# above as well, until the demo is started again.
 # finished_at mirrors started_at as a placeholder, matching how
 # db::insert_backup_started's own INSERT sets both to the same timestamp for
 # a row that has not actually finished yet - status is what's authoritative.
 # Deliberately attributed to the "Colliding daily window" schedule rather than
-# WEB01_DAILY_SCHEDULE_ID (schedule 1): nothing ever resolves this row to a
-# terminal status (it's not a real backup, so no agent reconnect or same-repo
-# dispatch will trigger the cleanup paths that do that), so it sits at
-# 'started' for the life of the demo container. Several e2e specs navigate to
+# WEB01_DAILY_SCHEDULE_ID (schedule 1): unless someone cancels it, nothing
+# resolves this row to a terminal status (it's not a real backup, so no agent
+# reconnect or same-repo dispatch will trigger the cleanup paths that do
+# that), so it sits at 'started' for the life of the demo container. Several e2e specs navigate to
 # schedule 1 expecting a clean report history (see backup-lifecycle.spec.ts's
 # openFirstSchedule comment) - schedule 1 must stay free of it.
 PGPASSWORD=borg_demo psql -h postgres -U borg -d borg -v ON_ERROR_STOP=1 <<SQL > /dev/null

@@ -6,7 +6,7 @@
 use super::*;
 use crate::{
     borg::acquire_test_binary_gate,
-    ssh::append_only_tests::{Fixture, HostOptions, Unreported},
+    ssh::append_only_tests::{Fixture, HostOptions, StuckCommands, Unreported},
     test_support::{TEST_CLIENT_IP, build_test_state, insert_auth_user, install_fake_borg},
 };
 
@@ -212,7 +212,9 @@ const IDLE_WITHIN: Duration = Duration::from_secs(30);
 #[ignore = "requires DATABASE_URL"]
 async fn a_deletion_that_takes_long_goes_on_after_the_answer(pool: PgPool) {
     let stored = Stored::new(pool, "/backups/web", &FILES).await;
-    stored.host.fault(|f| f.hang_commands = true);
+    stored
+        .host
+        .fault(|f| f.stuck_commands = Some(StuckCommands::Hang));
 
     let answer = stored
         .host
@@ -257,7 +259,9 @@ async fn a_deletion_whose_end_the_host_does_not_report_keeps_the_record(pool: Pg
 #[ignore = "requires DATABASE_URL"]
 async fn a_host_that_stops_answering_ends_the_wait_for_the_deletion(pool: PgPool) {
     let stored = Stored::new(pool, "/backups/web", &FILES).await;
-    stored.host.fault(|f| f.freeze_on_command = true);
+    stored
+        .host
+        .fault(|f| f.stuck_commands = Some(StuckCommands::FreezeHost));
 
     let error = stored.destroy().await.unwrap_err().to_string();
 

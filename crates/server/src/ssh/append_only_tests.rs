@@ -52,7 +52,7 @@ struct HostState {
     open_for_writing: HashSet<String>,
     /// The commands run over `exec`, answered with success.
     commands: Vec<String>,
-    /// The commands `hang_commands` keeps running.
+    /// The commands [`StuckCommands::Hang`] keeps running.
     hanging: Vec<(russh::server::Handle, ChannelId)>,
     /// When a file was last modified, for the files [`Fixture::put`] added.
     mtimes: HashMap<String, u32>,
@@ -99,6 +99,15 @@ impl Clock {
     }
 }
 
+/// How a command on the host does not end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StuckCommands {
+    /// It runs until [`Fixture::finish_commands`].
+    Hang,
+    /// The host stops answering anything once it starts.
+    FreezeHost,
+}
+
 /// Ways the host misbehaves on purpose, set per test.
 #[derive(Default)]
 pub(crate) struct Faults {
@@ -112,10 +121,8 @@ pub(crate) struct Faults {
     pub(crate) exit_status: u32,
     /// Commands end without the host reporting how they went.
     pub(crate) exit_unreported: Option<Unreported>,
-    /// Commands run until [`Fixture::finish_commands`].
-    pub(crate) hang_commands: bool,
-    /// The host stops answering anything once a command starts.
-    pub(crate) freeze_on_command: bool,
+    /// What a command that starts does instead of ending.
+    pub(crate) stuck_commands: Option<StuckCommands>,
     /// A path whose writes fail once this many have succeeded.
     pub(crate) fail_writes_to: Option<(String, usize)>,
     /// A path whose closes fail after it was opened for writing.
@@ -306,7 +313,8 @@ impl Handler for Connection {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        let frozen = self.state.lock().expect("state").faults.freeze_on_command;
+        let frozen = self.state.lock().expect("state").faults.stuck_commands
+            == Some(StuckCommands::FreezeHost);
         if frozen {
             std::future::pending::<()>().await;
         }
@@ -378,7 +386,7 @@ impl Connection {
             state
                 .commands
                 .push(String::from_utf8_lossy(data).into_owned());
-            if state.faults.hang_commands {
+            if state.faults.stuck_commands == Some(StuckCommands::Hang) {
                 state.hanging.push((session.handle(), channel));
                 return session.channel_success(channel);
             }
@@ -855,7 +863,7 @@ impl Fixture {
             .unwrap_or(0)
     }
 
-    /// Ends the commands that `hang_commands` kept running, with success.
+    /// Ends the commands that [`StuckCommands::Hang`] kept running, with success.
     pub(crate) async fn finish_commands(&self) {
         let hanging = std::mem::take(&mut self.state.lock().expect("state").hanging);
         for (session, channel) in hanging {

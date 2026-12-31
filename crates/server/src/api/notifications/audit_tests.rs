@@ -11,30 +11,42 @@ use crate::test_support::{audit_entries, audit_events, build_test_state, insert_
 
 const KEY: &[u8] = b"notifications-audit-test-key";
 
+/// The channel `admin` creates with the request `body`.
+async fn created_channel(
+    state: &AppState,
+    admin: &AuthUser,
+    body: serde_json::Value,
+) -> NotificationChannelResponse {
+    let (_, Json(channel)) = create_channel(
+        State(state.clone()),
+        RequireAdmin(admin.clone()),
+        ClientIp::default(),
+        ApiJson(serde_json::from_value(body).unwrap()),
+    )
+    .await
+    .unwrap();
+    channel
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn a_channel_lifecycle_is_audited_without_its_secrets(pool: PgPool) {
     let state = build_test_state(pool.clone(), KEY);
     let admin = insert_auth_user(&pool, "notify-admin").await;
 
-    let (_, Json(channel)) = create_channel(
-        State(state.clone()),
-        RequireAdmin(admin.clone()),
-        ClientIp::default(),
-        ApiJson(
-            serde_json::from_value(json!({
-                "name": "Ops Webhook",
-                "channel_type": "webhook",
-                "config": {
-                    "url": "https://hooks.example.com/assimilate",
-                    "headers": { "Authorization": "Bearer audit-secret-value" }
-                }
-            }))
-            .unwrap(),
-        ),
+    let channel = created_channel(
+        &state,
+        &admin,
+        json!({
+            "name": "Ops Webhook",
+            "channel_type": "webhook",
+            "config": {
+                "url": "https://hooks.example.com/assimilate",
+                "headers": { "Authorization": "Bearer audit-secret-value" }
+            }
+        }),
     )
-    .await
-    .unwrap();
+    .await;
     let Json(_) = update_channel(
         State(state.clone()),
         RequireAdmin(admin.clone()),
@@ -88,21 +100,16 @@ async fn a_channel_lifecycle_is_audited_without_its_secrets(pool: PgPool) {
 async fn a_rule_lifecycle_is_audited(pool: PgPool) {
     let state = build_test_state(pool.clone(), KEY);
     let admin = insert_auth_user(&pool, "notify-admin").await;
-    let (_, Json(channel)) = create_channel(
-        State(state.clone()),
-        RequireAdmin(admin.clone()),
-        ClientIp::default(),
-        ApiJson(
-            serde_json::from_value(json!({
-                "name": "Hook",
-                "channel_type": "webhook",
-                "config": { "url": "https://hooks.example.com/rules" }
-            }))
-            .unwrap(),
-        ),
+    let channel = created_channel(
+        &state,
+        &admin,
+        json!({
+            "name": "Hook",
+            "channel_type": "webhook",
+            "config": { "url": "https://hooks.example.com/rules" }
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let (_, Json(rule)) = create_rule(
         State(state.clone()),
@@ -235,21 +242,16 @@ async fn replacing_the_vapid_keys_is_audited_without_them(pool: PgPool) {
 async fn a_channel_whose_type_cannot_be_audited_is_not_deleted(pool: PgPool) {
     let state = build_test_state(pool.clone(), KEY);
     let admin = insert_auth_user(&pool, "notify-admin").await;
-    let (_, Json(channel)) = create_channel(
-        State(state.clone()),
-        RequireAdmin(admin.clone()),
-        ClientIp::default(),
-        ApiJson(
-            serde_json::from_value(json!({
-                "name": "Legacy Pager",
-                "channel_type": "webhook",
-                "config": { "url": "https://hooks.example.com/legacy" }
-            }))
-            .unwrap(),
-        ),
+    let channel = created_channel(
+        &state,
+        &admin,
+        json!({
+            "name": "Legacy Pager",
+            "channel_type": "webhook",
+            "config": { "url": "https://hooks.example.com/legacy" }
+        }),
     )
-    .await
-    .unwrap();
+    .await;
     // The CHECK constraint keeps an unknown type out of a migrated database;
     // drop it in this test's isolated database to simulate a row written
     // before it existed.

@@ -646,7 +646,10 @@ async fn a_host_stays_on_until_maintenance_on_another_repository_is_done(pool: s
     let maintenance = locks.acquire(neighbour).await;
 
     end_repo_run(&pool, &sessions, &repo, agent.id).await;
-    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+    assert_eq!(
+        run_event_types(&pool, agent.id, repo.id).await,
+        Vec::<RunEventType>::new()
+    );
     let rows = holds(&pool).await;
     assert_eq!(
         rows.iter().map(|r| (r.owner(), r.woke)).collect::<Vec<_>>(),
@@ -657,7 +660,10 @@ async fn a_host_stays_on_until_maintenance_on_another_repository_is_done(pool: s
     drop(own_lock);
     let sessions = restart(&pool, 1).await.watching(ops.clone(), locks.clone());
     sweep(&pool, &sessions).await;
-    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+    assert_eq!(
+        run_event_types(&pool, agent.id, repo.id).await,
+        Vec::<RunEventType>::new()
+    );
 
     drop(maintenance);
     ops.set(
@@ -668,7 +674,10 @@ async fn a_host_stays_on_until_maintenance_on_another_repository_is_done(pool: s
     )
     .await;
     sweep(&pool, &sessions).await;
-    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+    assert_eq!(
+        run_event_types(&pool, agent.id, repo.id).await,
+        Vec::<RunEventType>::new()
+    );
 
     ops.clear(neighbour).await;
     sweep(&pool, &sessions).await;
@@ -760,7 +769,10 @@ async fn machines_stay_on_until_a_restore_is_done(pool: sqlx::PgPool) {
     teardown_agent_power(ctx, &agent, repo.id, RUN).await;
     release_repo_host_for_dependency(ctx, repo.repo_host_id, site).await;
     sweep(&pool, &sessions).await;
-    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+    assert_eq!(
+        run_event_types(&pool, agent.id, repo.id).await,
+        Vec::<RunEventType>::new()
+    );
     assert_eq!(holds(&pool).await.len(), 2);
 
     crate::repo_jobs::end_request(&pool, agent.id, "job-1").await;

@@ -121,9 +121,8 @@ const STEPS = {
       BORG_AGENT_TOKEN: token,
     };
     for (const [name, value] of Object.entries(settings)) {
-      host.shell(`read -r value; sed -i "s|^${name}=.*|${name}=$value|" /etc/assimilate/agent.env`, {
-        input: `${value}\n`,
-      });
+      // The script comes from the input: an argument would show the token in the process list.
+      host.shell("sed -i -f - /etc/assimilate/agent.env", { input: `s|^${name}=.*|${name}=${value}|\n` });
     }
     host.shell("systemctl enable --now assimilate-agent");
     known.agent = await server.agentConnects(HOSTNAME, minutes(2));

@@ -21,10 +21,12 @@
 //! gives its turn back.
 //!
 //! The queue lives in memory. What a restart leaves behind is settled by
-//! [`reports::settle_interrupted`].
+//! [`reports::settle_interrupted`], and what agents still run then is listed by
+//! [`unqueued::list`].
 
 pub mod policy;
 pub mod reports;
+pub mod unqueued;
 
 use std::{
     collections::HashMap,

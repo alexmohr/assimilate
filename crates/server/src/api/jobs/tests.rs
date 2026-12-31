@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-use shared::{job_queue::JobOrigin, protocol::ServerToAgent, time::Timestamp};
+use shared::{
+    job_queue::JobOrigin,
+    protocol::ServerToAgent,
+    time::Timestamp,
+    types::{RepoId, ScheduleType},
+};
 use sqlx::PgPool;
 
 use super::*;
@@ -433,4 +438,189 @@ async fn cancelling_a_waiting_schedule_leaves_the_running_one_alone(pool: PgPool
     let [backup, _check] = &same.waiting;
     let turn = backup.turn().await;
     assert_eq!(turn, Err(crate::job_queue::NotAdmitted::Withdrawn));
+}
+
+impl Fixture {
+    /// Has the agent running the backup `run_id`, as its reports say.
+    async fn backup_on_agent(&self, run_id: &str) {
+        let (pool, now) = (&self.state.pool, Timestamp::now());
+        let schedule = Some(self.schedule_id);
+        db::insert_backup_pending(pool, self.agent_id, self.repo_id, schedule, run_id, now)
+            .await
+            .unwrap();
+        db::insert_backup_started(
+            pool,
+            self.agent_id,
+            self.repo_id,
+            schedule,
+            now,
+            None,
+            Some(run_id),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Has the agent running a check, whose run is on record if `run_id` is
+    /// given.
+    async fn check_on_agent(&self, run_id: Option<&str>) {
+        let pool = &self.state.pool;
+        sqlx::query!(
+            "UPDATE schedules SET schedule_type = $2 WHERE id = $1",
+            self.schedule_id,
+            ScheduleType::Check.to_string(),
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        if let Some(run_id) = run_id {
+            let run = db::PendingRun {
+                agent_id: self.agent_id,
+                repo_id: self.repo_id,
+                schedule_id: Some(self.schedule_id),
+                run_id,
+                triggered_at: Timestamp::now(),
+            };
+            db::open_checks::insert(pool, run, db::PendingTrigger::Manual)
+                .await
+                .unwrap();
+            db::open_checks::set_sent(pool, run_id, self.agent_id, self.repo_id, true)
+                .await
+                .unwrap();
+        }
+        let job = db::repo_jobs::NewRepoJob {
+            agent_id: self.agent_id,
+            repo_id: self.repo_id,
+            kind: crate::repo_jobs::RepoJobKind::Check,
+            request_id: None,
+            agent_instance: None,
+        };
+        db::repo_jobs::insert(pool, job).await.unwrap();
+    }
+}
+
+/// The server restarted, so its queue is empty, but the agent carries on.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_backup_the_queue_lost_is_listed_and_can_be_cancelled(pool: PgPool) {
+    let fixture = Fixture::new(pool.clone()).await;
+    let operator = fixture.user("operator", true).await;
+    let viewer = fixture.user("viewer", false).await;
+    let stranger = insert_auth_user(&pool, "stranger").await;
+    fixture.backup_on_agent("carried-on").await;
+
+    let job = fixture.listed(&operator).await.jobs.remove(0);
+    assert_eq!(job.kind, RepoOpKind::AgentBackup);
+    assert_eq!(job.state, JobState::Running);
+    assert_eq!(job.origin, JobOrigin::Manual);
+    assert_eq!(job.repo_name, "queued-repo");
+    assert_eq!(job.repo_host.as_deref(), Some("storage.local"));
+    assert_eq!(job.hostname.as_deref(), Some("queued-host"));
+    assert_eq!(job.schedule_name.as_deref(), Some("queued-schedule"));
+    assert!(job.can_cancel && job.started_at.is_some());
+    assert_eq!(fixture.listed(&operator).await.jobs[0].id, job.id);
+    assert_eq!(fixture.listed(&stranger).await.jobs, []);
+    assert_eq!(
+        fixture.cancel(&stranger, &job.id).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture.cancel(&viewer, &job.id).await,
+        StatusCode::FORBIDDEN
+    );
+
+    let (tx, mut agent) = tokio::sync::mpsc::channel(4);
+    let registry = &fixture.state.registry;
+    registry
+        .register(fixture.agent_id, tx, false, None, None)
+        .await;
+    assert_eq!(
+        fixture.cancel(&operator, &job.id).await,
+        StatusCode::ACCEPTED
+    );
+    assert!(matches!(
+        agent.try_recv(),
+        Ok(ServerToAgent::CancelBackup { repo_id }) if repo_id == RepoId(fixture.repo_id)
+    ));
+
+    let answered = stopped_backup::Announce::Always;
+    stopped_backup::cancel(&fixture.state, fixture.agent_id, fixture.repo_id, answered)
+        .await
+        .unwrap();
+    assert_eq!(fixture.listed(&operator).await.jobs, []);
+    assert_eq!(
+        fixture.cancel(&operator, &job.id).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// The queue still holds the first backup, so only the other one is added.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_running_job_the_queue_holds_is_listed_once(pool: PgPool) {
+    let fixture = Fixture::new(pool.clone()).await;
+    let operator = fixture.user("operator", true).await;
+    let held = fixture
+        .run("held", fixture.schedule_id, RepoOpKind::AgentBackup)
+        .await;
+    let _guard = held
+        .lock_repository(&pool, &fixture.state.repo_lock)
+        .await
+        .unwrap();
+    db::insert_backup_started(
+        &pool,
+        fixture.agent_id,
+        fixture.repo_id,
+        Some(fixture.schedule_id),
+        Timestamp::now(),
+        None,
+        Some("held"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.listed(&operator).await.jobs.len(), 1);
+
+    fixture.backup_on_agent("carried-on").await;
+    assert_eq!(fixture.listed(&operator).await.jobs.len(), 2);
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_check_the_queue_lost_is_listed_but_cannot_be_cancelled(pool: PgPool) {
+    let fixture = Fixture::new(pool.clone()).await;
+    let operator = fixture.user("operator", true).await;
+    fixture.check_on_agent(Some("carried-on")).await;
+
+    let job = fixture.listed(&operator).await.jobs.remove(0);
+    assert_eq!(job.kind, RepoOpKind::AgentCheck);
+    assert_eq!(job.state, JobState::Running);
+    assert_eq!(job.origin, JobOrigin::Manual);
+    assert_eq!(job.schedule_id, Some(fixture.schedule_id));
+    assert!(!job.can_cancel);
+    assert_eq!(
+        fixture.cancel(&operator, &job.id).await,
+        StatusCode::CONFLICT
+    );
+}
+
+/// Without a run on record it is the check the queue has running there, or
+/// else one of its own that no schedule is known for.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_check_without_a_run_is_matched_by_what_runs(pool: PgPool) {
+    let fixture = Fixture::new(pool.clone()).await;
+    let operator = fixture.user("operator", true).await;
+    fixture.check_on_agent(None).await;
+
+    let job = fixture.listed(&operator).await.jobs.remove(0);
+    assert_eq!(job.origin, JobOrigin::Schedule);
+    assert_eq!(job.schedule_id, None);
+
+    let held = fixture.started(RepoOpKind::AgentCheck).await;
+    assert_eq!(fixture.listed(&operator).await.jobs.len(), 2);
+    let _guard = held
+        .lock_repository(&pool, &fixture.state.repo_lock)
+        .await
+        .unwrap();
+    assert_eq!(fixture.listed(&operator).await.jobs.len(), 1);
 }

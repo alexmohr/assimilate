@@ -647,7 +647,8 @@ enum Looked {
 /// show as the same archive) are marked vanished, unless gone with their
 /// deletion queued; the marks of every other listed archive are cleared, and
 /// the ids of archives seen for the first time are recorded. Archives noted as
-/// written by no run are forgotten once they are gone. The sync of an
+/// written by no run are forgotten once they are gone, and while archives are
+/// marked vanished the others are looked at for them too. The sync of an
 /// append-only repository and every look of a maintenance run go through
 /// here.
 ///
@@ -668,7 +669,14 @@ pub async fn reconcile_listing(
     db::append_only::reconcile_disappeared(pool, repo_id, disappeared, &present).await?;
     db::unreported_archives::retain(pool, repo_id, &present).await?;
     let (names, ids) = listed.with_ids();
-    db::append_only::record_archive_borg_ids(pool, repo_id, &names, &ids).await
+    db::append_only::record_archive_borg_ids(pool, repo_id, &names, &ids).await?;
+    if db::append_only::list_vanished(pool, repo_id)
+        .await?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    unreported::note(pool, repo_id, listed).await
 }
 
 /// The archives Assimilate has records of that `listed` does not show as the

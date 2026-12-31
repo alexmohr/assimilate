@@ -103,6 +103,44 @@ async fn sort_out(
     })
 }
 
+/// Sorts out the archives in `listed` that were not taken into account yet.
+async fn sort_out_new(pool: &PgPool, repo_id: i64, listed: &Listing) -> Result<Sorted, ApiError> {
+    let mut names: Vec<String> = listed.names().into_iter().collect();
+    names.sort();
+    let accepted: HashSet<String> = db::unreported_archives::list_accepted(pool, repo_id, &names)
+        .await?
+        .into_iter()
+        .collect();
+    let new = names
+        .into_iter()
+        .filter(|name| !accepted.contains(name))
+        .map(|archive_name| UnreportedRow {
+            archived_at: listed.archived_at(&archive_name),
+            archive_name,
+        });
+    sort_out(pool, repo_id, new).await
+}
+
+/// Notes the archives in `listed` that no run accounts for, without taking
+/// the others into account. For a repository that is stopped because archives
+/// vanished: whoever decides about those sees both. A repository put back from
+/// a snapshot has both, as archives deleted since the snapshot are there again
+/// and their reports are not. Before the first look there is nothing to
+/// compare with.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a query fails.
+pub async fn note(pool: &PgPool, repo_id: i64, listed: &Listing) -> Result<(), ApiError> {
+    use db::unreported_archives as archives;
+
+    if archives::accepted_at(pool, repo_id).await?.is_none() {
+        return Ok(());
+    }
+    let sorted = sort_out_new(pool, repo_id, listed).await?;
+    archives::record(pool, repo_id, &sorted.unreported).await
+}
+
 /// Looks for archives in `listed`, read at `looked_at`, that a prune would
 /// take into account but no run accounts for. Returns their names, sorted,
 /// having noted them; when there are none, the ones runs account for are
@@ -120,29 +158,16 @@ pub async fn look(
 ) -> Result<Vec<String>, ApiError> {
     use db::unreported_archives as archives;
 
-    let mut names: Vec<String> = listed.names().into_iter().collect();
-    names.sort();
     if archives::accepted_at(pool, repo_id).await?.is_none() {
         let noted = names_of(archives::list(pool, repo_id).await?);
-        let taken: Vec<String> = names
-            .iter()
+        let taken: Vec<String> = listed
+            .names()
+            .into_iter()
             .filter(|name| !noted.contains(name))
-            .cloned()
             .collect();
         archives::accept(pool, repo_id, &taken, looked_at).await?;
     }
-    let accepted: HashSet<String> = archives::list_accepted(pool, repo_id, &names)
-        .await?
-        .into_iter()
-        .collect();
-    let new = names
-        .into_iter()
-        .filter(|name| !accepted.contains(name))
-        .map(|archive_name| UnreportedRow {
-            archived_at: listed.archived_at(&archive_name),
-            archive_name,
-        });
-    let sorted = sort_out(pool, repo_id, new).await?;
+    let sorted = sort_out_new(pool, repo_id, listed).await?;
     archives::record(pool, repo_id, &sorted.unreported).await?;
     if sorted.unreported.is_empty() {
         archives::accept(pool, repo_id, &sorted.reported, looked_at).await?;

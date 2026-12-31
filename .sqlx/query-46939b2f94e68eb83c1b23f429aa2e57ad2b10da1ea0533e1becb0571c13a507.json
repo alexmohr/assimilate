@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) SELECT version, 'old', true, 'old'::BYTEA, 1 FROM UNNEST($1::BIGINT[]) AS version",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "46939b2f94e68eb83c1b23f429aa2e57ad2b10da1ea0533e1becb0571c13a507"
+}

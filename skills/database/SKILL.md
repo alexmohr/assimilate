@@ -60,6 +60,12 @@ Use when:
 
 In CI, the `db-integration` job (`.github/workflows/ci.yml`) spins up a PostgreSQL service container and runs both `db_queries` and the ignored `integration` tests automatically.
 
+## Migrations
+
+`crates/server/migrations/0001_baseline.sql` is the schema of a new installation, squashed from the migrations before it. Never edit it: sqlx refuses to start on a database that ran another version of a migration. Every schema change is a new `<YYYYMMDDHHMMSS>_<name>.sql` beside it.
+
+`crates/server/src/migrations.rs` takes over a database that ran every squashed migration, and refuses one that did not. A development database from before the squash is taken over by starting the server on it once; `cargo sqlx migrate run` alone refuses it.
+
 ## Validation checklist
 
 * [ ] Only `query!`/`query_as!`/`query_scalar!` used, no raw sqlx constructors

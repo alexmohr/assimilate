@@ -763,6 +763,12 @@ api POST "/api/schedules" "{
     \"backup_sources\": [\"/etc\"]
 }" > /dev/null
 
+# The day and month for the yearly crons of schedules that must not fire
+# during a tour: the first of a month five to six months ahead. A fixed date
+# comes around once a year, and on the day before it such a schedule is due
+# with all the daily ones and shows up in the overlap notices.
+YEARLY_CRON_DATE=$(date -u -d '+182 days' '+1 %-m')
+
 # What pressing Run now on a host that is offline leaves behind: a pending
 # report the server holds until the agent reconnects. offline-due-01 never
 # connects in the demo, so this stays queued for the life of the container and
@@ -780,7 +786,7 @@ QUEUED_RUN_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Queued run demo\",
     \"agent_ids\": [$OFFLINE_DUE_ID],
     \"repo_id\": $REPO_DAILY_ID,
-    \"cron_expression\": \"0 4 1 1 *\",
+    \"cron_expression\": \"0 4 $YEARLY_CRON_DATE *\",
     \"enabled\": true,
     \"keep_hourly\": 0,
     \"keep_daily\": 7,
@@ -834,7 +840,7 @@ FLEET_RUNS_SCHEDULE_ID=$(api POST "/api/schedules" "{
     \"name\": \"Fleet nightly demo\",
     \"agent_ids\": [$DB01_ID, $MEDIA_ID],
     \"repo_id\": $REPO_DAILY_ID,
-    \"cron_expression\": \"0 5 1 1 *\",
+    \"cron_expression\": \"0 5 $YEARLY_CRON_DATE *\",
     \"enabled\": true,
     \"keep_hourly\": 0,
     \"keep_daily\": 7,

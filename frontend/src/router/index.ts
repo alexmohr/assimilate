@@ -109,6 +109,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAdmin: true, serverOnly: true },
   },
   {
+    path: '/locations',
+    component: () => import('../views/LocationsView.vue'),
+    name: 'locations',
+    meta: { requiresAdmin: true },
+  },
+  {
     path: '/system',
     component: () => import('../views/SystemView.vue'),
     name: 'system',

@@ -60,6 +60,8 @@ fn backup(repo_id: i64) -> TargetRow {
         provider: HostProvider::Generic,
         repo_machine_id: 11,
         host_machine_id: 10,
+        repo_location: None,
+        host_location: None,
         append_only: false,
         restriction_in_place: None,
         s3_copy_current: None,
@@ -323,6 +325,66 @@ fn offsite_is_known_only_of_a_provider_and_of_the_machine_itself() {
         ..no_backup_yet(2)
     };
     assert_eq!(rule(vec![local, unwritten]).0, Missing);
+}
+
+#[test]
+fn the_locations_of_both_machines_decide_whether_a_copy_is_offsite() {
+    let result = |provider, there: Option<&str>, here: Option<&str>, s3_copy_current| {
+        let rules = case(vec![TargetRow {
+            provider,
+            repo_location: there.map(str::to_owned),
+            host_location: here.map(str::to_owned),
+            s3_copy_current,
+            ..backup(1)
+        }])
+        .assess()
+        .rules;
+        let rule = |r: &RuleResult| r.rule == ProtectionRule::OffsiteCopy;
+        let found = rules.into_iter().find(rule).unwrap();
+        (found.outcome, found.detail, found.fix)
+    };
+    let (generic, office) = (HostProvider::Generic, Some("Office"));
+    let targets = Some(ProtectionFix::ScheduleTargets { schedule_id: 1 });
+    for provider in [generic, HostProvider::Hetzner] {
+        assert_eq!(
+            result(provider, office, Some("Frankfurt"), None),
+            (
+                Met,
+                "repo-1 is in Office, this host is in Frankfurt".to_owned(),
+                None
+            )
+        );
+        assert_eq!(
+            result(provider, office, office, None),
+            (
+                Missing,
+                "repo-1 is in the same location as this host: Office".to_owned(),
+                targets
+            )
+        );
+    }
+    assert_eq!(
+        result(generic, office, office, Some(false)).2,
+        Some(ProtectionFix::RepositoryOffsiteCopy { repo_id: 1 })
+    );
+    assert_eq!(result(generic, office, office, Some(true)).0, Met);
+
+    // One location alone says nothing, so a provider still counts.
+    for (there, here, detail) in [
+        (None, office, "The machine repo-1 is on has no location set"),
+        (office, None, "This host has no location set"),
+        (
+            None,
+            None,
+            "Neither this host nor the machine repo-1 is on has a location set",
+        ),
+    ] {
+        assert_eq!(
+            result(generic, there, here, None),
+            (Unknown, detail.to_owned(), None)
+        );
+        assert_eq!(result(HostProvider::Hetzner, there, here, None).0, Met);
+    }
 }
 
 #[test]

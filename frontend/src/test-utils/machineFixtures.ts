@@ -26,6 +26,7 @@ export function machine(overrides: Partial<MachineResponse> = {}): MachineRespon
       catch_up_recheck_minutes: 15,
       catch_up_give_up_minutes: 0,
     },
+    location: null,
     last_checked_at: null,
     last_check_reachable: null,
     waiting: [],

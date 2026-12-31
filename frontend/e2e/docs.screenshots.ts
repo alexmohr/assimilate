@@ -799,6 +799,7 @@ test.describe('signed in', () => {
       ['/activity', 'activity'],
       ['/audit-log', 'audit-log'],
       ['/excludes', 'excludes'],
+      ['/locations', 'locations'],
       ['/tunnels', 'tunnels'],
       ['/users', 'users'],
       ['/admin/groups', 'groups'],

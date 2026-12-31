@@ -108,7 +108,14 @@ describe('AppLayout sidebar', () => {
 
     signInAs('admin')
     const admin = await mountLayout()
-    for (const path of ['/system', '/database-storage', '/server-backup', '/users', '/audit-log']) {
+    for (const path of [
+      '/locations',
+      '/system',
+      '/database-storage',
+      '/server-backup',
+      '/users',
+      '/audit-log',
+    ]) {
       expect(admin.find(`a[href="${path}"]`).exists()).toBe(true)
     }
     expect(admin.get('.nav-subgroup-label').text()).toBe('Access Control')

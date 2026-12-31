@@ -18981,6 +18981,70 @@ async fn machine_settings_round_trip(pool: PgPool) {
     ));
 }
 
+/// A location lists the machines in it under the name of their role, and the
+/// protection score reads the location of both ends of a backup.
+#[sqlx::test(migrations = "./migrations")]
+async fn locations_name_their_machines(pool: PgPool) {
+    use server::{db::locations, error::ApiError};
+
+    let agent = db::insert_agent(&pool, "located", None, "hash", None, None)
+        .await
+        .unwrap();
+    let office = locations::create(&pool, "Office").await.unwrap();
+    let attic = locations::create(&pool, "attic").await.unwrap();
+    assert!(matches!(
+        locations::rename(&pool, attic.id, "OFFICE").await,
+        Err(ApiError::Conflict(_))
+    ));
+    let store = sqlx::query_scalar!(
+        "INSERT INTO repo_hosts (ssh_host, ssh_port) VALUES ('store.lan', 22) RETURNING machine_id"
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for machine_id in [agent.machine_id, store] {
+        locations::set_of_machine(&pool, machine_id, Some(office.id))
+            .await
+            .unwrap();
+    }
+    let listed: Vec<(String, Vec<String>)> = locations::list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| (l.name, l.machines))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("attic".to_owned(), Vec::new()),
+            (
+                "Office".to_owned(),
+                vec!["located".to_owned(), "store.lan".to_owned()]
+            ),
+        ]
+    );
+    assert_eq!(
+        locations::of_machine(&pool, store).await.unwrap(),
+        Some(office)
+    );
+}
+
+/// A database that does not answer is reported as that, not as something the
+/// caller did wrong.
+#[sqlx::test(migrations = "./migrations")]
+async fn locations_report_a_database_that_does_not_answer(pool: PgPool) {
+    use server::{db::locations, error::ApiError};
+
+    pool.close().await;
+    for result in [
+        locations::create(&pool, "Office").await.map(|_| ()),
+        locations::delete(&pool, 1).await,
+        locations::set_of_machine(&pool, 1, None).await,
+    ] {
+        assert!(matches!(result, Err(ApiError::Database(_))), "{result:?}");
+    }
+}
+
 /// The power and availability settings tests set up per role, applied to the
 /// role's machine - where they live since agents, repository hosts and
 /// dependency hosts became roles of one machine.

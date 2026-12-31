@@ -247,14 +247,26 @@ See [Repositories](repositories.md) for full details.
 
 ### Machines
 
-An agent's host, a repository host and the dependencies on it share one [machine](power-management.md#machines), which holds how it is woken and shut down and whether it is always online. Each of them names it as `machine_id`.
+An agent's host, a repository host and the dependencies on it share one [machine](power-management.md#machines), which holds how it is woken and shut down and whether it is always online and where it is. Each of them names it as `machine_id`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/machines/{machine_id}` | Get a machine: its roles, wake and availability settings, the runs waiting on it, and (admins only) the schedules that do not leave it to its own wake setting. For anyone but an admin, only the roles they [can see](access-control.md#what-a-user-can-see) are listed (an agent they can see, a repository host they can read a repository on, a dependency they [can see](dependency-hosts.md#who-can-see-a-dependency)), with only the waits of the schedules and repositories they can see. `can_shut_down` and `power.shutdown_after_backup` follow the listed roles too: both are `false` when only a role they cannot see lets the machine be shut down. `404` for a machine with none of those |
+| `GET` | `/api/machines/{machine_id}` | Get a machine: its roles, wake and availability settings, its `location` (`null` if not set), the runs waiting on it, and (admins only) the schedules that do not leave it to its own wake setting. For anyone but an admin, only the roles they [can see](access-control.md#what-a-user-can-see) are listed (an agent they can see, a repository host they can read a repository on, a dependency they [can see](dependency-hosts.md#who-can-see-a-dependency)), with only the waits of the schedules and repositories they can see. `can_shut_down` and `power.shutdown_after_backup` follow the listed roles too: both are `false` when only a role they cannot see lets the machine be shut down. `404` for a machine with none of those |
 | `PUT` | `/api/machines/{machine_id}/power` | Set how the machine is woken and whether it is shut down after a backup (admin only) |
 | `PUT` | `/api/machines/{machine_id}/availability` | Set whether the machine is [not always online](scheduling.md#hosts-that-are-not-always-online), how often it is re-checked and how long a run waits on it (admin only) |
+| `PUT` | `/api/machines/{machine_id}/location` | Set the [location](locations.md) the machine is in: `location_id`, or `null` for none. `400` if there is no such location (admin only) |
 | `POST` | `/api/machines/{machine_id}/check` | Ask the machine whether it is back now, and catch up every run waiting on it if it is (admin only) |
+
+### Locations
+
+The [places machines stand in](locations.md). Admin only.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/locations` | List the locations, each with the names of the machines in it |
+| `POST` | `/api/locations` | Add a location by `name`. `409` if the name is taken, whatever its case |
+| `PUT` | `/api/locations/{location_id}` | Rename a location for every machine in it. `409` if the name is taken |
+| `DELETE` | `/api/locations/{location_id}` | Delete a location. `409` while a machine is in it |
 
 ### Archives
 

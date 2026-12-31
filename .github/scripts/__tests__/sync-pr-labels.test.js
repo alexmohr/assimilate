@@ -11,6 +11,7 @@ const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const syncPrLabels = require("../sync-pr-labels.js");
 const {
   autoMergeBlockedReason,
   autoMergeIfApproved,
@@ -30,7 +31,7 @@ const {
   AUTO_MERGE_PROTECTED_CONFIG_DIRS,
   AUTO_MERGE_PROTECTED_BASENAMES,
   AUTO_MERGE_PROTECTED_DOT_TOP_LEVEL,
-} = require("../sync-pr-labels.js");
+} = syncPrLabels;
 
 function recordingCore() {
   const warnings = [];
@@ -986,4 +987,73 @@ test("a_hand_applied_label_still_does_not_approve_a_collaborators_branch", async
   const pr = prFrom({ association: "OWNER" });
   assert.equal(await hasGenuineApproval(github, core, "o", "r", 7, pr, null, ["claude-approved"]), false);
   assert.match(messages.join("\n"), /wasn't applied by github-actions\[bot\]/);
+});
+
+// The full sync on a green commit of a Dependabot-shaped PR: a branch of this
+// repository, an outside author, and the bot's own `claude-approved`. Returns
+// the published gate check.
+async function gateOf({ reviews = [], failedCheck = null }) {
+  const gates = [];
+  const listForRef = {};
+  const checkRuns = ["Coverage Diff Check", "Duplicate Code Check", "No AI Banners"].map((name, id) => ({
+    id,
+    name,
+    status: "completed",
+    conclusion: name === failedCheck ? "failure" : "success",
+  }));
+  const { github } = fakeApprovalGithub({ reviews, events: botLabelled, permissions: { maintainer: "admin" } });
+  const paginateApproval = github.paginate;
+  github.paginate = async (endpoint, options) =>
+    endpoint === listForRef
+      ? checkRuns.filter((run) => !options.check_name || run.name === options.check_name)
+      : paginateApproval(endpoint);
+  const pr = {
+    ...prFrom({ association: "CONTRIBUTOR" }),
+    labels: [{ name: "claude-approved" }],
+    draft: false,
+    state: "open",
+    mergeable: true,
+  };
+  github.rest.pulls.get = async () => ({ data: pr });
+  github.rest.checks = { listForRef, create: async (check) => gates.push(check) };
+  github.rest.actions = {
+    listWorkflowRuns: async () => ({ data: { workflow_runs: [{ conclusion: "success", created_at: "2026-01-01" }] } }),
+  };
+  Object.assign(github.rest.issues, {
+    createLabel: async () => {},
+    addLabels: async () => {},
+    removeLabel: async () => {},
+  });
+  github.graphql = async () => ({
+    repository: { pullRequest: { reviewDecision: reviews.length > 0 ? "APPROVED" : null } },
+  });
+  await syncPrLabels({
+    github,
+    context: { repo: { owner: "o", repo: "r" } },
+    core: { info: () => {}, warning: () => {} },
+    prNumber: 7,
+  });
+  assert.equal(gates.length, 1);
+  return gates[0];
+}
+
+test("a_green_pr_that_only_lacks_an_approval_has_a_pending_gate_not_a_red_one", async () => {
+  const gate = await gateOf({});
+  assert.equal(gate.name, "PR Merge Gate");
+  assert.equal(gate.status, "in_progress");
+  assert.equal(gate.conclusion, undefined, "neither red nor mergeable");
+  assert.equal(gate.output.title, "needs review");
+  assert.match(gate.output.summary, /someone with write access/);
+});
+
+test("a_writers_approval_turns_the_waiting_gate_green", async () => {
+  const gate = await gateOf({ reviews: [approval("maintainer")] });
+  assert.equal(gate.status, "completed");
+  assert.equal(gate.conclusion, "success");
+});
+
+test("a_failed_check_still_turns_the_gate_red", async () => {
+  const gate = await gateOf({ failedCheck: "No AI Banners" });
+  assert.equal(gate.status, "completed");
+  assert.equal(gate.conclusion, "failure");
 });

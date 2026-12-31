@@ -470,7 +470,10 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
     let task_registry = shared::task_registry::TaskRegistry::default();
 
     let user_rate_limiter = UserRateLimiter::new(60, Duration::from_mins(1));
-    let power_sessions = server::power::PowerSessionTracker::persistent(pool.clone());
+    let repo_op_tracker = server::repo_op_tracker::RepoOpTracker::default();
+    let repo_lock = server::RepoLock::default();
+    let power_sessions = server::power::PowerSessionTracker::persistent(pool.clone())
+        .watching(repo_op_tracker.clone(), repo_lock.clone());
 
     AppState {
         pool,
@@ -484,9 +487,9 @@ fn build_app_state(args: BuildAppStateArgs) -> AppState {
         log_buffer,
         notification_service,
         completion_bus: server::ws::completion_bus::CompletionBus::new(),
-        repo_op_tracker: server::repo_op_tracker::RepoOpTracker::default(),
+        repo_op_tracker,
         background_task_tracker: server::background_tasks::BackgroundTaskTracker::default(),
-        repo_lock: server::RepoLock::default(),
+        repo_lock,
         archive_reads: server::archive_reads::ArchiveReads::default(),
         in_flight_schedules: server::scheduler::InFlightSchedules::default(),
         pending_restore_tests: server::new_pending_map(),

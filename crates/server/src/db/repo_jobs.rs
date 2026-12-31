@@ -7,7 +7,7 @@
 use shared::time::Timestamp;
 use sqlx::PgPool;
 
-use crate::{error::ApiError, repo_jobs::RepoJobKind};
+use crate::{error::ApiError, power::PowerHostKey, repo_jobs::RepoJobKind};
 
 /// A job about to be handed to an agent.
 #[derive(Debug, Clone, Copy)]
@@ -231,6 +231,32 @@ pub async fn list(pool: &PgPool, agent_id: i64) -> Result<Vec<OpenRepoJob>, ApiE
     .fetch_all(pool)
     .await
     .map_err(ApiError::Database)
+}
+
+/// What the outstanding jobs that need the machine `host` do, and since when.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn list_on_machine(
+    pool: &PgPool,
+    host: PowerHostKey,
+) -> Result<Vec<(RepoJobKind, Timestamp)>, ApiError> {
+    let (agent_id, repo_host_id) = match host {
+        PowerHostKey::Agent(id) => (Some(id), None),
+        PowerHostKey::RepoHost(id) => (None, Some(id)),
+    };
+    let rows = sqlx::query!(
+        "SELECT j.kind AS \"kind: RepoJobKind\", COALESCE(j.started_at, j.sent_at) AS \"since!: \
+         Timestamp\" FROM repo_jobs j JOIN repos r ON r.id = j.repo_id WHERE j.agent_id = $1 OR \
+         r.repo_host_id = $2",
+        agent_id,
+        repo_host_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(rows.into_iter().map(|row| (row.kind, row.since)).collect())
 }
 
 /// How an agent came back, for the jobs handed to it before.

@@ -16,8 +16,6 @@ use crate::{
 /// One persisted hold, as read back at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PowerHoldRow {
-    /// Unique identifier.
-    pub id: i64,
     /// The run holding the host.
     pub run_id: String,
     /// The agent of the target holding the host.
@@ -134,8 +132,8 @@ pub async fn delete_power_hold(
 /// Returns [`ApiError::Database`] if the database query fails.
 pub async fn list_power_holds(pool: &PgPool) -> Result<Vec<PowerHoldRow>, ApiError> {
     let rows = sqlx::query!(
-        "SELECT id, run_id, agent_id, repo_id, host_kind AS \"host_kind: PowerHostKind\", \
-         host_id, woke, started_agent, created_at FROM power_holds ORDER BY id",
+        "SELECT run_id, agent_id, repo_id, host_kind AS \"host_kind: PowerHostKind\", host_id, \
+         woke, started_agent, created_at FROM power_holds ORDER BY id",
     )
     .fetch_all(pool)
     .await
@@ -143,7 +141,6 @@ pub async fn list_power_holds(pool: &PgPool) -> Result<Vec<PowerHoldRow>, ApiErr
     Ok(rows
         .into_iter()
         .map(|r| PowerHoldRow {
-            id: r.id,
             run_id: r.run_id,
             agent_id: r.agent_id,
             repo_id: r.repo_id,

@@ -566,3 +566,251 @@ async fn an_abandoned_release_that_cannot_be_recorded_is_logged(pool: sqlx::PgPo
     ));
     assert_eq!(holds(&pool).await, Vec::<PowerHoldRow>::new());
 }
+
+/// Ends the hold of a run that woke `repo`'s host, as the run does while it
+/// still holds its repository's lock.
+async fn end_repo_run(
+    pool: &sqlx::PgPool,
+    sessions: &PowerSessionTracker,
+    repo: &RepoRow,
+    agent: i64,
+) {
+    let key = PowerHostKey::RepoHost(repo.repo_host_id);
+    sessions
+        .reserve(key, HoldOwner::target(RUN, agent, repo.id))
+        .await;
+    sessions.record_outcome(key, true, false).await;
+    let registry = AgentRegistry::new();
+    let bus = UiBroadcast::new();
+    let ctx = ctx(pool, &registry, &bus, sessions);
+    teardown_repo_power(ctx, repo, repo.repo_host_id, agent, RUN, "host").await;
+}
+
+/// Another repository on `repo`'s host.
+async fn neighbour_of(pool: &sqlx::PgPool, repo: &RepoRow) -> i64 {
+    let neighbour = db::insert_repo(
+        pool,
+        &db::InsertRepoParams {
+            name: "power-neighbour",
+            repo_path: "/backup/neighbour",
+            ssh_user: &repo.ssh_user,
+            ssh_host: &repo.ssh_host,
+            ssh_port: repo.ssh_port,
+            passphrase_encrypted: b"irrelevant",
+            compression: "lz4",
+            encryption: "none",
+            owner_id: None,
+            sync_schedule: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(neighbour.repo_host_id, repo.repo_host_id);
+    neighbour.id
+}
+
+/// Hands `agent_id` a job of `kind` on `repo_id`.
+async fn hand_job(
+    pool: &sqlx::PgPool,
+    agent_id: i64,
+    repo_id: i64,
+    kind: crate::repo_jobs::RepoJobKind,
+) {
+    db::repo_jobs::insert(
+        pool,
+        db::repo_jobs::NewRepoJob {
+            agent_id,
+            repo_id,
+            kind,
+            request_id: Some("job-1"),
+            agent_instance: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Maintenance on another repository of the host keeps it on when the run
+/// that woke it ends - over a restart too. It is shut down once that is done.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_host_stays_on_until_maintenance_on_another_repository_is_done(pool: sqlx::PgPool) {
+    let agent = test_agent(&pool).await;
+    let repo = shutdown_repo(&pool).await;
+    let neighbour = neighbour_of(&pool, &repo).await;
+    let ops = RepoOpTracker::default();
+    let locks = RepoLock::default();
+    let sessions =
+        PowerSessionTracker::persistent(pool.clone()).watching(ops.clone(), locks.clone());
+    let own_lock = locks.acquire(repo.id).await;
+    let maintenance = locks.acquire(neighbour).await;
+
+    end_repo_run(&pool, &sessions, &repo, agent.id).await;
+    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+    let rows = holds(&pool).await;
+    assert_eq!(
+        rows.iter().map(|r| (r.owner(), r.woke)).collect::<Vec<_>>(),
+        vec![(HoldOwner::target(RUN, agent.id, repo.id), true)]
+    );
+
+    drop(sessions);
+    drop(own_lock);
+    let sessions = restart(&pool, 1).await.watching(ops.clone(), locks.clone());
+    sweep(&pool, &sessions).await;
+    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+
+    drop(maintenance);
+    ops.set(
+        neighbour,
+        shared::protocol::RepoOpKind::Maintenance,
+        "admin".to_owned(),
+        None,
+    )
+    .await;
+    sweep(&pool, &sessions).await;
+    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+
+    ops.clear(neighbour).await;
+    sweep(&pool, &sessions).await;
+    assert_eq!(
+        run_event_types(&pool, agent.id, repo.id).await,
+        vec![RunEventType::ShutdownSent]
+    );
+    assert_eq!(holds(&pool).await, Vec::<PowerHoldRow>::new());
+}
+
+/// On its own repository, a run looks past its own lock and operation, but
+/// not past what waits for the lock or anything that is not a run.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_run_is_not_in_its_own_way(pool: sqlx::PgPool) {
+    use shared::protocol::RepoOpKind;
+
+    let agent = test_agent(&pool).await;
+    let repo = shutdown_repo(&pool).await;
+    let ops = RepoOpTracker::default();
+    let locks = RepoLock::default();
+    let sessions = PowerSessionTracker::default().watching(ops.clone(), locks.clone());
+    let key = PowerHostKey::RepoHost(repo.repo_host_id);
+    let own_lock = locks.acquire(repo.id).await;
+    let own = Some(repo.id);
+
+    ops.set(repo.id, RepoOpKind::Mount, "host".to_owned(), None)
+        .await;
+    assert!(sessions.is_in_use(&pool, key, own).await);
+    ops.set(
+        repo.id,
+        RepoOpKind::AgentBackup,
+        "host".to_owned(),
+        Some(agent.id),
+    )
+    .await;
+    assert!(!sessions.is_in_use(&pool, key, own).await);
+
+    let waiting = tokio::spawn({
+        let locks = locks.clone();
+        async move { locks.acquire(repo.id).await }
+    });
+    while locks.queued(repo.id).await == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert!(sessions.is_in_use(&pool, key, own).await);
+    drop(own_lock);
+    drop(waiting.await.unwrap());
+
+    end_repo_run(&pool, &sessions, &repo, agent.id).await;
+    assert_eq!(
+        run_event_types(&pool, agent.id, repo.id).await,
+        vec![RunEventType::ShutdownSent]
+    );
+}
+
+/// A restore keeps both machines it runs between on: the agent's, and the
+/// repository's, whichever way the hold on that one was taken.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn machines_stay_on_until_a_restore_is_done(pool: sqlx::PgPool) {
+    use crate::repo_jobs::RepoJobKind;
+
+    let agent = shutdown_agent(&pool).await;
+    let repo = shutdown_repo(&pool).await;
+    let sessions = PowerSessionTracker::persistent(pool.clone());
+    let registry = AgentRegistry::new();
+    let bus = UiBroadcast::new();
+    let host = PowerHostKey::RepoHost(repo.repo_host_id);
+    let site = RunEventSite {
+        run_id: RUN,
+        agent_id: agent.id,
+        repo_id: repo.id,
+        hostname: "power-test-agent",
+    };
+    hand_job(&pool, agent.id, repo.id, RepoJobKind::Restore).await;
+
+    for (key, owner) in [
+        (
+            PowerHostKey::Agent(agent.id),
+            HoldOwner::target(RUN, agent.id, repo.id),
+        ),
+        (host, HoldOwner::dependency(RUN, agent.id)),
+    ] {
+        sessions.reserve(key, owner).await;
+        sessions.record_outcome(key, true, false).await;
+    }
+    let ctx = ctx(&pool, &registry, &bus, &sessions);
+    teardown_agent_power(ctx, &agent, repo.id, RUN).await;
+    release_repo_host_for_dependency(ctx, repo.repo_host_id, site).await;
+    sweep(&pool, &sessions).await;
+    assert!(run_event_types(&pool, agent.id, repo.id).await.is_empty());
+    assert_eq!(holds(&pool).await.len(), 2);
+
+    crate::repo_jobs::end_request(&pool, agent.id, "job-1").await;
+    sweep(&pool, &sessions).await;
+    assert_eq!(
+        run_event_types(&pool, agent.id, repo.id).await,
+        vec![RunEventType::ShutdownSent; 2]
+    );
+    assert_eq!(holds(&pool).await, Vec::<PowerHoldRow>::new());
+}
+
+/// Neither a run's own job nor one that never reported its end counts.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn only_a_job_still_going_outside_a_run_keeps_a_machine_on(pool: sqlx::PgPool) {
+    use crate::repo_jobs::RepoJobKind;
+
+    let agent = test_agent(&pool).await;
+    let repo = test_repo(&pool).await;
+    let sessions = PowerSessionTracker::default();
+    let key = PowerHostKey::Agent(agent.id);
+    hand_job(&pool, agent.id, repo.id, RepoJobKind::Backup).await;
+    assert!(!sessions.is_in_use(&pool, key, None).await);
+
+    hand_job(&pool, agent.id, repo.id, RepoJobKind::DryRun).await;
+    assert!(sessions.is_in_use(&pool, key, None).await);
+    sqlx::query!("UPDATE repo_jobs SET sent_at = now() - interval '1 year'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!sessions.is_in_use(&pool, key, None).await);
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_machine_that_cannot_be_checked_counts_as_in_use(pool: sqlx::PgPool) {
+    pool.close().await;
+    let sessions = PowerSessionTracker::default();
+
+    let mut in_use = false;
+    let warnings = warnings_while(async {
+        in_use = sessions
+            .is_in_use(&pool, PowerHostKey::Agent(1), None)
+            .await;
+    })
+    .await;
+
+    assert!(in_use);
+    assert!(logged(
+        &warnings,
+        "failed to check what still uses a machine"
+    ));
+}

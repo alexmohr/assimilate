@@ -18,6 +18,8 @@ After the backup finishes — whether it succeeded or failed — the server undo
 
 If two schedules concurrently rely on the same host, it stays up until every one of them has finished with it — a host woken for one schedule is never shut down out from under another that is still using it.
 
+The same goes for anything else still using the host when the backup ends: a restore, a mounted archive, repository maintenance, undoing deletes, an offsite copy or an operation on another repository on it. The host then stays on, and the server checks about once a minute whether that is done and shuts the host down once it is. None of these wakes a host by itself.
+
 Every step is recorded to the run's timeline, visible in the backup's detail view (see [Run Timeline](#run-timeline) below), and pushed live if the view is open while it happens.
 
 Once both hosts are up, the run checks every [dependency host](dependency-hosts.md) its target needs, waking one that does not answer if it is set up for that. A machine that is only a dependency is never shut down. One that is the same machine as a repository host *is* that host's machine, and the machine is shut down only once no run that needs the dependency is still going.

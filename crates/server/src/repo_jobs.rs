@@ -22,6 +22,7 @@ use crate::{
     AppState,
     db::repo_jobs::{self, NewRepoJob, OpenRepoJob, Reconnect},
     error::ApiError,
+    power::PowerHostKey,
     settings::StartedRunLimit,
     ws::registry::{AgentRegistry, Presence},
 };
@@ -81,6 +82,37 @@ impl RepoJobKind {
             | Self::DeleteArchives => run_limit.saturating_add(MARGIN),
         }
     }
+}
+
+/// Whether a job of this kind can be going on when no run holds its machines.
+/// A run's own jobs are left out: the run holds them, and lets go when done.
+const fn is_outside_runs(kind: RepoJobKind) -> bool {
+    match kind {
+        RepoJobKind::Restore
+        | RepoJobKind::RestoreTest
+        | RepoJobKind::DryRun
+        | RepoJobKind::DeleteArchives
+        | RepoJobKind::Mount => true,
+        RepoJobKind::Backup
+        | RepoJobKind::CancelledBackup
+        | RepoJobKind::Check
+        | RepoJobKind::Verify => false,
+    }
+}
+
+/// Whether an agent has a job outstanding, other than a run, that needs the
+/// machine `host` names: its own, or its repository's.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if a database query fails.
+pub async fn need_host(pool: &PgPool, host: PowerHostKey) -> Result<bool, ApiError> {
+    let run_limit = run_limit(pool).await?;
+    let now = Timestamp::now();
+    Ok(repo_jobs::list_on_machine(pool, host)
+        .await?
+        .into_iter()
+        .any(|(kind, since)| is_outside_runs(kind) && now.since(since) < kind.longest(run_limit)))
 }
 
 fn mount_limit() -> SignedDuration {

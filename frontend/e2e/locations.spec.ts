@@ -9,6 +9,15 @@ function section(page: Page) {
   return page.locator('.edit-block', { hasText: 'Where this machine stands' })
 }
 
+/** Chooses a location that exists on the host's own page. */
+async function setLocation(page: Page, hostname: string, location: string): Promise<void> {
+  await page.goto(`/agents/${hostname}?tab=settings&section=power`)
+  await section(page).getByRole('button', { name: 'Edit' }).click()
+  await section(page).getByLabel('Location', { exact: true }).selectOption(location)
+  await section(page).getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(section(page).locator('dd')).toHaveText(location)
+}
+
 // The demo's NAS, the machine behind the "localhost" repository host, is in
 // Office and web-server-01 is in Frankfurt (seed-demo.sh).
 test.describe('Locations', () => {
@@ -16,16 +25,30 @@ test.describe('Locations', () => {
     await loginAsAdmin(page)
   })
 
-  test('a copy in another location makes the host offsite', async ({ page }) => {
-    await page.goto('/agents/web-server-01')
-    const rule = page.getByTestId('protection-breakdown').locator('tr[data-rule="offsite_copy"]')
-    await expect(rule).toContainText('is in Office, this host is in Frankfurt')
-    await expect(rule).toContainText('15 of 15')
+  test('a host moved to where its copies are has no offsite copy', async ({ page }) => {
+    const offsite = page.getByTestId('protection-breakdown').locator('tr[data-rule="offsite_copy"]')
+    const sameLocation = 'is in the same location as this host: Office'
 
     await page.goto('/locations')
     const office = page.locator('tbody tr', { hasText: 'Office' })
     await expect(office).toContainText('localhost')
     await expect(office.getByRole('button', { name: 'Delete' })).toBeDisabled()
+
+    await page.goto('/agents/web-server-01')
+    await expect(offsite).toBeVisible()
+    await expect(offsite).not.toContainText(sameLocation)
+
+    try {
+      await setLocation(page, 'web-server-01', 'Office')
+      await page.goto('/agents/web-server-01')
+      await expect(offsite).toContainText(sameLocation)
+      await expect(offsite).toContainText('0 of 15')
+    } finally {
+      await setLocation(page, 'web-server-01', 'Frankfurt')
+    }
+    await page.goto('/agents/web-server-01')
+    await expect(offsite).toBeVisible()
+    await expect(offsite).not.toContainText(sameLocation)
   })
 
   test('a location added on a machine joins the list, and goes once unused', async ({ page }) => {
@@ -45,10 +68,7 @@ test.describe('Locations', () => {
 
     await page.goto('/agents/unassigned-01?tab=settings&section=power')
     await expect(section(page).locator('dd')).toHaveText('E2E cellar')
-    await section(page).getByRole('button', { name: 'Edit' }).click()
-    await section(page).getByLabel('Location', { exact: true }).selectOption('Not set')
-    await section(page).getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(section(page).locator('dd')).toHaveText('Not set')
+    await setLocation(page, 'unassigned-01', 'Not set')
 
     await page.goto('/locations')
     const unused = page.locator('tbody tr', { hasText: 'E2E cellar' })

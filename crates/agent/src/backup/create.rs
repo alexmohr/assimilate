@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tracing::{error, info};
 
 use super::{
-    BackupEngine, BackupError, BackupTarget, CreateResult, borg_env,
+    BackupEngine, BackupError, BackupTarget, CreateResult, Pruning, borg_env,
     checkpoint::CheckpointCleanup,
     parse::{
         describe_borg_failure, filter_file_change_warnings, is_about_a_source, parse_json_stats_of,
@@ -310,11 +310,18 @@ impl BackupEngine {
     /// stopped, so the repository holds no archive with a truncated dump. The
     /// archive is named explicitly: `borg delete` without one would aim at the
     /// whole repository.
+    ///
+    /// In an append-only repository it stays until maintenance prunes it: the
+    /// agent's delete would free nothing, and the server could not tell it
+    /// from someone deleting backups.
     pub(super) async fn delete_checkpoint(&self, target: &BackupTarget, archive_name: &str) {
         match target.borg() {
             CommandLine::V1 => {}
             // Borg 2 writes none.
             CommandLine::V2 => return,
+        }
+        if target.pruning == Pruning::Server {
+            return;
         }
         let checkpoint = format!("::{archive_name}.checkpoint");
         let args = ["delete", "--lock-wait", "600", checkpoint.as_str()];

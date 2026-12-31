@@ -250,25 +250,30 @@ jobs:
       - name: Report unsupported model
         if: steps.resolve.outputs.error
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
+          RESOLVE_ERROR: ${{ steps.resolve.outputs.error }}
         with:
           script: |
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              issue_number: Number("${{ steps.resolve.outputs.pr_number }}"),
-              body: "${{ steps.resolve.outputs.error }}",
+              issue_number: Number(process.env.PR_NUMBER),
+              body: process.env.RESOLVE_ERROR,
             });
 
       - name: Resolve PR head
         id: head
         if: steps.resolve.outputs.pr_number != '' && steps.resolve.outputs.matched == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
         with:
           script: |
             const { data: pr } = await github.rest.pulls.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              pull_number: Number("${{ steps.resolve.outputs.pr_number }}"),
+              pull_number: Number(process.env.PR_NUMBER),
             });
             core.setOutput("sha", pr.head.sha);
 
@@ -276,6 +281,8 @@ jobs:
         id: precheck
         if: steps.head.outputs.sha
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
         with:
           script: |
             const check = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pre-review-checks.js`);
@@ -283,7 +290,7 @@ jobs:
               github,
               context,
               core,
-              prNumber: Number("${{ steps.resolve.outputs.pr_number }}"),
+              prNumber: Number(process.env.PR_NUMBER),
               headSha: "${{ steps.head.outputs.sha }}",
               force: "${{ steps.resolve.outputs.force }}" === "true",
             });
@@ -820,9 +827,11 @@ jobs:
         if: always() && steps.restore.outcome == 'failure'
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
         with:
           script: |
-            const prNumber = Number("${{ steps.resolve.outputs.pr_number }}");
+            const prNumber = Number(process.env.PR_NUMBER);
             if (!prNumber) {
               return;
             }
@@ -912,13 +921,15 @@ jobs:
       - name: Sync claude-review-failed signal
         if: steps.precheck.outputs.run_claude == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
         with:
           script: |
             const { upsertMarkedComment } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/lib/pr-comment.js`);
             const sync = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/sync-pr-labels.js`);
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const prNumber = Number("${{ steps.resolve.outputs.pr_number }}");
+            const prNumber = Number(process.env.PR_NUMBER);
             const headSha = "${{ steps.head.outputs.sha }}";
             const MARKER = "<!-- claude-review-unavailable -->";
             const erroredOutright = "${{ steps.claude.outcome }}" === "failure";
@@ -1009,11 +1020,13 @@ jobs:
       - name: Clear a stale bot-authored changes-requested review
         if: steps.precheck.outputs.run_claude == 'true' && steps.claude.outcome == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
         with:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const prNumber = Number("${{ steps.resolve.outputs.pr_number }}");
+            const prNumber = Number(process.env.PR_NUMBER);
             const BOT_LOGIN = "github-actions[bot]";
 
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });

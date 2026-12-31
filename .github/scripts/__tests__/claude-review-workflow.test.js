@@ -582,3 +582,16 @@ test("without the diff the reviewer is told to give no verdict", () => {
   assert.match(missing.slice(0, 400), /do not run `review-verdict\.js`/);
   assert.match(missing.slice(0, 400), /could not read the diff/);
 });
+
+test("what a comment can influence reaches a script as data, not as code", () => {
+  // An expression inside `script:` is pasted into the source before it runs.
+  // The error quotes the comment and the number can come from a dispatch
+  // payload, so both have to arrive through the environment.
+  const spliced = [
+    ...WORKFLOW.matchAll(
+      /"\$\{\{ steps\.resolve\.outputs\.(error|pr_number) \}\}"/g,
+    ),
+  ].map((m) => m[0]);
+  assert.deepEqual(spliced, []);
+  assert.match(WORKFLOW, /body: process\.env\.RESOLVE_ERROR,/);
+});

@@ -151,4 +151,4 @@ class Vm {
   }
 }
 
-module.exports = { ADDRESS, ADMIN, DATA_DISK_GIB, GIB, PORTS, Vm };
+module.exports = { ADDRESS, ADMIN, DATA_DISK_GIB, GIB, PORTS, Vm, hasKvm };

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Alexander Mohr
 #
-# Tests a change to the .deb and .rpm packages, or to the Proxmox script that
-# installs one of them, before it is merged. The
+# Tests a change to the .deb and .rpm packages, or to the Proxmox script and
+# page that install them, before it is merged. The
 # binaries come from the published nightly image, so nothing is compiled.
 # publish-images.yml builds the packages that are released.
 name: Linux packages
 on:
   pull_request:
-    paths: [packaging/linux/**, contrib/proxmox/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/test-proxmox-lxc.sh, scripts/glibc_floor.py, .github/workflows/linux-packages.yml, .github/actions/setup-linux-package-build/**]
+    paths: [packaging/linux/**, contrib/proxmox/**, scripts/build-linux-packages.sh, scripts/test-linux-packages.sh, scripts/test-proxmox-lxc.sh, scripts/test-proxmox.sh, scripts/proxmox/**, scripts/truenas/assimilate.js, scripts/truenas/docs.js, docs/proxmox.md, scripts/glibc_floor.py, .github/workflows/linux-packages.yml, .github/actions/setup-linux-package-build/**, .github/actions/setup-vm-test/**]
 permissions:
   contents: read
 concurrency:
@@ -38,3 +38,33 @@ jobs:
       - name: Test the Proxmox script
         if: ${{ !cancelled() }}
         run: scripts/test-proxmox-lxc.sh "$RUNNER_TEMP/packages"
+      - name: Upload the packages for the test on Proxmox VE
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proxmox-packages
+          path: ${{ runner.temp }}/packages/*.deb
+          compression-level: 0
+          retention-days: 1
+  # Installs Proxmox VE in a virtual machine and follows docs/proxmox.md on it.
+  proxmox:
+    name: Proxmox VE (real system)
+    runs-on: ubuntu-26.04
+    needs: [packages]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-vm-test
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: proxmox-packages
+          path: ${{ runner.temp }}/packages
+      - name: Test on Proxmox VE
+        run: scripts/test-proxmox.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/proxmox"
+      - name: Upload the logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proxmox-logs
+          path: ${{ runner.temp }}/proxmox/machine/*.log
+          retention-days: 7

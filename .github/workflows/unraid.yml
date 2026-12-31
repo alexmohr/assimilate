@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexander Mohr
+#
+# Tests a change to the Unraid templates or page, before it is merged, with
+# the web interface of Unraid. The images are the published nightly ones, so
+# nothing is compiled.
+name: Unraid templates
+on:
+  pull_request:
+    paths: [contrib/unraid/**, docs/unraid.md, scripts/test-unraid.sh, scripts/unraid/**, scripts/truenas/assimilate.js, scripts/truenas/docs.js, scripts/truenas/repository-host/**, .github/workflows/unraid.yml]
+permissions:
+  contents: read
+concurrency:
+  group: unraid-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  unraid:
+    name: Unraid templates (web interface)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+      - name: Test the templates
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/assimilate
+        run: |
+          docker pull --quiet "$IMAGE:nightly"
+          docker pull --quiet "$IMAGE-agent:nightly"
+          scripts/test-unraid.sh "$IMAGE:nightly" "$IMAGE-agent:nightly"

@@ -7,8 +7,8 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 Run the Assimilate server in an LXC container on a Proxmox VE host, set up by a script, and back up the host's virtual machines and containers with the agent. The script creates an unprivileged Debian 13 container and installs PostgreSQL and the server's [Linux package](getting-started.md#linux-packages) in it.
 
-!!! warning "Not tried on a real Proxmox host"
-    The part of the script that runs inside the container is tested automatically, up to a login on the running server. The Proxmox commands it calls are replaced by stand-ins in that test. Nobody has followed the steps on this page on a Proxmox host yet. Please [report](https://github.com/alexmohr/assimilate/issues) what does not work.
+!!! note "Tested on Proxmox VE 9.3"
+    When this page or the script changes, a test installs Proxmox VE 9.3 and follows the steps with default options. It sets up the server, backs up and restores a virtual machine and a container, and restarts the host. It does not cover ZFS or a cluster. Please [report](https://github.com/alexmohr/assimilate/issues) what does not work.
 
 ## Prerequisites
 
@@ -141,7 +141,7 @@ Add a [pre-backup command](scheduling.md#pre-and-post-backup-commands) with a ti
 set -e
 mkdir -p -m 0700 /var/lib/vz/assimilate
 find /var/lib/vz/assimilate -name 'vzdump-*' -delete
-vzdump --all 1 --mode snapshot --compress 0 --dumpdir /var/lib/vz/assimilate
+vzdump --all 1 --mode snapshot --compress 0 --dumpdir /var/lib/vz/assimilate --tmpdir /var/tmp
 ```
 
 Add a post-backup command that frees the space again:
@@ -152,6 +152,7 @@ find /var/lib/vz/assimilate -name 'vzdump-*' -delete
 
 - **Do not compress the dumps.** Borg compresses and deduplicates itself. A guest that changed a little changes a compressed dump almost everywhere, so every run would store it whole.
 - **Leave enough space.** The directory holds an uncompressed dump of every guest at once. Put it on another storage if the root disk is too small, and change the path in all three places.
+- **Keep `--tmpdir`.** Only root can open the directory with the dumps, because they contain the guests' secrets. Unprivileged containers are dumped by another user, who needs a temporary directory outside of it. In `suspend` mode, that directory holds a copy of the whole container.
 - **Leave guests out** with `--exclude 101,102`.
 - **Mount points** of containers are included only with **Backup** turned on in their settings. Bind mounts never are: add their paths on the host as sources.
 - **A failed dump fails the run.** If `vzdump` cannot dump one of the guests, borg does not start and the run shows the command's output.

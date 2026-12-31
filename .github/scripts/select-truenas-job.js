@@ -12,7 +12,7 @@ const PULL_REQUEST_EVENT = "pull_request";
 // The apps, the pages the test follows, and what the server does on a
 // repository host and its storage.
 const INPUTS = [
-  /^\.github\/actions\/stage-agent-binaries\//,
+  /^\.github\/actions\/(setup-vm-test|stage-agent-binaries)\//,
   /^\.github\/scripts\/select-truenas-job\.js$/,
   /^\.github\/workflows\/ci\.yml$/,
   /^Dockerfile\.(agent|server)$/,

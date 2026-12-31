@@ -11,6 +11,7 @@ const { selectOutputs } = require("./support/select-outputs.js");
 
 test("what the test on TrueNAS uses starts it", () => {
   for (const file of [
+    ".github/actions/setup-vm-test/action.yml",
     ".github/actions/stage-agent-binaries/action.yml",
     ".github/scripts/select-truenas-job.js",
     ".github/workflows/ci.yml",

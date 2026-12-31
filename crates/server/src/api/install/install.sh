@@ -4,12 +4,14 @@
 #
 # Installs the Assimilate agent on this host and enrolls it with a server.
 #
-#   curl -fsSL https://SERVER/install.sh | sudo sh -s -- \
-#     --server https://SERVER --token enr_... --server-key KEY
+#   { echo BORG_ENROLLMENT_TOKEN=enr_...; curl -fsSL https://SERVER/install.sh; } \
+#     | sudo sh -s -- --server https://SERVER --server-key KEY
 #
 # The enrollment token is single-use and short-lived. It is traded, over a
 # channel that only a server holding KEY can complete, for the agent's own
-# token, which is written where only root can read it.
+# token, which is written where only root can read it. It comes in ahead of
+# the script rather than as an option because every user of the host can read
+# the command line of a running process.
 set -eu
 
 # The release this server was built from, for the hosts that download the
@@ -18,7 +20,7 @@ VERSION="@VERSION@"
 RELEASES_URL="${ASSIMILATE_RELEASES_URL:-https://github.com/alexmohr/assimilate/releases/download}"
 
 SERVER=""
-TOKEN=""
+TOKEN="${BORG_ENROLLMENT_TOKEN:-}"
 SERVER_KEY=""
 SKIP_SERVICE=0
 FORCE=0
@@ -47,11 +49,14 @@ info() {
 
 usage() {
     cat <<USAGE
-Usage: install.sh --server URL --token TOKEN --server-key KEY [options]
+Usage: BORG_ENROLLMENT_TOKEN=TOKEN install.sh --server URL --server-key KEY [options]
+
+TOKEN is the single-use enrollment token from the server's Add agent dialog.
 
   --server URL       The Assimilate server, e.g. https://backup.example.com
-  --token TOKEN      The single-use enrollment token from the server's Add agent dialog
   --server-key KEY   The server's agent channel key, shown next to the token
+  --token TOKEN      The enrollment token as an option, which every user of this
+                     host can read while the script runs
   --skip-service     Install and enroll, but do not start the agent at boot
   --vm-helper USER   Also install the helper that takes virtual machine snapshots
                      for an agent that runs as USER instead of root (Linux)
@@ -62,7 +67,12 @@ USAGE
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --server) [ "$#" -ge 2 ] || die "--server needs a value"; SERVER="$2"; shift 2 ;;
-        --token) [ "$#" -ge 2 ] || die "--token needs a value"; TOKEN="$2"; shift 2 ;;
+        --token)
+            [ "$#" -ge 2 ] || die "--token needs a value"
+            printf 'install.sh: warning: every user of this host can read --token; set BORG_ENROLLMENT_TOKEN instead\n' >&2
+            TOKEN="$2"
+            shift 2
+            ;;
         --server-key) [ "$#" -ge 2 ] || die "--server-key needs a value"; SERVER_KEY="$2"; shift 2 ;;
         --skip-service) SKIP_SERVICE=1; shift ;;
         --vm-helper) [ "$#" -ge 2 ] || die "--vm-helper needs a value"; VM_HELPER_USER="$2"; shift 2 ;;
@@ -73,7 +83,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$SERVER" ] || die "--server is required"
-[ -n "$TOKEN" ] || die "--token is required"
+[ -n "$TOKEN" ] || die "BORG_ENROLLMENT_TOKEN is required"
 [ -n "$SERVER_KEY" ] || die "--server-key is required"
 SERVER="${SERVER%/}"
 case "$SERVER" in

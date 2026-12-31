@@ -172,7 +172,8 @@ api POST /api/auth/change-password "{\"new_password\":\"$PASSWORD\"}" >/dev/null
 login "$PASSWORD" >/dev/null
 SERVER_KEY="$(api GET /api/system/agent-channel-key | jq -r .public_key)"
 ENROLLMENT="$(api POST /api/enrollment-tokens '{"lifetime_secs":900}' | jq -r .plaintext)"
-curl -fsSL "$SERVER/install.sh" | sh -s -- --server "$SERVER" --token "$ENROLLMENT" --server-key "$SERVER_KEY"
+{ echo "BORG_ENROLLMENT_TOKEN=$ENROLLMENT"; curl -fsSL "$SERVER/install.sh"; } \
+    | sh -s -- --server "$SERVER" --server-key "$SERVER_KEY"
 wait_for "the agent of install.sh" is_connected
 BEFORE="$(pid_of assimilate-agent)"
 install_package dist assimilate-agent 2>&1 | tee "$WORK/output"

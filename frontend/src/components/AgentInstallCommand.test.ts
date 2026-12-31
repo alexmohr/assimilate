@@ -104,7 +104,7 @@ describe('AgentInstallCommand', () => {
     const command = (): string => wrapper.get('[data-testid="install-command"]').text()
 
     expect(command()).toContain(`${window.location.origin}/install.sh`)
-    expect(command()).toContain('--token enr_secret')
+    expect(command()).toContain('BORG_ENROLLMENT_TOKEN=enr_secret')
     expect(command()).toContain('--server-key SERVERKEY=')
 
     await pick(wrapper, 'macOS')
@@ -176,7 +176,9 @@ describe('AgentInstallCommand', () => {
 
     await wrapper.get('.token-box button').trigger('click')
 
-    expect(mockCopy).toHaveBeenCalledWith(expect.stringContaining('--token enr_secret'))
+    expect(mockCopy).toHaveBeenCalledWith(
+      expect.stringContaining('BORG_ENROLLMENT_TOKEN=enr_secret'),
+    )
   })
 
   it('shows why the server key could not be loaded', async () => {

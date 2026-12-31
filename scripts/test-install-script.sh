@@ -69,7 +69,7 @@ set -eu
 if ! command -v curl >/dev/null 2>&1; then
     apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null
 fi
-RUN="curl -fsSL $SERVER/install.sh | sh -s -- --server $SERVER --token $TOKEN --server-key $SERVER_KEY --skip-service"
+RUN="{ echo BORG_ENROLLMENT_TOKEN=$TOKEN; curl -fsSL $SERVER/install.sh; } | sh -s -- --server $SERVER --server-key $SERVER_KEY --skip-service"
 sh -c "$RUN"
 
 test -x /usr/local/bin/assimilate-agent || { echo "FAIL: the agent is not installed"; exit 1; }

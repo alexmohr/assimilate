@@ -1476,6 +1476,10 @@ impl VmStager {
         if !shared::host_policy::is_vm_domain_name(domain) {
             return Err(VmError::InvalidName(domain.to_owned()));
         }
+        // An excluded one is skipped without a `virsh` call.
+        if !self.config.includes(domain) {
+            return Ok(());
+        }
         if self.list_domains().await?.iter().any(|name| name == domain) {
             Ok(())
         } else {

@@ -27,7 +27,7 @@ use shared::{
 
 use super::PolicyRefusal;
 #[cfg(unix)]
-use super::trust::{Expect, TrustedOwner, check_path};
+use super::trust::{Expect, TrustedOwner, check_path, open_nofollow};
 
 /// The directory the agent keeps its own files in, restored ones included:
 /// nothing in it says what the host's admin wants.
@@ -279,6 +279,10 @@ impl Guard {
             match is_sqlite(file).await {
                 Ok(true) => None,
                 Ok(false) => Some("is not an SQLite database".to_owned()),
+                // What is at the other end is not the database the settings list.
+                Err(e) if e.raw_os_error() == Some(nix::libc::ELOOP) => {
+                    Some("is a symbolic link".to_owned())
+                }
                 Err(e) => Some(format!("cannot be read: {e}")),
             }
         };
@@ -298,12 +302,7 @@ async fn is_sqlite(file: &Path) -> std::io::Result<bool> {
 
     let limit = u64::try_from(SQLITE_HEADER.len()).unwrap_or(u64::MAX);
     let mut head = Vec::new();
-    // Never waits for a writer where a pipe is in the file's place.
-    let opened = tokio::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_CLOEXEC)
-        .open(file)
-        .await?;
+    let opened = open_nofollow(file).await?;
     opened.take(limit).read_to_end(&mut head).await?;
     Ok(head == SQLITE_HEADER)
 }

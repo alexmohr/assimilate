@@ -1,5 +1,5 @@
 {
   "test": "agents",
   "pages": ["frontend/src/views/ScheduleDetailView.vue"],
-  "fingerprint": "8d6859030cd7ae47dce737c5c25f76085b5a1620c6107e5934e6ff9faa1ceb62"
+  "fingerprint": "a4dd01eade04c87b8c62da2f30dc15e1720f2cd8dd8394f58af658381a27a8cc"
 }

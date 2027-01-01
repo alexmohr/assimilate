@@ -1,5 +1,5 @@
 {
   "test": "mounting an archive",
   "pages": ["frontend/src/views/AgentDetailView.vue"],
-  "fingerprint": "e8a46d2aa8dc0685d07c53b216f4096a578b3fcd92e294f6a3380dedb4b54f67"
+  "fingerprint": "b9727ddecac9e203969b4f9634c12932163ee25c2350bc725316b40d731a41f0"
 }

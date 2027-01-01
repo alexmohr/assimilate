@@ -3063,7 +3063,7 @@ mod tests {
         }
 
         /// Every call the doubles received so far, one per line.
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         async fn calls(&self) -> String {
             tokio::fs::read_to_string(self.state().join("calls.log"))
                 .await

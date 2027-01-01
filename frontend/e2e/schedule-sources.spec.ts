@@ -137,8 +137,7 @@ test.describe('Schedule sources', () => {
       ['media-store-01'],
     )
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
       const warning = sources.getByTestId('unused-host-commands')
       await expect(warning).toContainText('Backup commands of the host will not run')
       const table = sources.locator('.data-table')

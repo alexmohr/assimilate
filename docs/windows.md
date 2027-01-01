@@ -133,7 +133,7 @@ Write your own patterns with the drive letter and its colon, with either kind of
 - borg follows a junction to the live folder it points to, also when it reads a shadow copy.
 - By default Windows opens no file whose path is longer than 260 characters. Reading from a shadow copy adds about 40 characters to each path. Set `LongPathsEnabled` to `1` below `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem` when a backup skips deeply nested files.
 - The [bundled borg](agents.md#windows) is a build of borg 1.4 for Windows. It does not archive NTFS alternate data streams and has no `borg mount`.
-- [VM snapshots](vm-snapshots.md) and [database dumps](database-dumps.md) need a Linux host.
+- [VM snapshots](vm-snapshots.md) need a Linux host, and [database dumps](database-dumps.md) a Linux or macOS one.
 
 ## Related pages
 

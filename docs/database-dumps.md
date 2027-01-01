@@ -17,7 +17,7 @@ Like [VM snapshots](vm-snapshots.md), the settings belong to the **host**, becau
 
 ## Prerequisites
 
-- A Linux [agent](agents.md), running as root like any agent that backs up a whole system.
+- A Linux or macOS [agent](agents.md), running as root like any agent that backs up a whole system.
 - For a cluster: credentials that may list pods and exec into them. See [Grant the agent access](#grant-the-agent-access).
 - For containers: the engine's API socket on the agent's host (Docker's `/var/run/docker.sock`, or Podman's `/run/podman/podman.sock` with `podman.socket` enabled).
 - The engine's own client programs where the dump runs: inside the database container for a cluster or a container, or on the host for a server installed there. Every official image of the engine has them, and so does every `CloudNativePG` image:

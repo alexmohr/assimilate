@@ -233,7 +233,7 @@ After each successful backup, Assimilate runs `borg prune` using the retention s
 
 Each schedule prunes only its own archives. New archives are named `<hostname>-s<schedule id>-<timestamp>`, and a schedule's prune matches that name alone, so two schedules that back up the same host into one repository (say monthly VM images and daily photos) never delete each other's history.
 
-A prune also matches only names that start with the agent's own hostname (`db-s12-*`, never `*db-s12-*`), so when several agents share a schedule and a repository, one whose hostname ends with another's (`db` and `web-db`) never prunes the other's archives. Glob characters in a hostname (`*`, `?`, `[`, `]`) are matched as themselves.
+A prune also matches only names that start with the agent's own hostname followed by the schedule id and a date, so when several agents share a schedule and a repository, one never prunes the other's archives because their names are alike: not when a hostname ends with another's (`db` and `web-db`), and not when it looks like another's with a schedule id (`db` and `db-s3`). The one exception is an archive that `db-s3` wrote before names carried a schedule id: `db-s3-<timestamp>` is also the name schedule 3 gives an archive of `db`. Keep two such hosts in separate repositories if you still have archives that old. Glob characters in a hostname (`*`, `?`, `[`, `]`) are matched as themselves.
 
 If a prune fails because borg cannot read an archive's metadata, the report names the archive. Every later prune fails the same way until you [force delete](archives.md#force-deleting-a-damaged-archive) it.
 

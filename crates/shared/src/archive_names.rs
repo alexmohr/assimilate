@@ -69,10 +69,16 @@ fn escaped(literal: &str) -> String {
         })
 }
 
-/// Matches the archives a schedule wrote under `hostname`.
+/// The start of a timestamp [`archive_name`] is given, and all that follows it.
+const DATE_GLOB: &str = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*";
+
+/// Matches the archives a schedule wrote under `hostname`. Spelling out the
+/// date keeps the pattern for schedule 3 of `db` from matching the archives of
+/// a host named `db-s3`, except for those from before names carried a schedule
+/// id: `db-s3-<timestamp>` is the same name for both.
 #[must_use]
 pub fn schedule_glob(hostname: &str, schedule_id: i64) -> ArchiveGlob {
-    ArchiveGlob(format!("{}-s{schedule_id}-*", escaped(hostname)))
+    ArchiveGlob(format!("{}-s{schedule_id}-{DATE_GLOB}", escaped(hostname)))
 }
 
 /// Matches the archives named before they carried a schedule id
@@ -80,10 +86,7 @@ pub fn schedule_glob(hostname: &str, schedule_id: i64) -> ArchiveGlob {
 /// matching the newer names.
 #[must_use]
 pub fn legacy_glob(hostname: &str) -> ArchiveGlob {
-    ArchiveGlob(format!(
-        "{}-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*",
-        escaped(hostname)
-    ))
+    ArchiveGlob(format!("{}-{DATE_GLOB}", escaped(hostname)))
 }
 
 /// Matches every archive `hostname` wrote, of any schedule or none. It also
@@ -230,7 +233,10 @@ mod tests {
 
     #[test]
     fn a_schedule_prunes_only_the_archives_it_wrote() {
-        assert_eq!(schedule_glob("web-1", 12), "web-1-s12-*");
+        assert_eq!(
+            schedule_glob("web-1", 12),
+            "web-1-s12-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*"
+        );
         // Not another schedule's, even one whose id starts with the same digits.
         assert!(!schedule_glob("web-1", 1).contains("s12"));
     }
@@ -250,6 +256,22 @@ mod tests {
         assert!(!borg_matches(&glob, "web-db-s12-2026-11-03T02:00:00"));
         assert!(!borg_matches(&glob, "db-s1-2026-11-03T02:00:00"));
         assert!(!borg_matches(&glob, "db-s120-2026-11-03T02:00:00"));
+    }
+
+    #[test]
+    fn a_schedule_glob_leaves_a_host_named_like_the_schedule_alone() {
+        let glob = schedule_glob("db", 3);
+        assert!(borg_matches(&glob, "db-s3-2026-11-03T02:00:00"));
+        for name in [
+            archive_name("db-s3", Some(9), "2026-11-03T02:00:00"),
+            archive_name("db-s3", Some(3), "2026-11-03T02:00:00"),
+        ] {
+            assert!(!borg_matches(&glob, &name), "{name}");
+            assert!(
+                !borg_matches(&glob.set_aside(), &set_aside_name(&name)),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -317,7 +339,10 @@ mod tests {
     #[test]
     fn glob_metacharacters_in_a_hostname_match_only_themselves() {
         let host = r"we*b?[1]\x";
-        assert_eq!(schedule_glob(host, 3), r"we[*]b[?][[]1[]][\]x-s3-*");
+        assert_eq!(
+            schedule_glob(host, 3),
+            r"we[*]b[?][[]1[]][\]x-s3-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*"
+        );
         assert_eq!(host_glob(host), r"we[*]b[?][[]1[]][\]x-*");
         assert!(legacy_glob(host).starts_with(r"we[*]b[?][[]1[]][\]x-[0-9]"));
 

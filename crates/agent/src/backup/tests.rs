@@ -1740,7 +1740,7 @@ fn schedule_glob_does_not_match_another_schedules_prefix() {
     // `s1-` must not be a prefix of `s10-`.
     assert_eq!(
         target.schedule_archive_glob().as_deref(),
-        Some("test-host-s1-*")
+        Some("test-host-s1-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*")
     );
 }
 
@@ -1806,7 +1806,10 @@ async fn a_schedule_prunes_only_its_own_archives_with_its_own_retention() {
     let prunes = prune_lines(&target).await;
 
     assert_eq!(prunes.len(), 1, "only the schedule's own prune: {prunes:?}");
-    assert!(prunes[0].contains("-a test-host-s5-*"), "{prunes:?}");
+    assert!(
+        prunes[0].contains("-a test-host-s5-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*"),
+        "{prunes:?}"
+    );
     assert!(prunes[0].contains("--keep-daily 2"), "{prunes:?}");
 }
 

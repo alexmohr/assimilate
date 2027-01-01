@@ -114,7 +114,10 @@ fn borg_2_is_told_the_port_with_the_remote_shell() {
 #[test]
 fn a_glob_is_turned_into_the_same_regular_expression() {
     for (glob, regex) in [
-        (schedule_glob("web", 3).to_string(), r"web\-s3\-.*"),
+        (
+            schedule_glob("web", 3).to_string(),
+            r"web\-s3\-[0-9][0-9][0-9][0-9]\-[0-9][0-9]\-[0-9][0-9]T.*",
+        ),
         (
             legacy_glob("w").to_string(),
             r"w\-[0-9][0-9][0-9][0-9]\-[0-9][0-9]\-[0-9][0-9]T.*",

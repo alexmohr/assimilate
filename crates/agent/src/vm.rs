@@ -41,15 +41,14 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+use shared::vm::{VmBuildOutcome, VmBuildRequest};
 use shared::{
     borg::kill_escalation_delay,
     format::format_bytes,
     task_registry::TaskRegistry,
     time::Timestamp,
-    vm::{
-        DiscoveredVm, VmBuildOutcome, VmBuildRequest, VmRunAction, VmSnapshotConfig,
-        VmSnapshotMode, VmSnapshotOutcome, VmState,
-    },
+    vm::{DiscoveredVm, VmRunAction, VmSnapshotConfig, VmSnapshotMode, VmSnapshotOutcome, VmState},
 };
 use tokio::sync::Mutex as TokioMutex;
 use tracing::{info, warn};
@@ -597,6 +596,7 @@ impl DomainXml {
     }
 
     /// Replaces the content of the first `<tag>` element, if there is one.
+    #[cfg(target_os = "linux")]
     fn replace_element(&mut self, tag: &str, value: &str) -> bool {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
@@ -617,6 +617,7 @@ impl DomainXml {
     }
 
     /// Removes the first `<tag>...</tag>` element entirely.
+    #[cfg(target_os = "linux")]
     fn remove_element(&mut self, tag: &str) {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
@@ -654,6 +655,7 @@ impl DomainXml {
     }
 
     /// The source path libvirt has for one disk target.
+    #[cfg(target_os = "linux")]
     fn disk_source(&self, target: &str) -> Option<String> {
         // `file` for a type='file' disk, `dev` for a type='block' one -
         // an LVM volume handed straight to the guest is written
@@ -679,6 +681,7 @@ impl DomainXml {
     /// image holds the whole disk, and a recorded chain would make libvirt
     /// read whatever the image leaves unallocated from the original host's
     /// files instead.
+    #[cfg(target_os = "linux")]
     fn remove_backing_store(&mut self, target: &str) {
         const CLOSE: &str = "</backingStore>";
         let Some(disk) = self.disk_range(target) else {
@@ -729,6 +732,7 @@ impl DomainXml {
     }
 
     /// Points a path that appears in the definition at its new location.
+    #[cfg(target_os = "linux")]
     fn repath(&mut self, from: &str, to: &str) {
         for quote in ['\'', '"'] {
             self.text = self.text.replace(
@@ -742,6 +746,7 @@ impl DomainXml {
     /// place. A `type='block'` disk, such as an LVM volume, would otherwise
     /// keep telling QEMU that its source is a block device, and QEMU refuses
     /// to start a domain on a regular file given that way.
+    #[cfg(target_os = "linux")]
     fn use_image_file(&mut self, target: &str) {
         let Some((disk, block)) = self
             .disk_range(target)
@@ -762,6 +767,7 @@ impl DomainXml {
 
     /// `block` with its first tag that starts with `open` replaced by what
     /// `edit` makes of it.
+    #[cfg(target_os = "linux")]
     fn rewrite_tag(block: &str, open: &str, edit: impl FnOnce(&str) -> String) -> String {
         block
             .split_once(open)
@@ -783,6 +789,7 @@ impl DomainXml {
     /// restored domain pointing at the original host's disk, which is either
     /// missing there or still in use by the machine it was copied from - and
     /// `virsh define` would report success either way.
+    #[cfg(target_os = "linux")]
     fn point_at(&mut self, target: &str, placed: &Path) -> Result<(), VmError> {
         let Some(old) = self.disk_source(target) else {
             return Err(VmError::Job(format!(
@@ -798,6 +805,7 @@ impl DomainXml {
 
     /// Names the domain `name` and drops its UUID: libvirt issues a fresh one,
     /// so the restored domain never collides with the one it came from.
+    #[cfg(target_os = "linux")]
     fn rename(&mut self, name: &str) {
         self.replace_element("name", name);
         self.remove_element("uuid");
@@ -808,6 +816,7 @@ impl DomainXml {
     /// matches a quoted value, cannot reach it. Leaving it alone would send the
     /// restored machine at the original domain's variables, which is either
     /// missing on this host or still in use by the domain it was copied from.
+    #[cfg(target_os = "linux")]
     fn repath_nvram(&mut self, to: &str) {
         let Some((head, rest)) = self.text.split_once("<nvram") else {
             return;
@@ -821,23 +830,27 @@ impl DomainXml {
         self.text = format!("{head}<nvram{attrs}>{to}</nvram>{tail}");
     }
 
+    #[cfg(target_os = "linux")]
     fn into_text(self) -> String {
         self.text
     }
 }
 
 /// Where a restore puts the image of one disk of the domain `name`.
+#[cfg(target_os = "linux")]
 fn placed_image(image_dir: &Path, name: &str, target: &str, extension: &str) -> PathBuf {
     image_dir.join(format!("{name}-{target}.{extension}"))
 }
 
 /// Where a restore puts the UEFI variables of the domain `name`.
+#[cfg(target_os = "linux")]
 fn placed_nvram(image_dir: &Path, name: &str) -> PathBuf {
     image_dir.join(format!("{name}-nvram.fd"))
 }
 
 /// One disk of a restored domain: which staged files make it up, in the order
 /// they must be merged.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ChainEntry {
     target: String,
@@ -846,6 +859,7 @@ struct ChainEntry {
 
 /// Reads `chain.txt` into one entry per disk, preserving the order the files
 /// were written in, which is the order they must be merged in.
+#[cfg(target_os = "linux")]
 fn parse_chain(text: &str) -> Vec<ChainEntry> {
     let mut entries: Vec<ChainEntry> = Vec::new();
     for line in text.lines() {
@@ -1039,38 +1053,13 @@ impl VmStager {
         }
     }
 
-    /// Places a UEFI domain's variables file beside its restored images and
-    /// points the definition at the copy, so the restored machine boots the
-    /// way it did rather than falling back to defaults. A domain without one
-    /// is not a UEFI domain, which is not an error.
-    #[cfg(not(target_os = "linux"))]
-    async fn place_nvram(
-        source: &Path,
-        image_dir: &Path,
-        name: &str,
-        xml: &mut DomainXml,
-    ) -> Result<(), VmError> {
-        let nvram = source.join("nvram.fd");
-        if !is_file(&nvram).await {
-            return Ok(());
-        }
-        let placed = placed_nvram(image_dir, name);
-        tokio::fs::copy(&nvram, &placed)
-            .await
-            .map_err(|e| VmError::Io {
-                action: format!("place {}", placed.display()),
-                source: e,
-            })?;
-        xml.repath_nvram(&placed.to_string_lossy());
-        Ok(())
-    }
-
     /// Refuses a restore onto a name some domain on this host already holds.
     ///
     /// `virsh define` on an existing name does not fail - it rewrites that
     /// domain's persistent definition. Restoring onto a colliding name would
     /// silently repoint a live machine's disks at the restored images, and
     /// nothing would say so until its next boot.
+    #[cfg(target_os = "linux")]
     async fn ensure_name_is_free(&self, name: &str) -> Result<(), VmError> {
         if self.list_domains().await?.iter().any(|d| d == name) {
             return Err(VmError::Job(format!(
@@ -1218,123 +1207,9 @@ impl VmStager {
         Ok(outcome)
     }
 
-    /// Builds a domain out of files a restore put back on disk: merges each
-    /// disk's chain, moves the merged images into place, points a copy of the
-    /// definition at them, and defines the domain under its new name.
-    ///
-    /// The merge rewrites the restored copy, which is why this works on a
-    /// restore target and never on a host's staging directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`VmError::Io`] when the source directory is not a staged
-    /// domain, or [`VmError::Command`] when qemu-img or libvirt refuses.
-    #[cfg(not(target_os = "linux"))]
-    pub async fn build(&self, request: &VmBuildRequest) -> Result<VmBuildOutcome, VmError> {
-        let source = PathBuf::from(&request.source_dir);
-        let image_dir = PathBuf::from(&request.image_dir);
-        if !shared::host_policy::is_vm_domain_name(&request.name) {
-            return Err(VmError::Job(format!(
-                "{:?} cannot name a virtual machine",
-                request.name
-            )));
-        }
-
-        let chain_text = tokio::fs::read_to_string(source.join(CHAIN_FILE))
-            .await
-            .map_err(|e| VmError::Io {
-                action: format!("read {}", source.join(CHAIN_FILE).display()),
-                source: e,
-            })?;
-        let chain = parse_chain(&chain_text);
-        if chain.is_empty() {
-            return Err(VmError::Job(format!(
-                "{} holds no chain.txt entries, so it is not a staged domain",
-                source.display()
-            )));
-        }
-        // Each is one file in the folder, and nothing that leads out of it.
-        if let Some(bad) = chain
-            .iter()
-            .flat_map(|entry| std::iter::once(&entry.target).chain(&entry.files))
-            .find(|name| !shared::host_policy::is_vm_domain_name(name))
-        {
-            return Err(VmError::Job(format!(
-                "{CHAIN_FILE} names {bad:?}, which is not a plain disk or file name"
-            )));
-        }
-
-        let definition = tokio::fs::read_to_string(source.join("domain.xml"))
-            .await
-            .map_err(|e| VmError::Io {
-                action: format!("read {}", source.join("domain.xml").display()),
-                source: e,
-            })?;
-        let mut xml = DomainXml::new(definition);
-
-        tokio::fs::create_dir_all(&image_dir)
-            .await
-            .map_err(|e| VmError::Io {
-                action: format!("create {}", image_dir.display()),
-                source: e,
-            })?;
-
-        let mut images = Vec::with_capacity(chain.len());
-        let mut merged_increments: u32 = 0;
-
-        for entry in &chain {
-            let (merged, increments) = self.merge_disk(&source, entry).await?;
-            merged_increments = merged_increments.saturating_add(increments);
-
-            let extension = merged.extension().map_or_else(
-                || "img".to_owned(),
-                |ext| ext.to_string_lossy().into_owned(),
-            );
-            let placed = placed_image(&image_dir, &request.name, &entry.target, &extension);
-            tokio::fs::copy(&merged, &placed)
-                .await
-                .map_err(|e| VmError::Io {
-                    action: format!("place {}", placed.display()),
-                    source: e,
-                })?;
-
-            xml.point_at(&entry.target, &placed)?;
-            images.push(placed.to_string_lossy().into_owned());
-        }
-
-        Self::place_nvram(&source, &image_dir, &request.name, &mut xml).await?;
-
-        xml.rename(&request.name);
-
-        let outcome = VmBuildOutcome {
-            name: request.name.clone(),
-            images,
-            merged_increments,
-            defined: false,
-            started: false,
-        };
-
-        if !request.action.defines() {
-            return Ok(outcome);
-        }
-
-        self.ensure_name_is_free(&request.name).await?;
-        self.define(&source, &request.name, xml.into_text()).await?;
-        let started = request.action.starts();
-        if started {
-            self.virsh(&["start", &request.name]).await?;
-        }
-
-        info!(domain = request.name, started, "restored domain defined");
-        Ok(VmBuildOutcome {
-            defined: true,
-            started,
-            ..outcome
-        })
-    }
-
     /// Defines the domain `name` from `definition`, which `virsh` reads from
     /// a file in `dir` that is gone afterwards.
+    #[cfg(target_os = "linux")]
     async fn define(&self, dir: &Path, name: &str, definition: String) -> Result<(), VmError> {
         let path = dir.join(format!(".assimilate-{name}.xml"));
         tokio::fs::write(&path, definition)
@@ -1351,6 +1226,7 @@ impl VmStager {
     /// Merges one disk's chain into its full image and returns the merged
     /// file, plus how many increments went into it. A chain of one file (a
     /// copy, or a full image on its own) is already the merged image.
+    #[cfg(target_os = "linux")]
     async fn merge_disk(
         &self,
         source: &Path,
@@ -3187,6 +3063,7 @@ mod tests {
         }
 
         /// Every call the doubles received so far, one per line.
+        #[cfg(target_os = "linux")]
         async fn calls(&self) -> String {
             tokio::fs::read_to_string(self.state().join("calls.log"))
                 .await
@@ -3241,6 +3118,7 @@ mod tests {
 
     /// A build of the staged domain in `source` as `web01-restored`, its
     /// images placed in `images`.
+    #[cfg(target_os = "linux")]
     fn restore_request(
         source: &Path,
         images: &Path,
@@ -4361,6 +4239,7 @@ mod tests {
     /// returns the host path where the target name belongs, so the disk is
     /// never matched and a restore leaves it pointing at the original host's
     /// volume - which may not exist there, or may still be in use.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_block_device_disk_is_matched_by_its_target_and_repathed() {
         let mut xml = DomainXml::new(DOMAIN_XML.to_owned());
@@ -5003,6 +4882,7 @@ mod tests {
 </domain>
 "#;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_chain_file_becomes_one_entry_per_disk_in_merge_order() {
         let chain = parse_chain(
@@ -5020,6 +4900,7 @@ mod tests {
         assert_eq!(chain.get(1).expect("vdb entry").target, "vdb");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_blank_or_malformed_chain_line_is_ignored() {
         let chain = parse_chain("\nvda vda.full.qcow2\nnonsense\n\n");
@@ -5030,6 +4911,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_definition_yields_the_source_of_each_disk_whichever_quotes_it_uses() {
         let xml = DomainXml::new(DOMAIN_XML.to_owned());
@@ -5046,6 +4928,7 @@ mod tests {
         assert_eq!(xml.disk_source("vdz"), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_restored_definition_is_renamed_repathed_and_stripped_of_its_uuid() {
         let mut xml = DomainXml::new(DOMAIN_XML.to_owned());
@@ -5084,6 +4967,7 @@ mod tests {
 
     /// The header of a qcow2 image that refers to no other file, which a
     /// restored image has to have. A raw disk may start with anything.
+    #[cfg(target_os = "linux")]
     fn empty_qcow2() -> Vec<u8> {
         let mut image = b"QFI\xfb\0\0\0\x03".to_vec();
         image.resize(4096, 0);
@@ -5092,6 +4976,7 @@ mod tests {
 
     /// A chain is checked before anything is merged, but the images could
     /// still go away before that.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_merge_without_all_images_of_the_chain_fails() {
         let host = FakeHost::new().await;
@@ -5113,6 +4998,7 @@ mod tests {
     }
 
     /// Lays out a restored domain directory the way stage one leaves it.
+    #[cfg(target_os = "linux")]
     async fn restored_domain(host: &FakeHost, chain: &str) -> PathBuf {
         let dir = host.root.path().join("restored").join("web01");
         tokio::fs::create_dir_all(&dir).await.expect("restore dir");
@@ -5137,7 +5023,7 @@ mod tests {
     /// put back - a truncated increment, a missing backing file, no room for
     /// the result. A failure there must fail the restore rather than going on
     /// to define a domain pointing at an image that was never assembled.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_failed_chain_merge_does_not_define_a_domain() {
         let host = FakeHost::new().await;
@@ -5172,7 +5058,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_definition_that_cannot_be_written_is_not_defined() {
         let dir = tempfile::tempdir().unwrap();
@@ -5192,7 +5078,7 @@ mod tests {
     /// definition rather than failing, so a restore onto a colliding name
     /// would silently repoint a live machine's disks at the restored images.
     /// The operator would find out at its next boot.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn building_refuses_a_name_an_existing_domain_already_holds() {
         let host = FakeHost::new().await;
@@ -5223,7 +5109,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn building_merges_the_chain_places_the_image_and_defines_the_domain() {
         let host = FakeHost::new().await;
@@ -5277,6 +5163,7 @@ mod tests {
         assert!(defined.contains("52:54:00:6b:3c:58"));
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_single_file_chain_needs_no_merge() {
         let host = FakeHost::new().await;
@@ -5302,7 +5189,7 @@ mod tests {
         assert!(!calls.contains("virsh define"));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn building_can_start_the_domain_it_defined() {
         let host = FakeHost::new().await;
@@ -5327,6 +5214,7 @@ mod tests {
         assert!(calls.contains("virsh start web01-restored"));
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_incomplete_chain_is_refused_before_anything_is_placed() {
         let host = FakeHost::new().await;
@@ -5353,6 +5241,7 @@ mod tests {
         assert!(!is_file(&images.join("web01-restored-vda.qcow2")).await);
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_directory_that_is_not_a_staged_domain_is_refused() {
         let host = FakeHost::new().await;
@@ -5558,7 +5447,7 @@ mod tests {
 
     /// The restored image of an LVM volume is a regular file. Defined as a
     /// block device, it would keep the restored domain from starting.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_restored_block_device_disk_is_defined_as_an_image_file() {
         let host = FakeHost::new().await;
@@ -5595,6 +5484,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_a_block_device_disk_is_rewritten_as_a_file() {
         let mut xml = DomainXml::new(DOMAIN_XML.to_owned());
@@ -5616,7 +5506,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_uefi_domains_nvram_is_placed_and_repathed_on_restore() {
         // The restored machine points at its own copy of the variables, not at
@@ -5646,6 +5536,7 @@ mod tests {
         assert!(!defined.contains("/var/lib/libvirt/qemu/nvram/web01_VARS.fd"));
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_staged_domain_whose_chain_is_empty_is_refused() {
         let host = FakeHost::new().await;
@@ -5673,6 +5564,7 @@ mod tests {
         assert!(error.to_string().contains("chain.txt"), "{error}");
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_disk_whose_base_image_is_missing_is_refused() {
         let host = FakeHost::new().await;

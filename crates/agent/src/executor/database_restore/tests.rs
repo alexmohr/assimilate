@@ -665,6 +665,11 @@ async fn a_host_that_limits_hooks_checks_where_a_restore_goes() {
     .await;
     assert!(error(&missing).contains("cannot be read"), "{missing}");
 
+    // Whether a file the settings do not list is there stays untold.
+    let (unlisted, _) = restoring_sqlite("/etc/shadow", &file);
+    let untold = run_task_under(guarded(), unlisted, runtimes.clone(), with_mock_borg(&[])).await;
+    assert!(error(&untold).contains("does not list it"), "{untold}");
+
     runtimes.host_sqlite.bin_dir = Some("bin".to_owned());
     let programs = run_task_under(guarded(), restore, runtimes, with_mock_borg(&[])).await;
     assert!(

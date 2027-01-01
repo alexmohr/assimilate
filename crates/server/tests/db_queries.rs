@@ -21185,6 +21185,44 @@ mod append_only_queries {
 /// The table sqlx records applied migrations in.
 const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
 
+/// An upgrade starts no command of the host on a schedule with its own files:
+/// `run_host_commands` is on for those too, where it never had an effect.
+#[sqlx::test(migrations = false)]
+async fn upgrading_starts_no_host_commands_on_a_schedule_with_own_files(pool: PgPool) {
+    use sqlx::migrate::Migrate;
+
+    const OWN_FILES_MIGRATION: i64 = 20_261_231_190_000;
+    let migrator = sqlx::migrate!("./migrations");
+    let (before, after): (Vec<_>, Vec<_>) = migrator
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+        .partition(|m| m.version < OWN_FILES_MIGRATION);
+    let mut conn = pool.acquire().await.unwrap();
+    conn.ensure_migrations_table(MIGRATIONS_TABLE)
+        .await
+        .unwrap();
+    for migration in before {
+        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO schedules (name, cron_expression, files_mode, run_host_commands) VALUES \
+         ('own', '0 2 * * *', 'own', TRUE)",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+
+    for migration in after {
+        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
+    }
+    drop(conn);
+
+    let schedules = db::list_schedules(&pool).await.unwrap();
+    let schedule = schedules.first().unwrap();
+    assert_eq!(schedule.files_mode, shared::types::ScheduleFilesMode::Own);
+    assert!(!schedule.run_host_commands_with_own_files);
+}
+
 /// Upgrading must not leave anybody without the alert about deleted archives:
 /// channels told about failed backups or checks are told about it, as on or off
 /// as they were, and only those channels are.

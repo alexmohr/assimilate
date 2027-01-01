@@ -1,5 +1,5 @@
 {
   "test": "desktop mode",
   "pages": ["frontend/src/views/DashboardView.vue"],
-  "fingerprint": "0c497c1a27f9700ff37e65a08df93e490f8a0716add96907a9f44508ccd65c36"
+  "fingerprint": "d0596e16782f370b893a9de5b60643182f2ead638fb8375a770ba0f5775c7c31"
 }

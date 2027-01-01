@@ -526,8 +526,8 @@ Without SSH access the server cannot repair the agent, [start it or shut the hos
     | Method | When | Credentials |
     |---|---|---|
     | **Self-update** | The host has the updater and a release key, and its [host policy](host-policy.md) allows updates | None: the agent fetches the [signed build](host-policy.md#signed-agent-updates) and the host's updater installs it |
-    | **SSH** | The host cannot update itself. SSH works only on Linux with systemd: upgrade a macOS or container agent [on the host](#how-agent-upgrades-work), even though the list offers SSH for it. The list says why a host needs SSH: it was installed before signed updates or has no updater, its agent has no release key, it is not a Linux host with systemd, or the server's agent build is not signed | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
-    | **By hand** | A Windows host whose agent cannot update itself yet, or a server without the signed Windows agent. Windows hosts are never upgraded over SSH | Cannot be selected: run the [install command](#install-with-one-command) on the host again, with `-Force` |
+    | **SSH** | The Linux host cannot update itself. The list says why: it was installed before signed updates or has no updater, its agent has no release key, or the server's agent build is not signed | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
+    | **By hand** | A macOS or container agent, a Windows host whose agent cannot update itself yet, or a server without the signed Windows agent. SSH upgrades need Linux with systemd | Cannot be selected. On Windows, run the [install command](#install-with-one-command) on the host again, with `-Force`; for the others, see [How Agent Upgrades Work](#how-agent-upgrades-work) |
     | **Locked by host** | The host's policy sets `updates = "off"` | Cannot be selected: update it on the host |
 
 3. Choose how many hosts are upgraded at once: one, two, or all.
@@ -591,7 +591,7 @@ The same applies to resource limits (`MemoryMax=`), `Environment=RUST_LOG=debug`
 
 ### Upgrading One Agent
 
-**Upgrade agent** on an agent's page upgrades that agent only. A host that can [update itself](host-policy.md#signed-agent-updates) does so without credentials, in the same dialog as [Upgrade all](#upgrading-every-agent-at-once). For any other host, the button opens the [SSH deploy](#ssh-deploy-from-dashboard).
+**Upgrade agent** on an agent's page upgrades that agent only. A host that can [update itself](host-policy.md#signed-agent-updates) does so without credentials, in the same dialog as [Upgrade all](#upgrading-every-agent-at-once). For a Windows, macOS or container agent that cannot, the dialog says to upgrade it on the host. For any other host, the button opens the [SSH deploy](#ssh-deploy-from-dashboard).
 
 Choose **Upgrade over SSH instead** when the host cannot fetch the build, for example because the server's certificate comes from a private certificate authority. The button is missing when the host's policy sets `ssh_deploy = false`. If a rollout is already running, the dialog shows its progress, since the server runs one at a time.
 

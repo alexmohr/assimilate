@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  BY_HAND_REASON,
   NO_SSH_REASON,
   SSH_DEPLOY_OFF_REASON,
   UPDATES_OFF_REASON,
@@ -93,13 +94,21 @@ describe('upgradePlan', () => {
     })
   })
 
-  it.each(['no_updater', 'no_release_key', 'unsupported'] as const)(
+  it.each(['no_updater', 'no_release_key'] as const)(
     'falls back to SSH when self-update is %s',
     (selfUpdate) => {
       const agent = upgradeAgent({ host_policy: policyReport({ self_update: selfUpdate }) })
       expect(upgradePlan(agent, SIGNED)).toEqual({ kind: 'ssh' })
     },
   )
+
+  // A Mac or a container: an SSH deploy needs Linux with systemd.
+  it('has a host without systemd upgraded by hand, never over SSH', () => {
+    const agent = upgradeAgent({ host_policy: policyReport({ self_update: 'unsupported' }) })
+    const plan = { kind: 'locked', reason: BY_HAND_REASON }
+    expect(upgradePlan(agent, SIGNED)).toEqual(plan)
+    expect(upgradePlan(agent, { signedAgentAvailable: false, canSsh: false })).toEqual(plan)
+  })
 
   it('upgrades an agent from before host policies over SSH', () => {
     expect(upgradePlan(upgradeAgent({ host_policy: null }), SIGNED)).toEqual({ kind: 'ssh' })
@@ -185,7 +194,7 @@ describe('sshReason', () => {
     expect(reasonFor(upgradeAgent({ host_policy: null }))).toBe('Installed before signed updates')
     expect(reasonFor(reporting('no_updater'))).toBe('No updater yet · this upgrade installs it')
     expect(reasonFor(reporting('no_release_key'))).toContain('no release key')
-    expect(reasonFor(reporting('unsupported'))).toContain('only Linux hosts with systemd')
+    expect(reasonFor(reporting('unsupported'))).toBeNull()
     expect(reasonFor(reporting('ready'), UNSIGNED)).toContain('agent build is not signed')
   })
 
@@ -194,6 +203,8 @@ describe('sshReason', () => {
     expect(sshReason(upgradeAgent(), { kind: 'locked', reason: UPDATES_OFF_REASON })).toBeNull()
     const off = upgradeAgent({ host_policy: policyReport({ self_update: 'disabled_by_host' }) })
     expect(sshReason(off, { kind: 'ssh' })).toBeNull()
+    const mac = upgradeAgent({ host_policy: policyReport({ self_update: 'unsupported' }) })
+    expect(sshReason(mac, { kind: 'ssh' })).toBeNull()
   })
 })
 

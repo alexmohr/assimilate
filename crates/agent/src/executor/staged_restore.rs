@@ -132,7 +132,8 @@ fn compared(name: &OsStr, ignore_case: bool) -> OsString {
 }
 
 /// Whether extracting `patterns` of an archive in `dir` leaves everything
-/// outside `dir` alone. Only a host with a staging directory asks: elsewhere
+/// outside `dir` alone. A link above one of the patterns is not in the list,
+/// but borg does not extract it either. Only a host with a staging directory asks: elsewhere
 /// the server may choose any destination anyway.
 ///
 /// # Errors

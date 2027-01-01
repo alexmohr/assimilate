@@ -117,6 +117,43 @@ async fn data_of_a_backup_since_the_last_look_counts_as_deleted() {
     );
 }
 
+/// Writing an object that is there makes borg log a delete of it first, so
+/// nothing is made to look like the description of an archive unnoticed.
+#[tokio::test]
+#[ignore = "requires OpenSSH's sftp-server"]
+async fn an_object_written_again_before_a_manifest_counts_as_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = [
+        Some(vec![put(object(1), b"data"), put(MANIFEST_ID, b"old")]),
+        None,
+        Some(vec![
+            delete(object(1)),
+            put(object(1), b"forged"),
+            delete(MANIFEST_ID),
+            put(MANIFEST_ID, b"new"),
+        ]),
+        None,
+        Some(vec![delete(object(1))]),
+        None,
+    ];
+    write_repo(dir.path(), &data, &[3, 5]).await;
+    let store = serve(dir.path()).await;
+    let layout = store.layout().await.unwrap();
+
+    let archives = Archives {
+        gone: &HashSet::new(),
+        listed: &HashSet::new(),
+    };
+    let found = deletes_after(&store, &layout, 1, archives).await.unwrap();
+    assert_eq!(
+        found,
+        Deletes {
+            first_transaction: Some(3),
+            objects: 1,
+        }
+    );
+}
+
 #[ignore = "requires DATABASE_URL and OpenSSH's sftp-server"]
 #[sqlx::test(migrations = "./migrations")]
 async fn a_repository_without_a_transaction_has_nothing_to_look_through(pool: PgPool) {

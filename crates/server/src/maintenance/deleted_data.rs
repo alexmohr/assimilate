@@ -53,7 +53,8 @@ struct Written {
     /// What the transaction wrote last.
     latest: Option<ObjectId>,
     /// The objects that describe an archive. borg writes one right before it
-    /// adds it to the manifest.
+    /// adds it to the manifest. An object that was there before never gets in
+    /// here unnoticed: borg logs a delete before it writes one again.
     descriptions: HashSet<ObjectId>,
 }
 

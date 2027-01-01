@@ -154,13 +154,23 @@ impl Host {
         archive: &str,
         into: &str,
     ) -> (bool, u64, Option<String>) {
+        self.restore_paths(rules, (archive, &[]), into).await
+    }
+
+    /// The same for some paths of the archive.
+    async fn restore_paths(
+        &self,
+        rules: RestoreRules,
+        (archive, paths): (&str, &[&str]),
+        into: &str,
+    ) -> (bool, u64, Option<String>) {
         let (tx, mut rx) = mpsc::channel(8);
         let params = RestoreTaskParams {
             rules,
             repo_id: RepoId(1),
             target: self.target.clone(),
             archive_name: archive.to_owned(),
-            paths: Vec::new(),
+            paths: paths.iter().map(|&path| path.to_owned()).collect(),
             target_path: self.dir.path().join(into).display().to_string(),
             request_id: "restore".to_owned(),
         };
@@ -172,6 +182,7 @@ impl Host {
                 error_message,
                 ..
             } => (success, files_restored, error_message),
+            AgentToServer::OperationFailed { error, .. } => (false, 0, Some(error)),
             other => panic!("{other:?}"),
         }
     }
@@ -279,6 +290,68 @@ async fn a_backup_can_be_checked_restored_and_deleted() {
     let (success, _, error) = host.restore(&first, "again").await;
     assert!(!success);
     assert!(error.unwrap().contains("does not exist"));
+}
+
+/// borg leaves the same items out of a list of some paths as out of what it
+/// extracts of them, so a link that the list does not show is not created.
+#[tokio::test]
+#[ignore = "requires ASSIMILATE_TEST_BORG, a borg 1.4"]
+async fn a_file_below_a_link_of_the_archive_stays_in_the_staging_directory() {
+    let host = Host::start().await;
+    let outside = host.dir.path().join("outside");
+    let (link, file) = (host.dir.path().join("l"), host.dir.path().join("f"));
+    for dir in [&outside, &link, &file.join("shared/cron.d")] {
+        tokio::fs::create_dir_all(dir).await.unwrap();
+    }
+    tokio::fs::symlink(&outside, link.join("shared"))
+        .await
+        .unwrap();
+    tokio::fs::write(file.join("shared/cron.d/job"), "planted")
+        .await
+        .unwrap();
+    let forged = host.dir.path().join("forged.tar");
+    for (mode, dir) in [("-cf", &link), ("-rf", &file)] {
+        let added = tokio::process::Command::new("tar")
+            .arg(mode)
+            .arg(&forged)
+            .arg("-C")
+            .arg(dir)
+            .arg("shared")
+            .status()
+            .await
+            .unwrap();
+        assert!(added.success());
+    }
+    let imported = host
+        .borg()
+        .run(
+            &["import-tar", "::forged", &forged.display().to_string()],
+            &borg_env(&host.target),
+        )
+        .await
+        .unwrap();
+    assert!(imported.status.success(), "{imported:?}");
+    let staging = host.dir.path().join("staging");
+    let restore = async |paths: &[&str]| {
+        let rules = RestoreRules::Staging(staging.clone());
+        host.restore_paths(rules, ("forged", paths), "staging")
+            .await
+    };
+
+    let (success, _, error) = restore(&[]).await;
+    assert!(!success);
+    let error = error.unwrap();
+    assert!(error.contains("a symbolic link in the archive"), "{error}");
+
+    assert_eq!(restore(&["shared/cron.d/job"]).await, (true, 1, None));
+    let shared = tokio::fs::symlink_metadata(staging.join("shared"))
+        .await
+        .unwrap();
+    assert!(shared.is_dir());
+    let restored = tokio::fs::read_to_string(staging.join("shared/cron.d/job")).await;
+    assert_eq!(restored.unwrap(), "planted");
+    let mut led_to = tokio::fs::read_dir(&outside).await.unwrap();
+    assert!(led_to.next_entry().await.unwrap().is_none());
 }
 
 /// Retention keeps one archive an hour, so the second backup prunes the first,

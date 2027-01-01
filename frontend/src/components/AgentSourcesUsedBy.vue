@@ -125,9 +125,7 @@ watch(() => [props.schedules, props.agent.id], load, { immediate: true })
             :key="row.id"
           >
             <td>
-              <RouterLink :to="`/schedules/${row.id}?tab=settings&section=sources`">{{
-                row.name
-              }}</RouterLink>
+              <RouterLink :to="`/schedules/${row.id}?tab=sources`">{{ row.name }}</RouterLink>
             </td>
             <td>
               <code

@@ -155,7 +155,7 @@ Look before anything new is backed up:
 ## 8. Turn the backups back on
 
 1. Under a new hostname, enter the paths, databases and virtual machines under the new agent's **Sources**, and move the lost machine's other schedules to it as in [step 3](#3-give-the-new-machine-access-to-the-repository).
-2. Open each schedule and check **What each host will back up** under **Settings > Sources**.
+2. Open each schedule and check **What each host will back up** on its **Sources** tab.
 3. Turn **Enabled** on and save.
 4. Click **Run now**, and compare the new archive's size with the old one's.
 

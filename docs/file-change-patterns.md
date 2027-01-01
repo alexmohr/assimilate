@@ -16,7 +16,7 @@ File change patterns let you control how warnings about files that change during
 File change patterns are part of a file set, with the paths, excludes and commands they belong to:
 
 - **On a host** — **Agents** → select a host → **Sources** → **Files**. Every schedule that takes the host's files uses them.
-- **On a schedule with its own files** — **Schedules** → select a schedule → **Settings** → **Sources**, with **Files** set to **Own files** (or the **Sources** step of a new schedule). They replace the host's patterns for that schedule, together with the rest of the host's file set.
+- **On a schedule with its own files** — **Schedules** → select a schedule → **Sources** → **Files**, with **Files** set to **Own files** (or the **Sources** step of a new schedule). They replace the host's patterns for that schedule, together with the rest of the host's file set.
 
 A run uses the patterns of exactly one set; the two are never combined. See [Sources](scheduling.md#sources).
 

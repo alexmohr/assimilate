@@ -160,7 +160,7 @@ Matching ignores case and matches on part of a value, so `host:borg` finds `borg
 
 ### Schedule Detail Tabs
 
-A saved schedule's detail page has three tabs: **Overview**, **Backups** (backup-type schedules only) and **Settings**. Overview opens first: an attention list when something needs looking at, a **Schedule info** summary (repository, hosts, on-failure behavior, next/last run, human-readable cron, dependencies and catch-up), and the schedule's **Recent runs**. Settings — name, cron, targets, retention, and (for backup-type schedules) the advanced options below — live under the **Settings** tab as collapsible sections, so editing a schedule no longer means scrolling past its status. Editing takes effect on save; nothing here is a live view of a running backup except the progress card described below.
+A saved schedule's detail page has four tabs: **Overview**, **Backups**, **Sources** and **Settings**. **Backups** and **Sources** are there for backup-type schedules only. Overview opens first: an attention list when something needs looking at, a **Schedule info** summary (repository, hosts, on-failure behavior, next/last run, human-readable cron, dependencies and catch-up), and the schedule's **Recent runs**. Settings — name, cron, targets, retention, and (for backup-type schedules) the advanced options below — live under the **Settings** tab as collapsible sections, so editing a schedule no longer means scrolling past its status. What it backs up is on the [**Sources**](#sources) tab. Editing takes effect on save; nothing here is a live view of a running backup except the progress card described below.
 
 ![Schedule Detail](assets/screenshots/schedule-detail.png)
 
@@ -260,9 +260,11 @@ Pruning runs immediately after the backup completes. Only archives created by th
 
 ## Sources
 
-A host lists everything it backs up on its [Sources tab](agents.md#sources): its files, its virtual machines and its databases. A backup schedule takes those, picks something narrower or wider, or leaves part out. Set this under the schedule's **Settings → Sources**, or on the wizard's **Sources** step.
+A host lists everything it backs up on its [Sources tab](agents.md#sources): its files, its virtual machines and its databases. A backup schedule takes those, picks something narrower or wider, or leaves part out. Set this on the schedule's own **Sources** tab, or on the wizard's **Sources** step.
 
-![A databases-only schedule's Sources section, warning about a host with no database sources](assets/screenshots/schedule-sources.png)
+The tab has the same collapsible sections as a host's: **Files**, **Virtual machines** and **Databases**, then **What each host will back up**. The open section is recorded in the URL (`?tab=sources&section=databases`). **Save changes** at the bottom saves this tab and **Settings** together.
+
+![A databases-only schedule's Sources tab, warning about a host with no database sources](assets/screenshots/schedule-sources.png)
 
 ### Files
 
@@ -272,7 +274,7 @@ A host lists everything it backs up on its [Sources tab](agents.md#sources): its
 | **Own files** | The schedule's own file set instead, edited with exactly the same form as a host's. It replaces each host's set as a whole: the paths can be narrower (only `/home`) or wider (paths the host does not list), and none of the host's excludes, patterns or commands apply |
 | **Off** | No files at all, for a schedule that only dumps databases or snapshots virtual machines, so it has to take at least one of them. Canary verification is skipped, since there is no source directory to write the canary file into |
 
-Global excludes apply in every mode unless **Advanced → Ignore global excludes** is on. A new schedule is refused when it could never back anything up: own files with no path, each host's files when any of its hosts lists none, or no files and neither virtual machines nor databases. An edit is held to the same rule; switching a schedule to each host's files checks every host it targets, while moving a schedule that already takes each host's files to another host does not, so you can set up that host's paths afterwards. Until you do, the schedule's page and its **Sources** settings warn **No files will be backed up on N hosts**, naming each host with no paths and linking to its **Sources** tab, the same way they warn about hosts with no virtual machines or database sources.
+Global excludes apply in every mode unless **Advanced → Ignore global excludes** is on. A new schedule is refused when it could never back anything up: own files with no path, each host's files when any of its hosts lists none, or no files and neither virtual machines nor databases. An edit is held to the same rule; switching a schedule to each host's files checks every host it targets, while moving a schedule that already takes each host's files to another host does not, so you can set up that host's paths afterwards. Until you do, the schedule's page and its **Sources** tab warn **No files will be backed up on N hosts**, naming each host with no paths and linking to its **Sources** tab, the same way they warn about hosts with no virtual machines or database sources.
 
 !!! warning "Paths with `/./` lose what comes before it"
     borg stores `/srv/./data` as `data`, not as `srv/data`. A restore to **Original paths** therefore writes to `/data`: restore into the folder `/srv` instead. Comparing such a file with the one on the host now finds it in no source.
@@ -296,11 +298,11 @@ A failed check ends the run as a **Warning**: its report names the archive and b
 
 ### Virtual machines and databases
 
-**Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in this section, naming the host. A host whose database settings were saved with everything turned off has no databases on purpose and is not named; see [Configure a host](database-dumps.md#configure-a-host).
+**Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in its own section of the tab, naming the host. A host whose database settings were saved with everything turned off has no databases on purpose and is not named; see [Configure a host](database-dumps.md#configure-a-host).
 
 ### What each host will back up
 
-The table under the section lists every target host with the paths, commands, virtual machines and database sources a run reads there, worked out from the choices above.
+The table in the tab's last section, and at the end of the wizard's step, lists every target host with the paths, commands, virtual machines and database sources a run reads there, worked out from the choices above.
 
 ### Exclude and include patterns
 

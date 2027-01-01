@@ -83,8 +83,8 @@ async function save(next: FileSet): Promise<void> {
     :saving="saving"
     :error="error"
     :hook-targets="hookTargets"
-    lede="The files this host backs up. Every schedule uses them unless it sets its own files under
-      its Settings › Sources."
+    lede="The files this host backs up. Every schedule uses them unless it sets its own files on
+      its Sources tab."
     @save="save"
   />
 </template>

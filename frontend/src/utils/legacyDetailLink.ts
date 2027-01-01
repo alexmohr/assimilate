@@ -8,7 +8,7 @@ import { runLogLink } from './activityLink'
  * Bookmarks and old notification links still name places the redesign moved:
  * an agent's or schedule's Logs tab (now the Activity log), and the agent
  * settings sections that became the Sources tab (VMs, databases) or the
- * header (tags). Each detail page asks this on arrival and replaces the URL
+ * header (tags), and the schedule settings section that became its Sources tab. Each detail page asks this on arrival and replaces the URL
  * with where that place lives now, so an old link lands somewhere sensible
  * instead of on the first tab.
  */
@@ -29,6 +29,10 @@ function isSettingsTab(value: unknown): value is 'settings' {
 
 function isSourcesSection(value: unknown): value is 'vms' | 'databases' {
   return value === 'vms' || value === 'databases'
+}
+
+function isScheduleSourcesSection(value: unknown): value is 'sources' {
+  return value === 'sources'
 }
 
 function isTagsSection(value: unknown): value is 'tags' {
@@ -58,7 +62,13 @@ export function legacyDetailLink(
       reportId: reportIdOf(query.report),
     })
   }
-  if (page.hostname === undefined || !isSettingsTab(query.tab)) return null
+  if (!isSettingsTab(query.tab)) return null
+  if (page.scheduleId !== undefined && isScheduleSourcesSection(query.section)) {
+    const rest: LocationQuery = { ...query, tab: 'sources' }
+    delete rest.section
+    return { query: rest }
+  }
+  if (page.hostname === undefined) return null
   if (isSourcesSection(query.section)) {
     return { query: { ...query, tab: 'sources' } }
   }

@@ -95,9 +95,10 @@ describe('fixRoute', () => {
     expect(fixRoute({ kind: 'schedule_targets', schedule_id: 7 }, 3)).toEqual(
       settings('/schedules/7', 'targets'),
     )
-    expect(fixRoute({ kind: 'schedule_sources', schedule_id: 7 }, 3)).toEqual(
-      settings('/schedules/7', 'sources'),
-    )
+    expect(fixRoute({ kind: 'schedule_sources', schedule_id: 7 }, 3)).toEqual({
+      path: '/schedules/7',
+      query: { tab: 'sources' },
+    })
     expect(fixRoute({ kind: 'schedule_advanced', schedule_id: 7 }, 3)).toEqual(
       settings('/schedules/7', 'advanced'),
     )

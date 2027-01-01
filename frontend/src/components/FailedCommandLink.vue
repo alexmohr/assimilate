@@ -24,9 +24,7 @@ const target = computed<string | null>(() => {
   const { failed_command_source: source, schedule_id: scheduleId, hostname } = props.report
   switch (source) {
     case 'schedule':
-      return scheduleId === null
-        ? null
-        : `/schedules/${scheduleId}?tab=settings&section=sources&open=commands`
+      return scheduleId === null ? null : `/schedules/${scheduleId}?tab=sources&open=commands`
     case 'host':
       return hostname === null
         ? null

@@ -16,9 +16,11 @@ import {
   useHostSources,
   type HostSourceCounts,
   type HostSourceKind,
+  type HostSources,
 } from '../composables/useHostSources'
 import { useAuthStore } from '../stores/auth'
 import { parseLines } from '../utils/validation'
+import type { ScheduleSourcesSection } from '../utils/scheduleSources'
 import type { AgentRow } from '../types/agent'
 import type { FileSet } from '../types/fileSet'
 import type { HostHookTarget } from '../utils/hostPolicy'
@@ -34,13 +36,21 @@ import type {
  * Every host lists what it has under its own Sources tab: files, virtual
  * machines and databases. A schedule usually takes them as they are; this
  * pane is where one sets its own paths instead (fewer, like only /home, or
- * more), or leaves files out to back up only the databases. It replaces the backup paths that sat under Targets and the VM
- * and database switches that sat under Advanced.
+ * more), or leaves files out to back up only the databases. The wizard shows
+ * it whole; the schedule's Sources tab shows one `section` per collapsible
+ * card, whose head already names it.
  */
 const props = defineProps<{
   agentIds: number[]
   agentLabel: (id: number) => string
   agents: readonly AgentRow[]
+  /** The one section to show; all of them when absent. */
+  section?: ScheduleSourcesSection
+  /**
+   * What the hosts have set up, when the caller shows several sections and
+   * read it once for all of them. Read here when absent.
+   */
+  hostSources?: HostSources
   /**
    * Saves the schedule once the own-files section's Save has put its values
    * into the form, and says whether that worked. Absent in the new-schedule
@@ -48,6 +58,10 @@ const props = defineProps<{
    */
   commit?: () => Promise<string | null>
 }>()
+
+function shows(section: ScheduleSourcesSection): boolean {
+  return props.section === undefined || props.section === section
+}
 
 const form = defineModel<ScheduleFormState>('form', { required: true })
 const usePerHostPaths = defineModel<boolean>('usePerHostPaths', { required: true })
@@ -156,9 +170,9 @@ const targetAgents = computed(() =>
 )
 
 const auth = useAuthStore()
-const { counts, unreadable, hostsWithout } = useHostSources(() => targetAgents.value, {
-  canReadDatabases: () => auth.isAdmin,
-})
+const { counts, unreadable, hostsWithout } =
+  props.hostSources ??
+  useHostSources(() => targetAgents.value, { canReadDatabases: () => auth.isAdmin })
 const hostsWithoutFiles = computed(() =>
   form.value.files_mode === 'host' ? hostsWithoutPaths(targetAgents.value) : [],
 )
@@ -274,14 +288,20 @@ const preview = computed<HostPreview[]>(() =>
 
 <template>
   <div class="form-stack">
-    <div class="pane-head">
+    <div
+      v-if="shows('files')"
+      class="pane-head"
+    >
       <p class="pane-lede">
         Each host lists its own files, virtual machines and databases under its Sources tab. This
         schedule takes them as they are, or sets its own files.
       </p>
     </div>
 
-    <section class="pane-section">
+    <section
+      v-if="shows('files')"
+      class="pane-section"
+    >
       <div class="pane-rows">
         <PaneRow
           title="Files"
@@ -421,10 +441,18 @@ const preview = computed<HostPreview[]>(() =>
       </div>
     </section>
 
-    <section class="pane-section">
-      <span class="group-label group-label--lg">Virtual machines and databases</span>
+    <section
+      v-if="shows('vms') || shows('databases')"
+      class="pane-section"
+    >
+      <span
+        v-if="section === undefined"
+        class="group-label group-label--lg"
+        >Virtual machines and databases</span
+      >
       <div class="pane-rows">
         <PaneRow
+          v-if="shows('vms')"
           title="Virtual machines"
           help="VM snapshots"
         >
@@ -438,6 +466,7 @@ const preview = computed<HostPreview[]>(() =>
           />
         </PaneRow>
         <PaneRow
+          v-if="shows('databases')"
           title="Databases"
           help="database dumps"
         >
@@ -451,12 +480,12 @@ const preview = computed<HostPreview[]>(() =>
           />
         </PaneRow>
         <SourceNotSetUp
-          v-if="hostsWithoutVms.length > 0"
+          v-if="shows('vms') && hostsWithoutVms.length > 0"
           kind="vms"
           :hosts="hostsWithoutVms"
         />
         <SourceNotSetUp
-          v-if="hostsWithoutDatabases.length > 0"
+          v-if="shows('databases') && hostsWithoutDatabases.length > 0"
           kind="databases"
           :hosts="hostsWithoutDatabases"
         />
@@ -464,10 +493,14 @@ const preview = computed<HostPreview[]>(() =>
     </section>
 
     <section
-      v-if="preview.length > 0"
+      v-if="shows('preview') && preview.length > 0"
       class="pane-section"
     >
-      <span class="group-label group-label--lg">What each host will back up</span>
+      <span
+        v-if="section === undefined"
+        class="group-label group-label--lg"
+        >What each host will back up</span
+      >
       <div class="table-wrap">
         <table class="data-table data-table--compact">
           <thead>
@@ -529,6 +562,12 @@ const preview = computed<HostPreview[]>(() =>
         Global excludes apply unless Advanced turns them off.
       </span>
     </section>
+    <p
+      v-else-if="section === 'preview'"
+      class="field-hint"
+    >
+      This schedule has no hosts yet. Choose them under Settings › Targets.
+    </p>
   </div>
 </template>
 

@@ -67,15 +67,15 @@ async function openScheduleAdvanced(page: Page): Promise<void> {
 
 /**
  * Opens schedule 1's own files for editing: the seed gives it paths of its
- * own, so its excludes, include patterns and commands are edited in Settings
- * > Sources, in the same Files section a host has.
+ * own, so its excludes, include patterns and commands are edited on its
+ * Sources tab, in the same Files section a host has.
  */
 async function openOwnFilesEditor(page: Page): Promise<Locator> {
   await loginAsAdmin(page)
-  await page.goto('/schedules/1?tab=settings&section=sources')
+  await page.goto('/schedules/1?tab=sources')
   await page.waitForLoadState('networkidle')
 
-  const sources = await openSettingsSection(page, 'Sources')
+  const sources = await openSettingsSection(page, 'Files')
   const own = sources.locator('.own-files')
   await own.getByRole('button', { name: 'Edit' }).click()
   return own
@@ -1063,10 +1063,10 @@ test.describe('Schedules management', () => {
 
     await expect(page).toHaveURL(`/schedules/${multiHost!.id}`)
 
-    // Per-host backup paths live under Settings > Sources, in the schedule's
+    // Per-host backup paths live on the Sources tab, in the schedule's
     // own files, one row per host.
-    await page.getByRole('tab', { name: 'Settings' }).click()
-    const sources = await openSettingsSection(page, 'Sources')
+    await page.getByRole('tab', { name: 'Sources' }).click()
+    const sources = await openSettingsSection(page, 'Files')
     await expect(sources.locator('.own-files dd', { hasText: '/var/www' })).toBeVisible()
   })
 

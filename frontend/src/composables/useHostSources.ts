@@ -40,6 +40,14 @@ export interface HostSourcesAccess {
   canReadDatabases: () => boolean
 }
 
+/** What `useHostSources` read, to hand to components that show the same hosts. */
+export interface HostSources {
+  counts: Ref<Map<number, HostSourceCounts>>
+  /** The hosts neither of whose lists could be read: not loading, failed. */
+  unreadable: Ref<Set<number>>
+  hostsWithout: (kind: HostSourceKind) => AgentRow[]
+}
+
 /**
  * What each of `hosts` has set up to back up beyond files.
  *
@@ -54,12 +62,7 @@ export interface HostSourcesAccess {
 export function useHostSources(
   hosts: () => readonly AgentRow[],
   access: HostSourcesAccess,
-): {
-  counts: Ref<Map<number, HostSourceCounts>>
-  /** The hosts neither of whose lists could be read: not loading, failed. */
-  unreadable: Ref<Set<number>>
-  hostsWithout: (kind: HostSourceKind) => AgentRow[]
-} {
+): HostSources {
   const counts = ref(new Map<number, HostSourceCounts>())
   const { runLatest } = useAsyncAction('loading host sources')
   const unreadable = ref(new Set<number>())

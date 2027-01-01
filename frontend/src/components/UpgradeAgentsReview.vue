@@ -9,7 +9,7 @@ import { ArrowRight, ShieldCheck } from '@lucide/vue'
 import BaseSegmented, { type SegmentedOption } from './BaseSegmented.vue'
 import UpgradeSshFields from './UpgradeSshFields.vue'
 import type { UpgradeCandidate, UpgradePace, UpgradeSshForm } from '../utils/agentUpgrade'
-import { isWindowsHost } from '../utils/hostPolicy'
+import { refusesSshInstall } from '../utils/hostPolicy'
 
 /**
  * The review step of the upgrade dialog: what runs now and what it becomes,
@@ -75,7 +75,7 @@ function methodLabel(candidate: UpgradeCandidate): string {
     case 'ssh':
       return `SSH · ${sshForms.value[candidate.agent.id]?.user || 'root'}`
     case 'locked':
-      return isWindowsHost(candidate.agent.host_policy) && !updatesOff(candidate)
+      return refusesSshInstall(candidate.agent.host_policy) && !updatesOff(candidate)
         ? 'By hand'
         : 'Locked by host'
   }

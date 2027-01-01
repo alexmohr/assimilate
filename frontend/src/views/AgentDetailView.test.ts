@@ -2023,12 +2023,11 @@ describe('AgentDetailView - tab structure and settings', () => {
       expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(true)
     })
 
-    it('shows a Windows host that is upgraded by hand, without offering SSH', async () => {
-      const wrapper = await openSelfUpdate(
-        null,
-        '2.0.0',
-        policyReport({ source: 'unsupported', self_update: 'unsupported' }),
-      )
+    it.each([
+      ['a Windows host', policyReport({ source: 'unsupported', self_update: 'unsupported' })],
+      ['a Mac or a container', policyReport({ self_update: 'unsupported' })],
+    ])('shows %s that is upgraded by hand, without offering SSH', async (_host, report) => {
+      const wrapper = await openSelfUpdate(null, '2.0.0', report)
       const dialog = wrapper.findComponent(UpgradeAgentsDialog)
       expect(dialog.props('offerSsh')).toBe(false)
       expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(false)

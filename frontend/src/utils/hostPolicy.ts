@@ -64,6 +64,15 @@ export function isWindowsHost(report: HostPolicyReport | null): boolean {
   return report?.source === 'unsupported'
 }
 
+/**
+ * Whether the agent runs where an SSH deploy cannot install it, which needs
+ * Linux with systemd: on Windows, on macOS or in a container. The last two
+ * cannot update themselves either, and report just that.
+ */
+export function refusesSshInstall(report: HostPolicyReport | null): boolean {
+  return isWindowsHost(report) || report?.self_update === 'unsupported'
+}
+
 export const UPDATE_POLICY_LABELS: Record<UpdatePolicy, string> = {
   signed: 'Signed',
   off: 'Off',

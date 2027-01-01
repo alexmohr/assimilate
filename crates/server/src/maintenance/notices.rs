@@ -83,10 +83,16 @@ fn message(found: &UnreportedDeletes, backups: &[RecentBackupRow]) -> String {
             .collect();
         format!("Last backups: {}.", backups.join(", "))
     });
-    let next = if archives.is_some() || objects.is_some() {
-        "Maintenance is stopped until an admin undoes the deletes or accepts them."
-    } else {
-        "Maintenance is stopped until an admin deletes or accepts these archives."
+    let deleted = archives.is_some() || objects.is_some();
+    let next = match (deleted, unreported.is_some()) {
+        (true, true) => {
+            "Maintenance is stopped until an admin undoes the deletes and deletes the archives no \
+             backup run wrote, or accepts it all."
+        }
+        (true, false) => {
+            "Maintenance is stopped until an admin undoes the deletes or accepts them."
+        }
+        (false, _) => "Maintenance is stopped until an admin deletes or accepts these archives.",
     };
     [
         archives,
@@ -250,6 +256,24 @@ mod tests {
              time they are dated, so pruning could remove real backups in their place: web-s3-a, \
              web-s3-b. Noticed 2026-12-25 03:05 UTC. Maintenance is stopped until an admin \
              deletes or accepts these archives."
+        );
+    }
+
+    #[test]
+    fn an_alert_about_both_says_what_to_do_about_each() {
+        let found = UnreportedDeletes {
+            archives: vec!["web-1".to_owned()],
+            objects: None,
+            unreported: vec!["web-s3-a".to_owned()],
+            noticed_at: None,
+        };
+        let text = message(&found, &[]);
+        assert!(
+            text.ends_with(
+                "until an admin undoes the deletes and deletes the archives no backup run wrote, \
+                 or accepts it all."
+            ),
+            "{text}"
         );
     }
 }

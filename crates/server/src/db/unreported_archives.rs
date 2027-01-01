@@ -268,7 +268,9 @@ pub async fn list_repos(pool: &PgPool) -> Result<Vec<i64>, ApiError> {
 }
 
 /// Takes the noted archives `names` into account from now on, as when an
-/// admin accepted them or a late report accounts for them.
+/// admin accepted them or a late report accounts for them. When maintenance
+/// last looked stays as it is: a backup made between that look and now has not
+/// been seen, and would count as older than the last look.
 ///
 /// # Errors
 ///

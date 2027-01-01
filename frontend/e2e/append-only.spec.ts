@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { Page } from '@playwright/test'
-import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
+import { demoShell, demoSql } from './demoContainer'
+import { expect, loginAsAdmin, seededAgentId, seededIdByName, test } from './fixtures'
 
 /** The demo admin's, which `loginAsAdmin` signs in with. */
 const ADMIN_PASSWORD = 'admin'
@@ -303,6 +304,65 @@ test.describe('Append-only repositories', () => {
       .click()
     await expect(stopped).toContainText('media-store-01-masters-', { timeout: 120_000 })
     await expect(undone.getByRole('button', { name: 'Put back' })).toHaveCount(0)
+  })
+
+  // Stays behind the tests that use the archives of `vault-offsite` up: the
+  // accepted archive is kept.
+  test('an archive no backup run wrote stops maintenance until it is accepted', async ({
+    page,
+  }) => {
+    test.setTimeout(240_000)
+    await loginAsAdmin(page)
+    const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')
+    const created = await page.request.post('/api/schedules', {
+      data: {
+        name: `e2e made-up archive ${Date.now()}`,
+        agent_ids: [await seededAgentId(page, 'web-server-01')],
+        repo_id: vault,
+        cron_expression: '0 3 * * *',
+        enabled: false,
+        files_mode: 'own',
+        backup_sources: ['/etc'],
+        keep_daily: 7,
+      },
+    })
+    expect(created.ok()).toBe(true)
+    const { id } = (await created.json()) as { id: number }
+    try {
+      // Maintenance has looked at the repository before, and takes what is new
+      // since then for what it is: named like the schedule's, but no run's.
+      demoSql(
+        `UPDATE repo_maintenance SET archives_accepted_at = NOW() - interval '1 day'
+         WHERE repo_id = ${vault}`,
+      )
+      const archive = `web-server-01-s${id}-${new Date().toISOString().slice(0, 19)}`
+      demoShell(
+        'borg-ao',
+        `BORG_PASSPHRASE=demo-passphrase-123 borg create --lock-wait 60 \
+           /backup/vault/vault-offsite::${archive} /etc/ssh/ssh_config`,
+      )
+
+      await page.goto(`/repos/${vault}?tab=settings&section=append-only`)
+      const pane = page.locator('.settings-pane')
+      await pane.getByRole('button', { name: 'Run maintenance now' }).click()
+      const stopped = pane.getByRole('alert').filter({ hasText: 'Maintenance stopped' })
+      await expect(stopped).toContainText('no backup run wrote them', { timeout: 120_000 })
+      await expect(stopped).toContainText(archive)
+      // Nothing was deleted, so there is nothing to undo.
+      await expect(stopped.getByRole('button', { name: 'Undo deletes' })).toHaveCount(0)
+      await expect(pane.getByRole('button', { name: 'Run maintenance now' })).toBeDisabled()
+
+      await stopped.getByRole('button', { name: 'Accept and resume' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Accept and resume maintenance' })
+      await expect(dialog).toContainText('count as backups from now on')
+      await dialog.getByRole('button', { name: 'Accept and resume' }).click()
+
+      await expect(page.getByText('Maintenance resumed.')).toBeVisible()
+      await expect(stopped).toHaveCount(0)
+      await expect(pane.getByRole('button', { name: 'Run maintenance now' })).toBeEnabled()
+    } finally {
+      await page.request.delete(`/api/schedules/${id}`)
+    }
   })
 
   test('a repository that is not append-only offers to turn it on', async ({ page }) => {

@@ -283,6 +283,31 @@ async fn starting_over_keeps_what_was_noted(pool: PgPool) {
     assert_eq!(fx.look(&listed).await, Vec::<String>::new());
 }
 
+/// What an admin accepts was seen at the last look. Backups made since then
+/// were not, and may be older than the decision.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_backup_made_before_an_admin_decides_still_counts(pool: PgPool) {
+    let fx = Fixture::new(pool).await;
+    let first_look = ago(days(5));
+    assert_eq!(fx.look_at(&[], first_look).await, Vec::<String>::new());
+    let planted = fx.name("planted");
+    let listed = [(planted.as_str(), Some(ago(days(5))))];
+    assert_eq!(fx.look_at(&listed, ago(days(4))).await, [planted.as_str()]);
+
+    let (backup, started) = (fx.name("backup"), ago(days(3)));
+    fx.report(Some(&backup), started).await;
+    db::unreported_archives::accept_noted(&fx.pool, fx.repo_id, slice::from_ref(&planted))
+        .await
+        .unwrap();
+    let accepted_at = db::unreported_archives::accepted_at(&fx.pool, fx.repo_id).await;
+    let kept = accepted_at.unwrap().unwrap();
+    assert!(kept < ago(days(4)), "the time of a look, not of a decision");
+
+    let listed = [listed[0], (backup.as_str(), Some(started))];
+    assert_eq!(fx.look(&listed).await, Vec::<String>::new());
+}
+
 struct Admin<'a> {
     host: &'a RealHost,
     user: RequireAdmin,

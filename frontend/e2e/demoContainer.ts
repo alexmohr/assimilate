@@ -24,3 +24,8 @@ export function demoSql(sql: string): void {
     timeout: 10_000,
   })
 }
+
+/** Runs the shell command `line` as `user` in the demo server container. */
+export function demoShell(user: string, line: string): void {
+  execFileSync('docker', ['exec', demoContainer(), 'su', '-c', line, user], { timeout: 60_000 })
+}

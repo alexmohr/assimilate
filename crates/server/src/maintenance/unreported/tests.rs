@@ -150,8 +150,13 @@ async fn an_archive_counts_once_the_run_that_wrote_it_is_reported(pool: PgPool) 
     fx.report(Some(&new), day_ago).await;
     assert_eq!(fx.look(&listed).await, slice::from_ref(&planted));
 
-    // A deletion that is queued is as good as done, until it is taken back.
+    // A deletion that is due is as good as done, until it is taken back. While
+    // it waits, a prune would still count the archive.
     db::append_only::queue_deletion(&fx.pool, fx.repo_id, &planted, "admin", false)
+        .await
+        .unwrap();
+    assert_eq!(fx.look(&listed).await, slice::from_ref(&planted));
+    db::append_only::end_deletion_delay(&fx.pool, fx.repo_id, &planted)
         .await
         .unwrap();
     assert_eq!(fx.look(&listed).await, Vec::<String>::new());
@@ -370,8 +375,13 @@ async fn made_up_archives_do_not_have_real_ones_pruned(pool: PgPool) {
         assert_eq!(event, "archives_vanished");
         assert!(message.contains(&planted), "{message}");
 
-        // Queued for deletion, it is in nobody's way any more.
+        // It stays in the way until its deletion is due.
         db::append_only::queue_deletion(&fx.pool, fx.repo_id, &planted, "admin", false)
+            .await
+            .unwrap();
+        notices::sweep(&host.state).await;
+        assert_eq!(admin.stopped_for().await, Some(vec![planted.clone()]));
+        db::append_only::end_deletion_delay(&fx.pool, fx.repo_id, &planted)
             .await
             .unwrap();
         notices::sweep(&host.state).await;

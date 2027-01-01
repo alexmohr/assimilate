@@ -90,8 +90,9 @@ function undoStarted(): void {
         </p>
         <ArchiveNameList :names="unreported" />
         <p class="muted">
-          Delete the ones that are not yours from the archive list. Maintenance goes on once none is
-          left, or once the report of the backup that wrote them arrives.
+          Delete the ones that are not yours from the archive list, and select Delete now so that
+          they do not wait. Maintenance goes on once none is left, or once the report of the backup
+          that wrote them arrives.
         </p>
       </template>
       <p

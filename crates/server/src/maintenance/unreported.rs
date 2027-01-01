@@ -65,14 +65,15 @@ struct Sorted {
 }
 
 /// Sorts out `archives`. Those no prune would look at are in neither list,
-/// nor are those whose deletion is queued: they are on their way.
+/// nor are those whose deletion is due: a run deletes them before it prunes. One
+/// whose deletion still waits stays listed, so a prune would count it.
 async fn sort_out(
     pool: &PgPool,
     repo_id: i64,
     archives: impl IntoIterator<Item = UnreportedRow>,
 ) -> Result<Sorted, ApiError> {
     let writers = db::unreported_archives::list_writers(pool, repo_id).await?;
-    let leaving: HashSet<String> = db::append_only::list_pending_deletions(pool, repo_id)
+    let leaving: HashSet<String> = db::append_only::list_due_deletions(pool, repo_id)
         .await?
         .into_iter()
         .map(|pending| pending.archive_name)
@@ -177,7 +178,7 @@ pub async fn look(
 
 /// Looks again at the archives noted as unaccounted for: the report of a run
 /// may arrive late, as when its agent lost its connection, and an admin may
-/// have queued the deletion of others. Neither keeps maintenance from
+/// have had others deleted. Neither keeps maintenance from
 /// running.
 ///
 /// # Errors

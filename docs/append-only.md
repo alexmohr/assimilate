@@ -276,7 +276,7 @@ A stopped repository shows **Maintenance stopped** on its card and header. Its *
 
 - If the deletion was not intended, find out which host did it, then select **Undo deletes**. See [below](#undoing-deletes).
 - If it was intended, select **Accept and resume**. The records of those archives are removed and the schedule continues. An archive that was replaced under its name is then imported again as the archive that is there now, with its new id.
-- If an archive has no backup run, find out where it came from. [Delete](#deleting-archives) it if it is not yours: maintenance goes on by itself once every such archive is gone or queued for deletion, or once a late report accounts for it, for example from an agent that had lost its connection. If the archive is yours, such as one you made by hand under a schedule's name, select **Accept and resume**. It then counts as a backup of that schedule.
+- If an archive has no backup run, find out where it came from. [Delete](#deleting-archives) it if it is not yours, and select **Delete now...** so that it does not wait: a prune would count it for as long as it is listed. Maintenance goes on by itself once every such archive is gone or its deletion is due, or once a late report accounts for it, for example from an agent that had lost its connection. If the archive is yours, such as one you made by hand under a schedule's name, select **Accept and resume**. It then counts as a backup of that schedule.
 
 !!! warning
     **Accept and resume** is the point after which the data is only really gone: the next maintenance run or archive deletion writes with full access. Undo the deletes first if they were not intended.

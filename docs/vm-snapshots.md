@@ -203,7 +203,7 @@ The second stage stands on its own, for example after a wizard was closed before
 
 ### Restore with a command on the host
 
-An agent that does not run as root puts the files back, but does not build the domain, and neither does the [helper](host-policy.md#virtual-machines-without-root). Nor does a root agent whose [host policy](host-policy.md#restores-to-a-staging-folder) has `restore = "staging"`. A definition can give a machine any file or disk of the host, so an admin has to look at it. The wizard restores the files to `/var/lib/assimilate/restore` and then shows the command to run on the host:
+Only an agent on a Linux host builds the domain. An agent that does not run as root puts the files back, but does not build the domain, and neither does the [helper](host-policy.md#virtual-machines-without-root). Nor does a root agent whose [host policy](host-policy.md#restores-to-a-staging-folder) has `restore = "staging"`. A definition can give a machine any file or disk of the host, so an admin has to look at it. The wizard restores the files to `/var/lib/assimilate/restore` and then shows the command to run on the host:
 
 ```bash
 sudo assimilate-agent build-vm \

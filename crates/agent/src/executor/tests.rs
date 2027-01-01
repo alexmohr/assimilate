@@ -2689,6 +2689,11 @@ mod host_policy_limits {
         };
         assert_eq!(built, "build");
         assert_ne!(build_error, policy_refusal);
+        #[cfg(not(target_os = "linux"))]
+        assert!(
+            build_error.contains("only an agent on a Linux host"),
+            "{build_error}"
+        );
         let Some(AgentToServer::VmStageResult {
             request_id: staged,
             outcome,

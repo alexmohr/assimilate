@@ -385,7 +385,6 @@ async fn place(
 ) -> Result<(RuntimeClients, SourceCandidate), String> {
     let refused = |refusal: PolicyRefusal| refusal.to_string();
     rules.check_runtimes(runtimes).await.map_err(refused)?;
-    rules.check_restore(restore).await.map_err(refused)?;
     let (clients, source) = locate(runtimes, &restore.source).await?;
     let files = source.databases.as_deref().unwrap_or_default();
     // A file is written wherever it is named, so it has to be one the source
@@ -397,6 +396,9 @@ async fn place(
             restore.database, restore.source
         ));
     }
+    // Only now: it opens the file, and what it answers would tell about any
+    // other file of the host.
+    rules.check_restore(restore).await.map_err(refused)?;
     Ok((clients, source))
 }
 

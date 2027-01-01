@@ -175,11 +175,11 @@ mv /usr/local/bin/assimilate-agent.previous /usr/local/bin/assimilate-agent
 systemctl restart assimilate-agent
 ```
 
-On Linux, self-update replaces only the agent program. A host that uses the borg bundled with the agent keeps its bundled borg until its next deploy over SSH.
+On Linux, self-update replaces only the agent program. Borg is not part of it, nor of a deploy over SSH: update borg on the host.
 
 The agent downloads the build over HTTPS and trusts the public certificate authorities built into it, not the host's own. A server whose certificate comes from a private certificate authority cannot hand out updates this way; upgrade its hosts over SSH.
 
-Self-update needs Linux with systemd, or the [Windows service](#updates-on-windows). macOS and container agents are upgraded as before. A Linux host installed before signed updates has no updater: its first upgrade runs over SSH and installs the updater, and later upgrades need no credentials.
+Self-update needs Linux with systemd, or the [Windows service](#updates-on-windows). macOS and container agents are [upgraded on the host](agents.md#how-agent-upgrades-work). A Linux host installed before signed updates has no updater: its first upgrade runs over SSH and installs the updater, and later upgrades need no credentials.
 
 ### Updates on Windows
 

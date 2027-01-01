@@ -366,7 +366,7 @@ The same goes for an existing `agent.log`, and for one with a second hard link t
 
 Running `assimilate-agent.exe` without `service` starts the agent in the console instead, with `BORG_SERVER_URL`, `BORG_AGENT_TOKEN` and `BORG_SERVER_KEY` read from the environment as on Linux.
 
-On Windows the agent runs [hook commands](scheduling.md#pre-and-post-backup-commands) with `cmd.exe`. [VM snapshots](vm-snapshots.md) and [database dumps](database-dumps.md) need a Linux agent: a Windows agent fails a backup that asks for either, saying why. **Deploy agent** installs on Linux only; the installed service [upgrades from the web interface](windows.md#upgrade-the-agent). See [Windows Hosts](windows.md) for backing up files that are in use, and what a Windows backup leaves out.
+On Windows the agent runs [hook commands](scheduling.md#pre-and-post-backup-commands) with `cmd.exe`. [VM snapshots](vm-snapshots.md) need a Linux agent, and [database dumps](database-dumps.md) a Linux or macOS one: a Windows agent fails a backup that asks for either, saying why. **Deploy agent** installs on Linux only; the installed service [upgrades from the web interface](windows.md#upgrade-the-agent). See [Windows Hosts](windows.md) for backing up files that are in use, and what a Windows backup leaves out.
 
 ### macOS
 
@@ -400,7 +400,7 @@ macOS may ask for the grant again after you replace the agent with a newer one.
 
 #### What macOS agents don't do
 
-[VM snapshots](vm-snapshots.md) and [filesystem snapshots](filesystem-snapshots.md) need a Linux agent: a macOS agent fails a backup that asks for either, saying why. [Database dumps](database-dumps.md) work as long as the dump's client tools are installed; the daemon's `PATH` includes `/opt/homebrew/bin` and `/usr/local/bin`, so Homebrew's are found. **Deploy agent** installs on Linux only: install a macOS agent as above. [SSH agent forwarding](ssh-agent-forwarding.md) works as on Linux, through a temporary unix socket.
+[VM snapshots](vm-snapshots.md) and [filesystem snapshots](filesystem-snapshots.md) need a Linux agent: a macOS agent fails a backup that asks for either, saying why. [Mounting an archive](mounts.md) needs a Linux agent too. [Database dumps](database-dumps.md) work as long as the dump's client tools are installed; the daemon's `PATH` includes `/opt/homebrew/bin` and `/usr/local/bin`, so Homebrew's are found. **Deploy agent** installs on Linux only: install a macOS agent as above. [SSH agent forwarding](ssh-agent-forwarding.md) works as on Linux, through a temporary unix socket.
 
 ## Encrypted connection
 

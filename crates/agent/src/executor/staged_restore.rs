@@ -14,7 +14,6 @@
 
 use std::{
     collections::HashSet,
-    ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
 };
 
@@ -57,20 +56,42 @@ enum Escape {
 }
 
 /// The folders and links the items of an archive go through.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Places {
+    /// Whether `Link` and `link` may be the same file. Some volumes tell them
+    /// apart where others of that system do not, so a folder is looked up
+    /// under the name it has.
+    ignore_case: bool,
     /// What must not be a symbolic link: borg goes through it.
     passed: HashSet<PathBuf>,
+    /// The links, as [`Self::compared`] has them.
     links: HashSet<PathBuf>,
 }
 
 impl Places {
+    fn new(ignore_case: bool) -> Self {
+        Self {
+            ignore_case,
+            passed: HashSet::new(),
+            links: HashSet::new(),
+        }
+    }
+
+    /// `path` the way paths are compared here.
+    fn compared(&self, path: &Path) -> PathBuf {
+        if self.ignore_case {
+            path.to_string_lossy().to_lowercase().into()
+        } else {
+            path.to_owned()
+        }
+    }
+
     fn add(&mut self, item: &ListedItem) -> Result<(), Escape> {
         let path = inside(&item.path)?;
         self.pass(path.parent());
         match item.kind {
             ItemKind::SymbolicLink => {
-                self.links.insert(path);
+                self.links.insert(self.compared(&path));
             }
             ItemKind::Other if item.source.is_empty() => {}
             ItemKind::Other => self.pass(Some(&inside(&item.source)?)),
@@ -90,7 +111,8 @@ impl Places {
 
     /// Whether everything stays below `dir`.
     async fn check(&self, dir: &Path) -> Result<(), Escape> {
-        if let Some(link) = self.links.iter().find(|link| self.passed.contains(*link)) {
+        let is_link = |folder: &&PathBuf| self.links.contains(&self.compared(folder));
+        if let Some(link) = self.passed.iter().find(is_link) {
             return Err(Escape::LinkInArchive(link.clone()));
         }
         // `dir` itself, which is the empty path here, is resolved already.
@@ -112,26 +134,13 @@ fn inside(path: &str) -> Result<PathBuf, Escape> {
         .components()
         .filter(|component| *component != Component::CurDir)
         .map(|component| match component {
-            // On macOS and Windows, `Link` and `link` are the same file.
-            Component::Normal(name) => Ok(compared(
-                name,
-                cfg!(any(target_os = "macos", target_os = "windows")),
-            )),
+            Component::Normal(name) => Ok(name),
             Component::Prefix(_)
             | Component::RootDir
             | Component::CurDir
             | Component::ParentDir => Err(Escape::Outside(path.to_owned())),
         })
         .collect()
-}
-
-/// `name` the way names are compared here.
-fn compared(name: &OsStr, ignore_case: bool) -> OsString {
-    if ignore_case {
-        name.to_string_lossy().to_lowercase().into()
-    } else {
-        name.to_owned()
-    }
 }
 
 /// Whether extracting `patterns` of an archive in `dir` leaves everything
@@ -164,7 +173,7 @@ pub(super) async fn check(
         patterns,
         format: LIST_FORMAT,
     };
-    let mut places = Places::default();
+    let mut places = Places::new(cfg!(any(target_os = "macos", target_os = "windows")));
     items
         .for_each(borg, env, |item: ListedItem| {
             places.add(&item).map_err(refused)
@@ -186,7 +195,11 @@ mod tests {
     }
 
     async fn check_all(items: &[ListedItem], dir: &Path) -> Result<(), Escape> {
-        let mut places = Places::default();
+        check_with(false, items, dir).await
+    }
+
+    async fn check_with(ignore_case: bool, items: &[ListedItem], dir: &Path) -> Result<(), Escape> {
+        let mut places = Places::new(ignore_case);
         items.iter().try_for_each(|item| places.add(item))?;
         places.check(dir).await
     }
@@ -245,10 +258,34 @@ mod tests {
         assert_eq!(check_all(&[again], dir.path()).await, Ok(()));
     }
 
-    #[test]
-    fn case_only_counts_where_the_filesystem_minds_it() {
-        assert_eq!(compared(OsStr::new("Link"), true), "link");
-        assert_eq!(compared(OsStr::new("Link"), false), "Link");
+    #[tokio::test]
+    async fn case_only_counts_where_the_filesystem_minds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let items = [
+            item(ItemKind::SymbolicLink, "Link", "/etc"),
+            item(ItemKind::Other, "link/cron.d/job", ""),
+        ];
+
+        assert_eq!(check_with(false, &items, dir.path()).await, Ok(()));
+        assert_eq!(
+            check_with(true, &items, dir.path()).await,
+            Err(Escape::LinkInArchive("link".into()))
+        );
+    }
+
+    /// A volume of a system that ignores case may still mind it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_in_the_destination_is_found_under_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::symlink("/etc", dir.path().join("Link"))
+            .await
+            .unwrap();
+        let below = item(ItemKind::Other, "Link/cron.d/job", "");
+        assert_eq!(
+            check_with(true, &[below], dir.path()).await,
+            Err(Escape::LinkInDestination("Link".into()))
+        );
     }
 
     #[test]

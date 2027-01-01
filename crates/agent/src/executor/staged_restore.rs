@@ -58,9 +58,7 @@ enum Escape {
 /// The folders and links the items of an archive go through.
 #[derive(Debug)]
 struct Places {
-    /// Whether `Link` and `link` may be the same file. Some volumes tell them
-    /// apart where others of that system do not, so a folder is looked up
-    /// under the name it has.
+    /// Whether `Link` and `link` are the same file, see [`ignores_case`].
     ignore_case: bool,
     /// What must not be a symbolic link: borg goes through it.
     passed: HashSet<PathBuf>,
@@ -143,6 +141,16 @@ fn inside(path: &str) -> Result<PathBuf, Escape> {
         .collect()
 }
 
+/// Whether `Link` and `link` are the same file in `dir`. That is up to the
+/// volume, not the system: a Linux host may have an NTFS or SMB one there.
+async fn ignores_case(dir: &Path) -> std::io::Result<bool> {
+    let at = dir.to_owned();
+    let create = move || tempfile::Builder::new().prefix("Case-").tempfile_in(at);
+    let probe = tokio::task::spawn_blocking(create).await??;
+    let name = probe.path().file_name().unwrap_or_default();
+    tokio::fs::try_exists(dir.join(name.to_string_lossy().to_lowercase())).await
+}
+
 /// Whether extracting `patterns` of an archive in `dir` leaves everything
 /// outside `dir` alone. A link above one of the patterns is not in the list,
 /// but borg does not extract it either. Only a host with a staging directory asks: elsewhere
@@ -173,7 +181,10 @@ pub(super) async fn check(
         patterns,
         format: LIST_FORMAT,
     };
-    let mut places = Places::new(cfg!(any(target_os = "macos", target_os = "windows")));
+    let ignore_case = ignores_case(dir)
+        .await
+        .map_err(|e| format!("cannot write to {}: {e}", dir.display()))?;
+    let mut places = Places::new(ignore_case);
     items
         .for_each(borg, env, |item: ListedItem| {
             places.add(&item).map_err(refused)
@@ -273,7 +284,30 @@ mod tests {
         );
     }
 
-    /// A volume of a system that ignores case may still mind it.
+    #[tokio::test]
+    async fn the_volume_is_asked_whether_case_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let ignored = ignores_case(dir.path()).await.unwrap();
+        let mut left = tokio::fs::read_dir(dir.path()).await.unwrap();
+        assert!(left.next_entry().await.unwrap().is_none());
+
+        tokio::fs::write(dir.path().join("File"), "").await.unwrap();
+        let found = tokio::fs::try_exists(dir.path().join("file")).await;
+        assert_eq!(ignored, found.unwrap());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_restored_into_a_folder_that_cannot_be_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let rules = RestoreRules::Staging(dir.path().to_owned());
+        let borg = Borg::with_extra_env("no-borg-is-run".into(), Vec::new());
+        let refused = check(&rules, &gone, ("a", &[]), &borg, &[]).await;
+        let problem = refused.unwrap_err();
+        assert!(problem.starts_with("cannot write to "), "{problem}");
+    }
+
+    /// A folder is looked up under the name it has, however names compare.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_link_in_the_destination_is_found_under_its_own_name() {

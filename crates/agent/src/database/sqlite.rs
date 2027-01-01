@@ -243,6 +243,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_restore_over_the_original_loads_the_dump_with_the_same_arguments() {
+        let [safe, bail, cmd, config] = LOAD_ARGS;
+        let load = format!("\"$program\" {safe} {bail} {cmd} \"{config}\" \"$scratch\"\n");
+        assert!(RESTORE_SCRIPT.contains(&load), "{RESTORE_SCRIPT}");
+    }
+
     #[cfg(unix)]
     mod against_sqlite3 {
         //! Runs the scripts with the real `sqlite3`, which CI installs.

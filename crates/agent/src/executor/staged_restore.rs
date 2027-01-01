@@ -112,8 +112,11 @@ fn inside(path: &str) -> Result<PathBuf, Escape> {
         .components()
         .filter(|component| *component != Component::CurDir)
         .map(|component| match component {
-            // On macOS, `Link` and `link` are the same file.
-            Component::Normal(name) => Ok(compared(name, cfg!(target_os = "macos"))),
+            // On macOS and Windows, `Link` and `link` are the same file.
+            Component::Normal(name) => Ok(compared(
+                name,
+                cfg!(any(target_os = "macos", target_os = "windows")),
+            )),
             Component::Prefix(_)
             | Component::RootDir
             | Component::CurDir

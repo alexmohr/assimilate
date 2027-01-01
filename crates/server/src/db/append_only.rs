@@ -7,7 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use shared::{append_only::MaintenanceOutcome, prune::Retention, time::Timestamp};
+use shared::{
+    append_only::{
+        DEFAULT_DELETION_DELAY_DAYS, MaintenanceOutcome, MaintenanceRunKind, PendingDeletionState,
+    },
+    prune::Retention,
+    time::Timestamp,
+};
 use sqlx::PgPool;
 
 use crate::{
@@ -62,6 +68,8 @@ pub struct MaintenanceRow {
     pub cron_expression: String,
     /// Whether to check the repository before writing.
     pub check_before_prune: bool,
+    /// How many days a deletion waits before it is carried out.
+    pub deletion_delay_days: i32,
     /// When maintenance runs next.
     pub next_run_at: Option<Timestamp>,
     /// When maintenance last ran.
@@ -75,6 +83,8 @@ pub struct MaintenanceRow {
 pub struct MaintenanceRunRow {
     /// Run ID.
     pub id: i64,
+    /// What it set out to do.
+    pub kind: MaintenanceRunKind,
     /// When it started.
     pub started_at: Timestamp,
     /// When it ended.
@@ -89,7 +99,7 @@ pub struct MaintenanceRunRow {
     pub detail: Option<String>,
 }
 
-/// An archive deletion waiting for maintenance.
+/// An archive deletion that has not been carried out yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingDeletionRow {
     /// Archive name.
@@ -100,6 +110,24 @@ pub struct PendingDeletionRow {
     pub requested_by: Option<String>,
     /// Whether the archive is deleted even if borg cannot read its metadata.
     pub forced: bool,
+    /// When it may be carried out.
+    pub due_at: Timestamp,
+    /// Why it was left waiting, if a run could not carry it out.
+    pub waiting_reason: Option<String>,
+}
+
+impl PendingDeletionRow {
+    /// Where the deletion stands at `now`.
+    #[must_use]
+    pub fn state(&self, now: Timestamp) -> PendingDeletionState {
+        if self.waiting_reason.is_some() {
+            PendingDeletionState::LeftWaiting
+        } else if self.due_at > now {
+            PendingDeletionState::Scheduled
+        } else {
+            PendingDeletionState::Deleting
+        }
+    }
 }
 
 /// Whether the repository's login (host and SSH user) is append-only.
@@ -409,7 +437,8 @@ pub async fn get_maintenance(
 ) -> Result<Option<MaintenanceRow>, ApiError> {
     sqlx::query_as!(
         MaintenanceRow,
-        "SELECT repo_id, cron_expression, check_before_prune, next_run_at, last_run_at, stopped_at
+        "SELECT repo_id, cron_expression, check_before_prune, deletion_delay_days, next_run_at,
+                last_run_at, stopped_at
          FROM repo_maintenance WHERE repo_id = $1",
         repo_id,
     )
@@ -515,6 +544,23 @@ pub async fn set_snapshot_login(
     result.map(drop).map_err(ApiError::Database)
 }
 
+/// Sets how many days a deletion requested from now on waits.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn set_deletion_delay(pool: &PgPool, repo_id: i64, days: i32) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE repo_maintenance SET deletion_delay_days = $2 WHERE repo_id = $1",
+        repo_id,
+        days,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
 /// Repositories whose maintenance is due: append-only, not stopped, and past
 /// their next run.
 ///
@@ -527,7 +573,8 @@ pub async fn list_due_maintenance(
 ) -> Result<Vec<MaintenanceRow>, ApiError> {
     sqlx::query_as!(
         MaintenanceRow,
-        "SELECT m.repo_id, m.cron_expression, m.check_before_prune, m.next_run_at,
+        "SELECT m.repo_id, m.cron_expression, m.check_before_prune, m.deletion_delay_days, \
+         m.next_run_at,
                 m.last_run_at, m.stopped_at
          FROM repo_maintenance m
          JOIN repos r ON r.id = m.repo_id
@@ -584,10 +631,16 @@ pub async fn finish_maintenance(
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the query fails.
-pub async fn start_run(pool: &PgPool, repo_id: i64) -> Result<i64, ApiError> {
+pub async fn start_run(
+    pool: &PgPool,
+    repo_id: i64,
+    kind: MaintenanceRunKind,
+) -> Result<i64, ApiError> {
     sqlx::query_scalar!(
-        "INSERT INTO repo_maintenance_runs (repo_id, outcome) VALUES ($1, 'failed') RETURNING id",
+        "INSERT INTO repo_maintenance_runs (repo_id, kind, outcome) VALUES ($1, $2, 'failed')
+         RETURNING id",
         repo_id,
+        kind.as_ref(),
     )
     .fetch_one(pool)
     .await
@@ -624,21 +677,26 @@ pub async fn finish_run(
     Ok(())
 }
 
-/// The latest maintenance runs of a repository, newest first.
+/// The latest maintenance runs of a repository, newest first: `limit` of each
+/// kind, so many deletions do not push the full runs out of the history.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Database`] if the query fails or a stored outcome is
-/// not one the server knows.
+/// Returns [`ApiError::Database`] if the query fails and
+/// [`ApiError::Internal`] if a stored kind or outcome is not one the server
+/// knows.
 pub async fn list_recent_runs(
     pool: &PgPool,
     repo_id: i64,
     limit: i64,
 ) -> Result<Vec<MaintenanceRunRow>, ApiError> {
     let rows = sqlx::query!(
-        "SELECT id, started_at, finished_at, outcome, archives_removed, bytes_freed, detail
-         FROM repo_maintenance_runs WHERE repo_id = $1
-         ORDER BY started_at DESC, id DESC LIMIT $2",
+        "SELECT id, kind, started_at, finished_at, outcome, archives_removed, bytes_freed, detail
+         FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY started_at DESC, id DESC)
+                      AS nth
+               FROM repo_maintenance_runs WHERE repo_id = $1) runs
+         WHERE nth <= $2
+         ORDER BY started_at DESC, id DESC",
         repo_id,
         limit,
     )
@@ -647,14 +705,20 @@ pub async fn list_recent_runs(
     .map_err(ApiError::Database)?;
     rows.into_iter()
         .map(|row| {
-            let outcome = row.outcome.parse().map_err(|_| {
-                ApiError::Internal(format!(
-                    "maintenance run {} has the unknown outcome {:?}",
-                    row.id, row.outcome
-                ))
-            })?;
+            let unknown = |what: &str| {
+                ApiError::Internal(format!("maintenance run {} has the unknown {what}", row.id))
+            };
+            let outcome = row
+                .outcome
+                .parse()
+                .map_err(|_| unknown(&format!("outcome {:?}", row.outcome)))?;
+            let kind = row
+                .kind
+                .parse()
+                .map_err(|_| unknown(&format!("kind {:?}", row.kind)))?;
             Ok(MaintenanceRunRow {
                 id: row.id,
+                kind,
                 started_at: row.started_at,
                 finished_at: row.finished_at,
                 outcome,
@@ -757,12 +821,13 @@ pub async fn reconcile_disappeared(
     let mut tx = pool.begin().await.map_err(ApiError::Database)?;
     // Read inside the transaction that writes, so the queue it goes by is as
     // close to the marks as it can be.
-    let queued: HashSet<String> = list_pending_deletions(&mut *tx, repo_id)
+    // An archive whose deletion is not due yet was not deleted by Assimilate.
+    let due: HashSet<String> = list_due_deletions(&mut *tx, repo_id)
         .await?
         .into_iter()
         .map(|pending| pending.archive_name)
         .collect();
-    let unexplained = disappeared.clone().unexplained_by(&queued).names();
+    let unexplained = disappeared.clone().unexplained_by(&due).names();
     if !unexplained.is_empty() {
         mark_vanished(&mut *tx, repo_id, &unexplained).await?;
         stop_maintenance(&mut *tx, repo_id).await?;
@@ -877,10 +942,10 @@ pub async fn clear_archive_borg_ids(pool: &PgPool, repo_id: i64) -> Result<(), A
     Ok(())
 }
 
-/// Queues an archive deletion for the next maintenance run. Queuing twice is
-/// the same as once, except that a forced deletion replaces an ordinary one
-/// still waiting, which would fail again; an ordinary one never undoes a
-/// forced one.
+/// Queues the deletion of an archive and returns when it is due: after the
+/// repository's waiting time. Asking again tries one that was left waiting
+/// again, but never moves the time it is due. A forced deletion makes one
+/// already queued forced.
 ///
 /// # Errors
 ///
@@ -891,22 +956,128 @@ pub async fn queue_deletion(
     archive_name: &str,
     requested_by: &str,
     forced: bool,
-) -> Result<(), ApiError> {
-    sqlx::query!(
-        "INSERT INTO repo_pending_deletions (repo_id, archive_name, requested_by, forced)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (repo_id, archive_name) DO UPDATE
-             SET forced = TRUE, requested_by = EXCLUDED.requested_by
-             WHERE EXCLUDED.forced AND NOT repo_pending_deletions.forced",
+) -> Result<Timestamp, ApiError> {
+    sqlx::query_scalar!(
+        r#"INSERT INTO repo_pending_deletions
+               (repo_id, archive_name, requested_by, forced, due_at)
+           VALUES ($1, $2, $3, $4, NOW() + make_interval(days => COALESCE(
+               (SELECT deletion_delay_days FROM repo_maintenance WHERE repo_id = $1), $5)))
+           ON CONFLICT (repo_id, archive_name) DO UPDATE
+               SET forced = repo_pending_deletions.forced OR EXCLUDED.forced,
+                   requested_by = CASE
+                       WHEN EXCLUDED.forced AND NOT repo_pending_deletions.forced
+                       THEN EXCLUDED.requested_by
+                       ELSE repo_pending_deletions.requested_by END,
+                   started_at = NULL,
+                   waiting_reason = NULL
+           RETURNING due_at AS "due_at: Timestamp""#,
         repo_id,
         archive_name,
         requested_by,
         forced,
+        DEFAULT_DELETION_DELAY_DAYS,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Ends the waiting time of a queued deletion. Returns whether the archive was
+/// queued.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn end_deletion_delay(
+    pool: &PgPool,
+    repo_id: i64,
+    archive_name: &str,
+) -> Result<bool, ApiError> {
+    let result = sqlx::query!(
+        "UPDATE repo_pending_deletions
+         SET due_at = LEAST(due_at, NOW()), started_at = NULL, waiting_reason = NULL
+         WHERE repo_id = $1 AND archive_name = $2",
+        repo_id,
+        archive_name,
     )
     .execute(pool)
     .await
     .map_err(ApiError::Database)?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
+}
+
+/// Repositories with a deletion that is due and that no run has taken on yet.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn list_repos_with_due_deletions(pool: &PgPool) -> Result<Vec<i64>, ApiError> {
+    sqlx::query_scalar!(
+        "SELECT DISTINCT repo_id FROM repo_pending_deletions
+         WHERE due_at <= NOW() AND started_at IS NULL AND waiting_reason IS NULL
+         ORDER BY repo_id"
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Hands the repository's due deletions to a run, so that no second one is
+/// started for them. Returns how many there were.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn claim_due_deletions(pool: &PgPool, repo_id: i64) -> Result<u64, ApiError> {
+    let result = sqlx::query!(
+        "UPDATE repo_pending_deletions SET started_at = NOW()
+         WHERE repo_id = $1 AND due_at <= NOW() AND started_at IS NULL AND waiting_reason IS NULL",
+        repo_id,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(result.rows_affected())
+}
+
+/// Gives back the deletions handed to a run that the end of the server
+/// interrupted. Returns how many there were.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn unclaim_deletions(pool: &PgPool) -> Result<u64, ApiError> {
+    let result = sqlx::query!(
+        "UPDATE repo_pending_deletions SET started_at = NULL
+         WHERE started_at IS NOT NULL AND waiting_reason IS NULL"
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(result.rows_affected())
+}
+
+/// Takes an archive off the deletion queue while its waiting time is not over.
+/// No run can have taken it on by then. Returns whether it did.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn cancel_scheduled_deletion(
+    pool: &PgPool,
+    repo_id: i64,
+    archive_name: &str,
+) -> Result<bool, ApiError> {
+    let result = sqlx::query!(
+        "DELETE FROM repo_pending_deletions
+         WHERE repo_id = $1 AND archive_name = $2 AND due_at > NOW()",
+        repo_id,
+        archive_name,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Takes an archive off the deletion queue. Returns whether it was queued.
@@ -930,7 +1101,77 @@ pub async fn cancel_deletion(
     Ok(result.rows_affected() > 0)
 }
 
-/// The deletions waiting for maintenance, oldest first.
+/// Marks every due deletion of the repository as being carried out, and
+/// returns when: one that is due later is not this run's to account for.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn start_deletions(pool: &PgPool, repo_id: i64) -> Result<Timestamp, ApiError> {
+    sqlx::query_scalar!(
+        r#"WITH trying AS (
+               UPDATE repo_pending_deletions SET started_at = NOW(), waiting_reason = NULL
+               WHERE repo_id = $1 AND due_at <= NOW()
+           )
+           SELECT NOW() AS "now!: Timestamp""#,
+        repo_id,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// Records why the deletion of one archive is left waiting.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn leave_deletion_waiting(
+    pool: &PgPool,
+    repo_id: i64,
+    archive_name: &str,
+    reason: &str,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "UPDATE repo_pending_deletions SET waiting_reason = $3
+         WHERE repo_id = $1 AND archive_name = $2",
+        repo_id,
+        archive_name,
+        reason,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// Records why the repository's due deletions are left waiting: those that were
+/// due at `due_by`, or now if none is given, and have no reason yet. Returns how
+/// many there were.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn leave_deletions_waiting(
+    pool: &PgPool,
+    repo_id: i64,
+    due_by: Option<Timestamp>,
+    reason: &str,
+) -> Result<u64, ApiError> {
+    let result = sqlx::query!(
+        "UPDATE repo_pending_deletions SET waiting_reason = $3
+         WHERE repo_id = $1 AND waiting_reason IS NULL AND due_at <= COALESCE($2, NOW())",
+        repo_id,
+        due_by as Option<Timestamp>,
+        reason,
+    )
+    .execute(pool)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(result.rows_affected())
+}
+
+/// The deletions not carried out yet, oldest first.
 ///
 /// # Errors
 ///
@@ -941,8 +1182,31 @@ pub async fn list_pending_deletions(
 ) -> Result<Vec<PendingDeletionRow>, ApiError> {
     sqlx::query_as!(
         PendingDeletionRow,
-        "SELECT archive_name, requested_at, requested_by, forced FROM repo_pending_deletions
+        "SELECT archive_name, requested_at, requested_by, forced, due_at, waiting_reason
+         FROM repo_pending_deletions
          WHERE repo_id = $1 ORDER BY requested_at, archive_name",
+        repo_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::Database)
+}
+
+/// The deletions whose waiting time is over, oldest first. Only these may be
+/// carried out, and only these account for an archive that is gone.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the query fails.
+pub async fn list_due_deletions(
+    pool: impl sqlx::PgExecutor<'_>,
+    repo_id: i64,
+) -> Result<Vec<PendingDeletionRow>, ApiError> {
+    sqlx::query_as!(
+        PendingDeletionRow,
+        "SELECT archive_name, requested_at, requested_by, forced, due_at, waiting_reason
+         FROM repo_pending_deletions
+         WHERE repo_id = $1 AND due_at <= NOW() ORDER BY requested_at, archive_name",
         repo_id,
     )
     .fetch_all(pool)

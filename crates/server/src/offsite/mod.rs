@@ -49,7 +49,7 @@ use crate::{
     },
     error::ApiError,
     maintenance,
-    notifications::{self, EventType, NotificationError, net},
+    notifications::{EventType, NotificationError, net},
     ssh::SshError,
 };
 
@@ -147,7 +147,8 @@ async fn finish(state: &AppState, repo_id: i64, actor: &str, result: Result<Copi
         Err(e) => {
             tracing::error!(repo_id, error = %e, "offsite copy failed");
             let error = e.to_string();
-            notify(state, repo_id, EventType::OffsiteCopyFailed, &error).await;
+            maintenance::send_repo_alert(state, repo_id, EventType::OffsiteCopyFailed, &error)
+                .await;
             db::offsite::record_failure(&state.pool, repo_id, e.outcome(), &error).await
         }
     };
@@ -301,26 +302,7 @@ async fn notify_behind(state: &AppState, behind: Vec<BehindCopy>, what: &str) {
             "{what} is more than {} hours behind: {last}",
             copy.max_lag_hours
         );
-        notify(state, copy.repo_id, EventType::OffsiteCopyBehind, &message).await;
-    }
-}
-
-async fn notify(state: &AppState, repo_id: i64, event_type: EventType, message: &str) {
-    let repo_name = db::get_repo_by_id(&state.pool, repo_id)
-        .await
-        .map(|repo| repo.name)
-        .unwrap_or_default();
-    // Without a host: no agent is involved, and with one the notification
-    // would link to that host instead of the repository.
-    let event = maintenance::repo_alert(
-        event_type,
-        (repo_id, repo_name),
-        String::new(),
-        message.to_owned(),
-    );
-    if let Err(e) =
-        notifications::dispatch(&state.notification_service, event, &state.task_registry).await
-    {
-        tracing::error!(repo_id, error = %e, "failed to report an offsite copy");
+        maintenance::send_repo_alert(state, copy.repo_id, EventType::OffsiteCopyBehind, &message)
+            .await;
     }
 }

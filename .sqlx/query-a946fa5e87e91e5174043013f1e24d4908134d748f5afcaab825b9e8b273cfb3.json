@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT repo_id FROM repo_pending_deletions\n         WHERE due_at <= NOW() AND started_at IS NULL AND waiting_reason IS NULL\n         ORDER BY repo_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "repo_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a946fa5e87e91e5174043013f1e24d4908134d748f5afcaab825b9e8b273cfb3"
+}

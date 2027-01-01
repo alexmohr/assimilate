@@ -181,6 +181,8 @@ describe('systemEventTone', () => {
 describe('auditActionTone', () => {
   it.each<[AuditEvent['action'], string]>([
     ['delete_archive', 'danger'],
+    ['delete_archive_now', 'danger'],
+    ['set_deletion_delay', 'warning'],
     ['restore_files', 'warning'],
     ['restore_database', 'warning'],
     ['key_import', 'warning'],

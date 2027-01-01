@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT repo_id, cron_expression, check_before_prune, next_run_at, last_run_at, stopped_at\n         FROM repo_maintenance WHERE repo_id = $1",
+  "query": "SELECT m.repo_id, m.cron_expression, m.check_before_prune, m.deletion_delay_days, m.next_run_at,\n                m.last_run_at, m.stopped_at\n         FROM repo_maintenance m\n         JOIN repos r ON r.id = m.repo_id\n         JOIN append_only_logins l\n           ON l.repo_host_id = r.repo_host_id AND l.ssh_user = r.ssh_user\n         WHERE m.stopped_at IS NULL AND m.next_run_at IS NOT NULL AND m.next_run_at <= $1\n         ORDER BY m.next_run_at",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "deletion_delay_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "deletion_delay_days"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "next_run_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "last_run_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "stopped_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -72,10 +83,11 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Timestamptz"
       ]
     },
     "nullable": [
+      false,
       false,
       false,
       false,
@@ -84,5 +96,5 @@
       true
     ]
   },
-  "hash": "e6e9819f56a6c5fad1538329772a5a7d2dffe9cd7798eadac929e3152c79c9e0"
+  "hash": "eb554cb8f4a295d243a2ecf9e0578c62699e391663551641d54aab6d3366a406"
 }

@@ -35,6 +35,8 @@ Each action records a fixed set of details. Every entry made for a signed-in use
 | Action | Resource | Details |
 |--------|----------|---------|
 | `delete_archive` | `repo` | `archive`: the deleted archive. `forced` is `true` if it was a [forced delete](archives.md#force-deleting-a-damaged-archive). [Deleting an agent's archives with the agent](agents.md#deleting-archives-removing-imported-agents) records one entry for each archive. If the agent doing the work never answers, every archive it was asked to delete is recorded with `unconfirmed` set to `true`, and the entry is marked **Unconfirmed**: the agent may have deleted the archive, may still delete it, or may never have started |
+| `delete_archive_now` | `repo` | `archive`: the archive of an [append-only repository](append-only.md#deleting-archives) whose waiting time an administrator ended |
+| `set_deletion_delay` | `repo` | The days deleted archives are kept for, `before` and `after` the change |
 | `download_files` | `repo` | `archive`, the downloaded `paths` inside it and their `path_count` |
 | `export_archive` | `repo` | the exported `archive`, and the directory `path` inside it the export was limited to, if any |
 | `read_live_file` | `agent` | The `hostname` a file was read from as it is now, for a [file history](archives.md#file-history), and its `path`. Never the file's contents |

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 
 vi.mock('../api/appendOnly', () => ({
+  deleteArchiveNow: vi.fn(),
   keepArchive: vi.fn(),
   planUndoDeletes: vi.fn(),
   putBackUndoneDeletes: vi.fn(),
@@ -30,8 +31,9 @@ import {
 } from '../api/appendOnly'
 import { useToast } from '../composables/useToast'
 import { renderWithPlugins } from '../test-utils'
-import { appendOnlyStatusFixture } from '../test-utils/appendOnlyFixtures'
+import { appendOnlyStatusFixture, pendingDeletionFixture } from '../test-utils/appendOnlyFixtures'
 import { dialogButton, findButton } from '../test-utils/dom'
+import { useSystemModeStore } from '../stores/systemMode'
 import RepoMaintenancePanel from './RepoMaintenancePanel.vue'
 import type { AppendOnlyStatusResponse } from '../types/generated'
 
@@ -46,6 +48,7 @@ const STOPPED = appendOnlyStatusFixture({
     cron_expression: '30 4 * * 0',
     check_before_prune: true,
     snapshot: null,
+    deletion_delay_days: 7,
     next_run_at: null,
     last_run_at: '2026-10-19T04:30:00Z',
     stopped: {
@@ -107,6 +110,8 @@ describe('RepoMaintenancePanel', () => {
     expect(updateMaintenance).toHaveBeenCalledWith(7, {
       cron_expression: '0 3 * * *',
       check_before_prune: false,
+      deletion_delay_days: 7,
+      current_password: null,
     })
     expect(wrapper.emitted('status')).toEqual([[next]])
   })
@@ -197,6 +202,77 @@ describe('RepoMaintenancePanel', () => {
     expect(wrapper.emitted('changed')).toHaveLength(1)
   })
 
+  describe('how long deleted archives are kept', () => {
+    const DAYS = '#deletion-delay-days'
+    const PASSWORD = '#deletion-delay-password'
+
+    function saved(): unknown {
+      return vi.mocked(updateMaintenance).mock.calls[0]?.[1]
+    }
+
+    beforeEach(() => {
+      vi.mocked(updateMaintenance).mockResolvedValue(appendOnlyStatusFixture())
+    })
+
+    it('can be made longer without a password', async () => {
+      const wrapper = mount()
+      await wrapper.find(DAYS).setValue('30')
+      expect(wrapper.find(PASSWORD).exists()).toBe(false)
+      await findButton(wrapper, /Save schedule/).trigger('click')
+      await flushPromises()
+
+      expect(saved()).toMatchObject({ deletion_delay_days: 30, current_password: null })
+    })
+
+    it('takes the password to be made shorter', async () => {
+      const wrapper = mount()
+      await wrapper.find(DAYS).setValue('0')
+      const save = findButton(wrapper, /Save schedule/)
+      expect(save.attributes('disabled')).toBeDefined()
+
+      await wrapper.find(PASSWORD).setValue('secret')
+      await save.trigger('click')
+      await flushPromises()
+
+      expect(saved()).toMatchObject({ deletion_delay_days: 0, current_password: 'secret' })
+      expect((wrapper.find(PASSWORD).element as HTMLInputElement).value).toBe('')
+    })
+
+    it('asks for no password in the desktop app', async () => {
+      const wrapper = mount()
+      useSystemModeStore().mode = 'desktop'
+      await wrapper.find(DAYS).setValue('1')
+      expect(wrapper.find(PASSWORD).exists()).toBe(false)
+    })
+
+    it.each(['', '-1', '91', '1.5'])('refuses %j days', async (days) => {
+      const wrapper = mount()
+      await wrapper.find(DAYS).setValue(days)
+      expect(findButton(wrapper, /Save schedule/).attributes('disabled')).toBeDefined()
+    })
+
+    it('is explained behind its help hint', async () => {
+      const wrapper = mount()
+      await wrapper.find('[aria-label="Help: keeping deleted archives"]').trigger('click')
+      expect(wrapper.find('.help-hint-pop').text()).toContain('0 deletes right away')
+    })
+
+    it('opens the dialog to delete a waiting archive now', async () => {
+      const wrapper = mount(
+        appendOnlyStatusFixture({ pending_deletions: [pendingDeletionFixture()] }),
+      )
+      await wrapper.find('[aria-label="Delete old now"]').trigger('click')
+      const dialog = wrapper.findComponent({ name: 'DeleteArchiveNowDialog' })
+      expect(dialog.props()).toMatchObject({ repoId: 7, archiveName: 'old' })
+
+      dialog.vm.$emit('started')
+      dialog.vm.$emit('close')
+      await flushPromises()
+      expect(wrapper.emitted('changed')).toHaveLength(1)
+      expect(dialog.props('archiveName')).toBeNull()
+    })
+  })
+
   describe('when maintenance stopped', () => {
     it('names the archives that vanished and blocks a manual run', () => {
       const wrapper = mount(STOPPED)
@@ -244,15 +320,7 @@ describe('RepoMaintenancePanel', () => {
 
   it('keeps a queued archive through the pending deletions table', async () => {
     const status = appendOnlyStatusFixture({
-      pending_deletions: [
-        {
-          archive_name: 'photos-import-test',
-          reason: 'manual',
-          requested_by: 'admin',
-          requested_at: '2026-10-25T10:00:00Z',
-          forced: false,
-        },
-      ],
+      pending_deletions: [pendingDeletionFixture({ archive_name: 'photos-import-test' })],
     })
     const wrapper = mount(status)
     await wrapper.find('tbody button').trigger('click')
@@ -282,15 +350,7 @@ describe('RepoMaintenancePanel', () => {
     vi.mocked(keepArchive).mockRejectedValue(new Error('gone already'))
     const wrapper = mount(
       appendOnlyStatusFixture({
-        pending_deletions: [
-          {
-            archive_name: 'photos-import-test',
-            reason: 'manual',
-            requested_by: 'admin',
-            requested_at: '2026-10-25T10:00:00Z',
-            forced: false,
-          },
-        ],
+        pending_deletions: [pendingDeletionFixture({ archive_name: 'photos-import-test' })],
       }),
     )
     await wrapper.find('tbody button').trigger('click')

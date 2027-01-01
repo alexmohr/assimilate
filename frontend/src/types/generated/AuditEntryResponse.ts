@@ -93,6 +93,28 @@ export type AuditEntryResponse =
     | { "action": "put_back_undone_deletes"; "details": Record<symbol, never> }
     | { "action": "remove_undone_deletes"; "details": Record<symbol, never> }
     | {
+      "action": "delete_archive_now";
+      "details": {
+        /**
+         * The archive.
+         */
+        archive: string;
+      };
+    }
+    | {
+      "action": "set_deletion_delay";
+      "details": {
+        /**
+         * The days before.
+         */
+        before: number;
+        /**
+         * The days from now on.
+         */
+        after: number;
+      };
+    }
+    | {
       "action": "download_files";
       "details": {
         /**

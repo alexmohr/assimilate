@@ -9,6 +9,7 @@ import {
   getArchiveIndexStatus,
   listRepoArchives,
 } from '../api/archives'
+import type { DeletionOutcome } from './useArchiveDeletion'
 import { extractError } from '../utils/error'
 import { formatBytes, formatDate } from '../utils/format'
 import { normalizeIndexStatus, type ArchiveIndexStatus } from '../utils/archiveIndexStatus'
@@ -96,8 +97,11 @@ interface UseArchiveBrowserReturn {
  * a resolved promise means "queued", not "gone". The archive leaves the list
  * when an `ArchiveDeleted` event confirms it.
  */
-export async function requestArchiveDelete(repoId: number, archiveName: string): Promise<boolean> {
-  return wasQueued(await deleteArchiveRequest(repoId, archiveName))
+export async function requestArchiveDelete(
+  repoId: number,
+  archiveName: string,
+): Promise<DeletionOutcome> {
+  return deletionOutcome(await deleteArchiveRequest(repoId, archiveName))
 }
 
 /**
@@ -107,15 +111,15 @@ export async function requestArchiveDelete(repoId: number, archiveName: string):
 export async function requestArchiveForceDelete(
   repoId: number,
   archiveName: string,
-): Promise<boolean> {
-  return wasQueued(await forceDeleteArchiveRequest(repoId, archiveName))
+): Promise<DeletionOutcome> {
+  return deletionOutcome(await forceDeleteArchiveRequest(repoId, archiveName))
 }
 
-function wasQueued(response: DeleteArchiveResponse): boolean {
+function deletionOutcome(response: DeleteArchiveResponse): DeletionOutcome {
   if (!response.success) {
     throw new Error('Archive delete failed')
   }
-  return response.queued
+  return { queued: response.queued, dueAt: response.due_at }
 }
 
 export function useArchiveBrowser(repoId: Ref<number>): UseArchiveBrowserReturn {

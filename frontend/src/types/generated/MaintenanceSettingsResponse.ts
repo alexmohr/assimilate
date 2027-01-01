@@ -20,6 +20,11 @@ export type MaintenanceSettingsResponse = {
    */
   snapshot: SnapshotLogin | null;
   /**
+   * How many days an archive somebody deletes is kept before it is really
+   * deleted; `0` deletes it right away.
+   */
+  deletion_delay_days: number;
+  /**
    * When maintenance runs next, or `None` while it is stopped.
    */
   next_run_at: string | null;

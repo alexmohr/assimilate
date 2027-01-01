@@ -55,8 +55,10 @@ const props = withDefaults(
     error?: string | null
     /** Archives whose borg delete is already queued, by `archiveKey`. */
     deletingKeys?: readonly string[]
-    /** Archives waiting for their append-only repository's maintenance, by `archiveKey`. */
+    /** Archives whose deletion is queued but not carried out yet, by `archiveKey`. */
     queuedKeys?: readonly string[]
+    /** When the scheduled ones among them are deleted, by `archiveKey`. */
+    dueDates?: Readonly<Record<string, string>>
     /** Replaces the toolbar and rows, for a caller that filters the list to one archive. */
     hideControls?: boolean
     /** Whether the search offers to look for files across the archives. */
@@ -71,6 +73,7 @@ const props = withDefaults(
     error: null,
     deletingKeys: () => [],
     queuedKeys: () => [],
+    dueDates: () => ({}),
     hideControls: false,
     fileSearch: false,
     refreshable: false,
@@ -382,6 +385,7 @@ defineExpose({ reset, unmatchedCount, unmatchedHostnames })
               :clock="RECENT_PERIODS.has(group.key)"
               :deleting="isDeleting(archive)"
               :queued="isQueued(archive)"
+              :due-at="dueDates[archiveKey(archive)] ?? null"
               @select="select(archive)"
             />
           </template>
@@ -437,6 +441,7 @@ defineExpose({ reset, unmatchedCount, unmatchedHostnames })
                 :repo-name="showRepo ? archive.repo_name : null"
                 :deleting="isDeleting(archive)"
                 :queued="isQueued(archive)"
+                :due-at="dueDates[archiveKey(archive)] ?? null"
                 @select="select(archive)"
               />
             </template>
@@ -453,6 +458,7 @@ defineExpose({ reset, unmatchedCount, unmatchedHostnames })
             :repo-name="showRepo ? archive.repo_name : null"
             :deleting="isDeleting(archive)"
             :queued="isQueued(archive)"
+            :due-at="dueDates[archiveKey(archive)] ?? null"
             @select="select(archive)"
           />
         </template>

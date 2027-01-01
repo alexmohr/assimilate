@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM repo_pending_deletions\n         WHERE repo_id = $1 AND archive_name = $2 AND due_at > NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b4002ec4246f46a7db90d8a21af8d7f7d861ecc41be8724138049dae6ce7c587"
+}

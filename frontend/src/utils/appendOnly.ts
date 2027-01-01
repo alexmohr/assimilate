@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
+import { formatDate } from './format'
 import type { BadgeTone } from './badge'
-import type { MaintenanceOutcome, MaintenanceRunResponse, UndoState } from '../types/generated'
+import type {
+  MaintenanceOutcome,
+  MaintenanceRunKind,
+  MaintenanceRunResponse,
+  UndoState,
+} from '../types/generated'
 
 // A record keyed by every outcome, so a variant added on the server and missing
 // here is a compile error instead of an outcome that quietly fails the narrow.
@@ -62,6 +68,29 @@ export function undoStateBadge(state: UndoState): OutcomeBadge {
       return { label: 'Failed', tone: 'danger' }
     case 'put_back':
       return { label: 'Put back', tone: 'neutral' }
+  }
+}
+
+/** The most days a deleted archive can be kept, as the server allows. */
+export const MAX_DELETION_DELAY_DAYS = 90
+
+/** Said of an archive whose deletion is scheduled. */
+export function deletionDateText(dueAt: string): string {
+  return `Will be deleted on ${formatDate(dueAt)}`
+}
+
+/** Said of an archive on the deletion queue; `dueAt` is null once that is over. */
+export function queuedDeletionText(dueAt: string | null): string {
+  return dueAt === null ? 'Removed at next maintenance' : deletionDateText(dueAt)
+}
+
+/** What a run did: everything, or only the deletions somebody asked for. */
+export function maintenanceRunLabel(kind: MaintenanceRunKind): string {
+  switch (kind) {
+    case 'full':
+      return 'Maintenance'
+    case 'deletion':
+      return 'Deletion only'
   }
 }
 

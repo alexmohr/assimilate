@@ -44,6 +44,67 @@ pub enum MaintenanceOutcome {
     Failed,
 }
 
+/// What a maintenance run set out to do.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TS,
+    utoipa::ToSchema,
+    strum_macros::Display,
+    strum_macros::EnumString,
+    strum_macros::AsRefStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[ts(export)]
+pub enum MaintenanceRunKind {
+    /// Everything: the check, the queued deletions, the retention and a
+    /// compact.
+    Full,
+    /// Only the deletions users asked for and a compact, started by a deletion
+    /// rather than the schedule. Nothing was checked or pruned.
+    Deletion,
+}
+
+/// Where a deletion that has not been carried out yet stands.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TS,
+    utoipa::ToSchema,
+    strum_macros::Display,
+    strum_macros::EnumString,
+    strum_macros::AsRefStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[ts(export)]
+pub enum PendingDeletionState {
+    /// Its waiting time is not over yet.
+    Scheduled,
+    /// Its waiting time is over, and the server is carrying it out.
+    Deleting,
+    /// It could not be carried out and waits for the next run.
+    LeftWaiting,
+}
+
+/// How many days a deletion on an append-only repository waits unless an admin
+/// set something else.
+pub const DEFAULT_DELETION_DELAY_DAYS: i32 = 7;
+
+/// The longest waiting time that can be set, in days.
+pub const MAX_DELETION_DELAY_DAYS: i32 = 90;
+
 /// Which key a deletion request came from.
 #[derive(
     Debug,
@@ -234,6 +295,8 @@ pub struct MaintenanceRunResponse {
     #[ts(type = "number")]
     /// Run ID.
     pub id: i64,
+    /// Whether the run did everything or only carried out deletions.
+    pub kind: MaintenanceRunKind,
     /// When the run started.
     pub started_at: Timestamp,
     /// When the run ended, if it has.
@@ -291,6 +354,9 @@ pub struct MaintenanceSettingsResponse {
     /// The login asked for a storage snapshot before anything is written, or
     /// `None` if none is taken.
     pub snapshot: Option<SnapshotLogin>,
+    /// How many days an archive somebody deletes is kept before it is really
+    /// deleted; `0` deletes it right away.
+    pub deletion_delay_days: i32,
     /// When maintenance runs next, or `None` while it is stopped.
     pub next_run_at: Option<Timestamp>,
     /// When maintenance last ran.
@@ -299,7 +365,7 @@ pub struct MaintenanceSettingsResponse {
     pub stopped: Option<MaintenanceStoppedResponse>,
 }
 
-/// An archive deletion waiting for the next maintenance run.
+/// An archive deletion that has not been carried out yet.
 #[derive(Debug, Clone, Serialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 pub struct PendingDeletionResponse {
@@ -314,6 +380,12 @@ pub struct PendingDeletionResponse {
     pub requested_at: Timestamp,
     /// Whether the archive is deleted even if borg cannot read its metadata.
     pub forced: bool,
+    /// When it is carried out at the earliest.
+    pub due_at: Timestamp,
+    /// Where it stands.
+    pub state: PendingDeletionState,
+    /// Why it was left waiting, in the state `left_waiting`.
+    pub waiting_reason: Option<String>,
 }
 
 /// Why setting append-only up, or taking it away, did not work.
@@ -336,7 +408,7 @@ pub struct RepoAppendOnlyResponse {
     /// archives that vanished.
     pub maintenance_stopped: bool,
     #[ts(type = "number")]
-    /// Archive deletions waiting for the next maintenance run.
+    /// Archive deletions that have not been carried out yet.
     pub pending_deletion_count: i64,
 }
 
@@ -361,9 +433,9 @@ pub struct AppendOnlyStatusResponse {
     pub maintenance_key: Option<AppendOnlyKeyResponse>,
     /// The maintenance schedule. `None` while append-only is off.
     pub maintenance: Option<MaintenanceSettingsResponse>,
-    /// Deletions waiting for the next maintenance run.
+    /// Deletions that have not been carried out yet.
     pub pending_deletions: Vec<PendingDeletionResponse>,
-    /// The most recent maintenance runs, newest first.
+    /// The most recent runs of each kind, newest first.
     pub recent_runs: Vec<MaintenanceRunResponse>,
     /// The latest undo of deletes, if there was one.
     pub undo: Option<UndoRunResponse>,
@@ -400,14 +472,45 @@ pub struct SetCertificatesRequest {
 }
 
 /// Changes the maintenance schedule.
-#[derive(Debug, Clone, Deserialize, TS, utoipa::ToSchema)]
+#[derive(Clone, Deserialize, TS, utoipa::ToSchema)]
 #[ts(export)]
 pub struct UpdateMaintenanceRequest {
     /// Cron expression, in the server's timezone.
     pub cron_expression: String,
     /// Whether to check the repository before anything is written.
     pub check_before_prune: bool,
+    /// How many days an archive somebody deletes from now on is kept before it
+    /// is really deleted, from 0 (right away) to 90. `None` leaves it as it is.
+    pub deletion_delay_days: Option<i32>,
+    /// The signed-in admin's own password. Only needed to shorten
+    /// `deletion_delay_days`, so that a stolen session alone cannot.
+    pub current_password: Option<String>,
 }
+
+crate::redacted_debug!(
+    struct UpdateMaintenanceRequest {
+        cron_expression,
+        check_before_prune,
+        deletion_delay_days,
+        current_password: _,
+    }
+);
+
+/// Ends the waiting time of an archive's deletion.
+#[derive(Clone, Deserialize, TS, utoipa::ToSchema)]
+#[ts(export)]
+pub struct DeleteArchiveNowRequest {
+    /// The signed-in admin's own password, so that a stolen session alone
+    /// cannot delete an archive for good. Not needed in the desktop app, which
+    /// signs in with a password nobody knows.
+    pub current_password: Option<String>,
+}
+
+crate::redacted_debug!(
+    struct DeleteArchiveNowRequest {
+        current_password: _,
+    }
+);
 
 /// The one-time SSH password is a secret: it is never shown, not even in a
 /// debug print of the request that carries it.
@@ -451,7 +554,21 @@ mod tests {
         let reapply = ReapplyAppendOnlyRequest {
             password: Some("hunter2".to_owned()),
         };
-        for printed in [format!("{set:?}"), format!("{reapply:?}")] {
+        let maintenance = UpdateMaintenanceRequest {
+            cron_expression: "30 4 * * 0".to_owned(),
+            check_before_prune: true,
+            deletion_delay_days: Some(1),
+            current_password: Some("hunter2".to_owned()),
+        };
+        let now = DeleteArchiveNowRequest {
+            current_password: Some("hunter2".to_owned()),
+        };
+        for printed in [
+            format!("{set:?}"),
+            format!("{reapply:?}"),
+            format!("{maintenance:?}"),
+            format!("{now:?}"),
+        ] {
             assert!(!printed.contains("hunter2"), "{printed}");
             assert!(printed.contains("[REDACTED]"), "{printed}");
         }

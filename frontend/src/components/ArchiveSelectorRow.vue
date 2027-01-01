@@ -6,6 +6,7 @@ SPDX-FileCopyrightText: 2026 Alexander Mohr
 <script setup lang="ts">
 import { computed } from 'vue'
 import BrowserRow from './BrowserRow.vue'
+import { queuedDeletionText } from '../utils/appendOnly'
 import { formatBytes, formatClock, formatDate, formatDay } from '../utils/format'
 import { resolveArchiveHost } from '../utils/archiveHost'
 import type { ArchiveEntryResponse as ArchiveEntry } from '../types/generated'
@@ -25,8 +26,10 @@ const props = withDefaults(
     selected: boolean
     /** A borg delete is already queued for this archive. */
     deleting?: boolean
-    /** Waiting for its append-only repository's next maintenance run. */
+    /** Its deletion is queued but not carried out yet. */
     queued?: boolean
+    /** When it is deleted, while the deletion's waiting time is not over. */
+    dueAt?: string | null
     /**
      * Whether to name the host: a list of one machine's archives - an agent's
      * Backups tab - would repeat the same name on every row.
@@ -40,7 +43,7 @@ const props = withDefaults(
      */
     clock?: boolean
   }>(),
-  { deleting: false, queued: false, showHost: false, repoName: null, clock: false },
+  { deleting: false, queued: false, dueAt: null, showHost: false, repoName: null, clock: false },
 )
 
 defineEmits<{ select: [] }>()
@@ -100,7 +103,7 @@ const time = computed(() =>
       <span
         v-if="queued"
         class="archive-row-queued"
-        >Removed at next maintenance</span
+        >{{ queuedDeletionText(dueAt) }}</span
       >
     </template>
   </BrowserRow>

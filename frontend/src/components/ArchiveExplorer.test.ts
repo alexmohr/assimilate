@@ -29,6 +29,8 @@ vi.mock('./ArchiveFileBrowser.vue', () => ({
       'isAdmin',
       'deleting',
       'queued',
+      'dueAt',
+      'waitingReason',
       'keeping',
       'pathQueryKey',
       'routeArchiveName',
@@ -291,7 +293,7 @@ describe('ArchiveExplorer', () => {
   })
 
   it('force deletes only once that is ticked, saying what it leaves behind', async () => {
-    mockRequestArchiveForceDelete.mockResolvedValue(false)
+    mockRequestArchiveForceDelete.mockResolvedValue({ queued: false, dueAt: null })
     const wrapper = explorer({ selected: ARCHIVE })
     await requestDelete(wrapper)
 
@@ -589,8 +591,16 @@ describe('ArchiveExplorer', () => {
     })
   })
   describe('in an append-only repository', () => {
+    const STOPPED = { stopped: { since: '2026-01-01T00:00:00Z', vanished_archives: ['gone'] } }
     const QUEUED_STATUS = {
-      pending_deletions: [{ archive_name: ARCHIVE.name }],
+      maintenance: STOPPED,
+      pending_deletions: [
+        {
+          archive_name: ARCHIVE.name,
+          state: 'left_waiting',
+          waiting_reason: 'maintenance is stopped',
+        },
+      ],
     }
 
     beforeEach(() => {
@@ -598,8 +608,106 @@ describe('ArchiveExplorer', () => {
       mockKeep.mockResolvedValue(undefined)
     })
 
-    it('words the confirmation as a queued deletion and keeps the archive listed', async () => {
+    it('deletes like on any other repository, and shows it until the server is done', async () => {
       mockStatus.mockResolvedValue({ pending_deletions: [] })
+      mockRequestArchiveDelete.mockResolvedValue({ queued: false, dueAt: null })
+      const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
+      await flushPromises()
+
+      await requestDelete(wrapper)
+      expect(document.body.querySelector('.modal-dialog')?.textContent).toContain(
+        'cannot be recovered',
+      )
+      // The server has it on its queue from here on, and says so to any screen.
+      mockStatus.mockResolvedValue({
+        pending_deletions: [
+          { archive_name: ARCHIVE.name, state: 'deleting', waiting_reason: null },
+        ],
+      })
+      confirmButton()?.click()
+      await flushPromises()
+      expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('deletion started'))
+      expect(rowFor(wrapper, ARCHIVE.name).text()).toContain('Deleting')
+
+      const reopened = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
+      await flushPromises()
+      expect(rowFor(reopened, ARCHIVE.name).text()).toContain('Deleting')
+      expect(rowFor(reopened, ARCHIVE.name).text()).not.toContain('Removed at next maintenance')
+      const browser = reopened.findComponent({ name: 'ArchiveFileBrowser' })
+      expect(browser.props('deleting')).toBe(true)
+      expect(browser.props('queued')).toBe(false)
+    })
+
+    it('keeps a deleted archive for the days the repository says', async () => {
+      const due = '2026-01-08T00:00:00Z'
+      mockStatus.mockResolvedValue({
+        maintenance: { stopped: null, deletion_delay_days: 7 },
+        pending_deletions: [],
+      })
+      mockRequestArchiveDelete.mockResolvedValue({ queued: true, dueAt: due })
+      const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
+      await flushPromises()
+
+      await requestDelete(wrapper)
+      const text = document.body.querySelector('.modal-dialog')?.textContent ?? ''
+      expect(text).toContain('7 more days')
+      expect(text).not.toContain('Permanently')
+      confirmButton()?.click()
+      await flushPromises()
+
+      expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('Will be deleted on'))
+      expect(rowFor(wrapper, ARCHIVE.name).text()).toContain('Will be deleted on')
+      const browser = wrapper.findComponent({ name: 'ArchiveFileBrowser' })
+      expect(browser.props('queued')).toBe(true)
+      expect(browser.props('dueAt')).toBe(due)
+    })
+
+    it('does not call a deletion permanent before it knows, and then says what happens', async () => {
+      let answer: (status: unknown) => void = () => {}
+      mockStatus.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
+      await requestDelete(wrapper)
+      const text = () => document.body.querySelector('.modal-dialog')?.textContent ?? ''
+      expect(text()).toContain('If this repository keeps deleted archives for some days')
+      expect(text()).not.toContain('Permanently')
+
+      answer({ maintenance: { stopped: null, deletion_delay_days: 7 }, pending_deletions: [] })
+      await flushPromises()
+      expect(text()).toContain('7 more days')
+      expect(text()).not.toContain('If this repository')
+    })
+
+    it('says one day as one', async () => {
+      mockStatus.mockResolvedValue({
+        maintenance: { stopped: null, deletion_delay_days: 1 },
+        pending_deletions: [],
+      })
+      const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
+      await flushPromises()
+      await requestDelete(wrapper)
+      expect(document.body.querySelector('.modal-dialog')?.textContent).toContain('1 more day,')
+    })
+
+    it('opens the dialog to delete a queued archive now, and refreshes after it', async () => {
+      const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
+      await flushPromises()
+      const dialog = wrapper.findComponent({ name: 'DeleteArchiveNowDialog' })
+      expect(dialog.props('archiveName')).toBeNull()
+
+      wrapper.findComponent({ name: 'ArchiveFileBrowser' }).vm.$emit('delete-now', ARCHIVE)
+      await flushPromises()
+      expect(dialog.props()).toMatchObject({ repoId: REPO_ID, archiveName: ARCHIVE.name })
+
+      mockStatus.mockClear()
+      dialog.vm.$emit('started')
+      dialog.vm.$emit('close')
+      await flushPromises()
+      expect(mockStatus).toHaveBeenCalled()
+      expect(dialog.props('archiveName')).toBeNull()
+    })
+
+    it('words the confirmation as a queued deletion while maintenance is stopped', async () => {
+      mockStatus.mockResolvedValue({ maintenance: STOPPED, pending_deletions: [] })
       const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
       await flushPromises()
 
@@ -620,8 +728,8 @@ describe('ArchiveExplorer', () => {
     })
 
     it('queues a forced deletion as one', async () => {
-      mockStatus.mockResolvedValue({ pending_deletions: [] })
-      mockRequestArchiveForceDelete.mockResolvedValue(true)
+      mockStatus.mockResolvedValue({ maintenance: STOPPED, pending_deletions: [] })
+      mockRequestArchiveForceDelete.mockResolvedValue({ queued: true, dueAt: null })
       const wrapper = explorer({ appendOnlyRepoIds: [REPO_ID], selected: ARCHIVE })
       await flushPromises()
 
@@ -643,6 +751,7 @@ describe('ArchiveExplorer', () => {
       // The open archive is told it is queued, so its menu offers Keep, not Delete.
       const browser = wrapper.findComponent({ name: 'ArchiveFileBrowser' })
       expect(browser.props('queued')).toBe(true)
+      expect(browser.props('waitingReason')).toBe('maintenance is stopped')
 
       mockStatus.mockResolvedValue({ pending_deletions: [] })
       browser.vm.$emit('keep-archive', ARCHIVE)

@@ -586,8 +586,13 @@ describe('useArchiveBrowser', () => {
   })
 
   it('requestArchiveForceDelete says whether the deletion was only queued', async () => {
-    vi.mocked(apiClient.delete).mockResolvedValue({ data: { success: true, queued: true } })
-    await expect(requestArchiveForceDelete(5, ARCHIVE.name)).resolves.toBe(true)
+    vi.mocked(apiClient.delete).mockResolvedValue({
+      data: { success: true, queued: true, due_at: null },
+    })
+    await expect(requestArchiveForceDelete(5, ARCHIVE.name)).resolves.toEqual({
+      queued: true,
+      dueAt: null,
+    })
 
     vi.mocked(apiClient.delete).mockResolvedValue({ data: { success: false, queued: false } })
     await expect(requestArchiveForceDelete(5, ARCHIVE.name)).rejects.toThrow(

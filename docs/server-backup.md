@@ -92,7 +92,7 @@ The same things cost every host whose repositories have a passphrase the points 
 
 ## Recover the server
 
-You need the recovery kit, its passphrase and access to the repository host. The recovery fills an empty database only, so it cannot overwrite a server that is in use. Use the same server version as the lost one, or a newer one.
+You need the recovery kit, its passphrase and access to the repository host. The recovery fills an empty database only, so it cannot overwrite a server that is in use. Use the same server version as the lost one, or a newer one; for a backup from before version 0.1.1010, see [Upgrading an older server](getting-started.md#upgrading-an-older-server).
 
 Give the new server the old one's address: agents look for it there.
 

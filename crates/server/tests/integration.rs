@@ -1349,7 +1349,7 @@ async fn clean_tables(pool: &PgPool) {
 /// does locally, reproduced it every time.
 ///
 /// Only `retention_days` and `session_idle_timeout_minutes` are seeded by
-/// migrations (`0001_schema.sql` and `20260707163000_account_security.sql`), so
+/// migrations (`0001_baseline.sql`), so
 /// clearing the table and re-inserting those two reproduces a fresh database
 /// exactly.
 #[cfg(test)]

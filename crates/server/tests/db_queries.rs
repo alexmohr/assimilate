@@ -28,16 +28,10 @@ use shared::{
     restore_test::RestoreTestStatus,
     server_backup::ServerBackupOutcome,
     time::Timestamp,
-    types::{
-        AcknowledgedFilter, IndexStatus, QuotaAction, ScheduleFilesMode, ScheduleWakeOverride,
-        SystemEventType,
-    },
+    types::{AcknowledgedFilter, IndexStatus, QuotaAction, ScheduleWakeOverride, SystemEventType},
     vm::{DiscoveredVm, VmSelectionMode, VmSnapshotConfig, VmSnapshotMode, VmState},
 };
 use sqlx::{PgPool, Row};
-
-/// The table sqlx records applied migrations in.
-const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
 
 #[sqlx::test(migrations = "./migrations")]
 async fn agent_insert_and_get(pool: PgPool) {
@@ -311,135 +305,6 @@ async fn merging_an_agent_moves_its_pending_relocations(pool: PgPool) {
         .unwrap();
 
     assert_eq!(relocation_pending_agents(&pool, repo.id).await, [target.id]);
-}
-
-/// The migration to agent IDs keeps every same-named agent that backs up into
-/// the repository waiting, and drops names no such agent has.
-#[sqlx::test(migrations = "./migrations")]
-async fn the_relocation_pending_migration_resolves_hostnames(pool: PgPool) {
-    let (here, elsewhere) = same_named_agents(&pool, "twin-host").await;
-    db::insert_agent(
-        &pool,
-        "twin-host",
-        None,
-        "hash",
-        None,
-        Some("unused.example"),
-    )
-    .await
-    .unwrap();
-    let repo = create_test_repo(&pool).await;
-    create_test_schedule_for(&pool, here.id, repo.id, "twin-one").await;
-    create_test_schedule_for(&pool, here.id, repo.id, "twin-one-again").await;
-    create_test_schedule_for(&pool, elsewhere.id, repo.id, "twin-two").await;
-
-    // In one transaction, as sqlx runs a migration.
-    let mut tx = pool.begin().await.unwrap();
-    for step in [
-        "DROP TABLE repo_relocation_pending_hosts",
-        include_str!("../migrations/20260620100000_repo_relocation_pending_hosts.sql"),
-    ] {
-        sqlx::raw_sql(step).execute(&mut *tx).await.unwrap();
-    }
-    sqlx::query(
-        "INSERT INTO repo_relocation_pending_hosts (repo_id, hostname) VALUES ($1, 'twin-host'), \
-         ($1, 'long-gone')",
-    )
-    .bind(repo.id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261224079200_relocation_pending_by_agent.sql"
-    ))
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    assert_eq!(
-        relocation_pending_agents(&pool, repo.id).await,
-        [here.id, elsewhere.id]
-    );
-}
-
-/// What agents are running while the server is upgraded stays on record, so
-/// the relay goes on signing its logins; what is over does not.
-#[sqlx::test(migrations = "./migrations")]
-async fn the_repo_jobs_migration_takes_over_what_is_running(pool: PgPool) {
-    let (agent, repo, _schedule) = create_test_schedule(&pool).await;
-    sqlx::query!(
-        "INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, status, run_id) \
-         VALUES ($1, $2, now(), now(), 'started', 'running'), ($1, $2, now() - interval '1 hour', \
-         now(), 'pending', 'queued'), ($1, $2, now() - interval '2 hours', now(), 'success', \
-         'done')",
-        agent.id,
-        repo.id
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query!(
-        "INSERT INTO restore_runs (id, agent_id, repo_id, archive_name, paths, target_path, \
-         status, requested_by) SELECT gen_random_uuid(), $1, $2, 'nightly', '{}', '/restore', \
-         status, 'admin' FROM unnest(ARRAY['running', 'pending', 'success']) AS status",
-        agent.id,
-        repo.id
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let check = db::insert_schedule(
-        &pool,
-        repo.id,
-        &ScheduleParams {
-            schedule_type: shared::types::ScheduleType::Check,
-            ..test_schedule_params("running-check")
-        },
-        None,
-    )
-    .await
-    .unwrap();
-    sqlx::query!(
-        "INSERT INTO open_check_runs (run_id, agent_id, repo_id, schedule_id, automatic, \
-         requested_at, sent_at) VALUES ('sent', $1, $2, $3, true, now(), now()), ('waiting', $1, \
-         $2, $3, false, now(), NULL)",
-        agent.id,
-        repo.id,
-        check.id,
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    for step in [
-        "DROP TABLE repo_jobs",
-        include_str!("../migrations/20261229140000_repo_jobs.sql"),
-    ] {
-        sqlx::raw_sql(step).execute(&pool).await.unwrap();
-    }
-
-    let jobs = sqlx::query!(
-        "SELECT kind, request_id FROM repo_jobs WHERE agent_id = $1 AND repo_id = $2 ORDER BY id",
-        agent.id,
-        repo.id
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    let backups: std::collections::BTreeSet<_> = jobs
-        .iter()
-        .filter(|job| job.kind == "backup")
-        .filter_map(|job| job.request_id.as_deref())
-        .collect();
-    assert_eq!(
-        backups.into_iter().collect::<Vec<_>>(),
-        ["queued", "running"]
-    );
-    let restores = jobs.iter().filter(|job| job.kind == "restore").count();
-    let checks = jobs.iter().filter(|job| job.kind == "check").count();
-    assert_eq!((restores, checks, jobs.len()), (1, 1, 4));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -5513,9 +5378,9 @@ async fn backup_reports_status_check_constraint_rejects_invalid_status(pool: PgP
     let (agent, repo, schedule) = create_test_schedule(&pool).await;
 
     // backup_reports.status is now guarded by a CHECK constraint (see
-    // 20260813120000_enum_check_constraints.sql), mirroring
-    // shared::types::BackupStatus. An arbitrary status must be rejected at
-    // the DB layer instead of being silently accepted.
+    // 0001_baseline.sql), mirroring shared::types::BackupStatus. An arbitrary
+    // status must be rejected at the DB layer instead of being silently
+    // accepted.
     let result = sqlx::query!(
         r#"INSERT INTO backup_reports
            (agent_id, repo_id, schedule_id, started_at, finished_at, status, matched)
@@ -14878,6 +14743,18 @@ async fn deleting_an_archive_gcs_only_its_orphaned_directory_paths(pool: PgPool)
     assert_eq!(survivors.len(), 1);
 }
 
+/// The index's files refer to its folders without a cascade, so the archives
+/// have to go first. In which order the database would delete the two depends
+/// on which foreign key was created first, which a restored dump changes.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_repository_with_an_archive_index_can_be_deleted(pool: PgPool) {
+    let repo = repo_with_one_indexed_archive(&pool).await;
+
+    db::delete_repo(&pool, repo.id).await.unwrap();
+
+    assert_eq!(index_dir_paths(&pool, repo.id).await, Vec::<String>::new());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_all_repo_archive_data_clears_the_content_index(pool: PgPool) {
     let repo = repo_with_two_archives_sharing_a_dir(&pool).await;
@@ -16445,172 +16322,6 @@ async fn repo_catch_up_candidates_group_under_their_host(pool: PgPool) {
     );
 }
 
-/// The schema migration that introduced repository hosts.
-#[cfg(test)]
-const REPO_HOSTS_MIGRATION: i64 = 20_260_926_120_000;
-
-/// A connection to a database migrated up to, but not including, the
-/// repository hosts migration, to write data from before it.
-#[cfg(test)]
-async fn migrated_to_just_before_repo_hosts(
-    pool: &PgPool,
-) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
-    use sqlx::migrate::Migrate;
-
-    let mut conn = pool.acquire().await.unwrap();
-    conn.ensure_migrations_table(MIGRATIONS_TABLE)
-        .await
-        .unwrap();
-    for migration in sqlx::migrate!("./migrations")
-        .iter()
-        .filter(|m| m.version < REPO_HOSTS_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-    conn
-}
-
-/// Runs the repository hosts migration and every one after it.
-#[cfg(test)]
-async fn finish_migrating_from_repo_hosts(mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>) {
-    use sqlx::migrate::Migrate;
-
-    for migration in sqlx::migrate!("./migrations")
-        .iter()
-        .filter(|m| m.version >= REPO_HOSTS_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-}
-
-/// Checks and verifies used to leave backup reports that nothing settled. The
-/// migration removes those, and keeps every report that can be a real backup:
-/// one of a backup schedule, one whose schedule is gone, and the backup an
-/// agent ran in place of a check when it reconnected.
-#[sqlx::test(migrations = false)]
-async fn the_open_checks_migration_removes_only_reports_of_checks(pool: PgPool) {
-    use sqlx::migrate::Migrate;
-
-    const MIGRATION: i64 = 20_261_227_100_900;
-    let mut conn = pool.acquire().await.unwrap();
-    conn.ensure_migrations_table(MIGRATIONS_TABLE)
-        .await
-        .unwrap();
-    let migrator = sqlx::migrate!("./migrations");
-    let (before, after): (Vec<_>, Vec<_>) = migrator
-        .iter()
-        .filter(|m| m.migration_type.is_up_migration())
-        .partition(|m| m.version < MIGRATION);
-    for migration in before {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-    let agent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO agents (hostname, agent_token_hash) VALUES ('web-1', 'hash') RETURNING id",
-    )
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap();
-    let repo = create_test_repo(&pool).await;
-    let mut schedule_ids = Vec::new();
-    for schedule_type in ["backup", "check", "verify"] {
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO schedules (name, repo_id, cron_expression, schedule_type) VALUES ($1, \
-             $2, '0 3 * * *', $1) RETURNING id",
-        )
-        .bind(schedule_type)
-        .bind(repo.id)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        schedule_ids.push(Some(id));
-    }
-    let [backup, check, verify] = schedule_ids.try_into().unwrap();
-    let offline = "Agent 'web-1' did not reconnect; backup abandoned";
-    let rows = [
-        ("kept: a backup", backup, "pending", None, None, false),
-        ("kept: schedule gone", None, "pending", None, None, false),
-        (
-            "kept: ran as a backup",
-            check,
-            "failed",
-            Some("borg create"),
-            Some(offline),
-            false,
-        ),
-        (
-            "kept: borg's own error",
-            check,
-            "failed",
-            None,
-            Some("disk full"),
-            false,
-        ),
-        ("kept: running", check, "started", None, None, false),
-        ("kept: succeeded", check, "success", None, None, false),
-        ("check pending", check, "pending", None, None, false),
-        ("verify pending", verify, "pending", None, None, false),
-        ("check cancelled", check, "cancelled", None, None, false),
-        (
-            "check not run",
-            check,
-            "failed",
-            None,
-            Some("not run: agent away"),
-            false,
-        ),
-        (
-            "verify abandoned",
-            verify,
-            "failed",
-            None,
-            Some("gave up"),
-            true,
-        ),
-        (
-            "check left behind",
-            check,
-            "failed",
-            None,
-            Some(offline),
-            false,
-        ),
-    ];
-    for (n, (run_id, schedule_id, status, command, error, abandoned)) in (0i32..).zip(rows) {
-        sqlx::query(
-            "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, run_id, started_at, \
-             finished_at, status, borg_command, error_message, abandoned) VALUES ($1, $2, $3, $4, \
-             NOW() + $5 * INTERVAL '1 minute', NOW(), $6, $7, $8, $9)",
-        )
-        .bind(agent_id)
-        .bind(repo.id)
-        .bind(schedule_id)
-        .bind(run_id)
-        .bind(n)
-        .bind(status)
-        .bind(command)
-        .bind(error)
-        .bind(abandoned)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    }
-
-    for migration in after {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-
-    let left: Vec<String> = sqlx::query_scalar("SELECT run_id FROM backup_reports ORDER BY id")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    let kept: Vec<&str> = rows
-        .iter()
-        .map(|row| row.0)
-        .filter(|name| name.starts_with("kept"))
-        .collect();
-    assert_eq!(left, kept);
-}
-
 /// A check protects nothing: it is not among the targets coverage and the
 /// never-succeeded finding go by, nor does it count for its host. When it is
 /// due next is known all the same.
@@ -16717,160 +16428,6 @@ async fn open_checks_survive_a_restart_only_if_they_can_finish(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(queued, [], "a system reset calls off what is queued");
-}
-
-/// When the repositories on one host split evenly between two pinned keys,
-/// the host keeps the key of the one written to most recently - the key known
-/// to work today - rather than that of whichever repository was added last.
-#[sqlx::test(migrations = false)]
-async fn the_repo_hosts_migration_breaks_a_key_tie_by_the_latest_write(pool: PgPool) {
-    let mut conn = migrated_to_just_before_repo_hosts(&pool).await;
-
-    sqlx::query(
-        "INSERT INTO repos (name, repo_path, ssh_user, ssh_host, ssh_port, passphrase_encrypted, \
-         ssh_host_key) VALUES ('in-use', '/in-use', 'borg', 'tie', 22, '\\x00', 'ssh-ed25519 \
-         KUSED'), ('added-later', '/added-later', 'borg', 'tie', 22, '\\x00', 'ssh-ed25519 KNEW')",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "WITH agent AS (INSERT INTO agents (hostname, agent_token_hash) VALUES ('writer', 'hash') \
-         RETURNING id) INSERT INTO backup_reports (agent_id, repo_id, started_at, finished_at, \
-         status) SELECT agent.id, r.id, NOW() - INTERVAL '1 hour', NOW(), 'success' FROM agent, \
-         repos r WHERE r.name = 'in-use'",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-
-    finish_migrating_from_repo_hosts(conn).await;
-
-    let host = db::repo_hosts::find_repo_host_by_name(&pool, "tie")
-        .await
-        .unwrap()
-        .expect("both repositories share one host");
-    assert_eq!(host.ssh_host_key.as_deref(), Some("ssh-ed25519 KUSED"));
-}
-
-/// The schema migration that introduced repository hosts, run over data from
-/// before it: repositories that reach one machine under different names are
-/// grouped by the key they pinned, the host takes the majority name and port,
-/// settings fold in the direction that changes nothing for the worse, and
-/// everything it had to decide is written to the Activity Log.
-#[sqlx::test(migrations = false)]
-async fn the_repo_hosts_migration_groups_aliases_and_logs_what_it_decided(pool: PgPool) {
-    let mut conn = migrated_to_just_before_repo_hosts(&pool).await;
-
-    sqlx::query(
-        "INSERT INTO repos (name, repo_path, ssh_user, ssh_host, ssh_port, passphrase_encrypted, \
-         ssh_host_key, wake_enabled, wake_mac_address, wake_timeout_seconds, \
-         shutdown_after_backup, intermittent, catch_up_recheck_minutes, catch_up_give_up_minutes) \
-         VALUES ('a', '/a', 'root', 'nas', 22, '\\x00', 'ssh-ed25519 K1', true, \
-         'AA:BB:CC:DD:EE:01', 60, true, false, 30, 60), ('b', '/b', 'borg', 'nas.lan', 22, \
-         '\\x00', 'ssh-ed25519 K1', false, 'AA:BB:CC:DD:EE:02', 300, false, true, 15, 0), ('c', \
-         '/c', 'borg', 'nas', 2222, '\\x00', 'ssh-ed25519 K2', false, NULL, 180, false, false, \
-         15, 120), ('d', '/d', 'borg', 'other', 22, '\\x00', NULL, false, NULL, 180, false, \
-         false, 15, 0), ('e', '/e', 'borg', 'nas.lan', 22, '\\x00', 'ssh-ed25519 K1', false, \
-         NULL, 180, false, false, 15, 0), ('f', '/f', 'borg', 'nas', 22, '\\x00', NULL, false, \
-         NULL, 180, false, false, 45, 30)",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO server_quotas (ssh_host, warn_bytes) VALUES ('nas.lan', 100)")
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-
-    finish_migrating_from_repo_hosts(conn).await;
-
-    let hosts = db::repo_hosts::list_repo_hosts(&pool).await.unwrap();
-    let names: Vec<&str> = hosts.iter().map(|h| h.host.ssh_host.as_str()).collect();
-    assert_eq!(names, vec!["nas", "other"], "nas and nas.lan share a key");
-
-    let nas = &hosts.first().unwrap().host;
-    let nas_machine = db::machines::get_machine(&pool, nas.machine_id)
-        .await
-        .unwrap();
-    assert_eq!(hosts.first().unwrap().repo_count, 5);
-    assert_eq!(nas.ssh_port, 22, "the port most repositories used");
-    assert_eq!(nas.ssh_host_key.as_deref(), Some("ssh-ed25519 K1"));
-    assert!(nas_machine.wake_enabled, "on if any repository woke it");
-    assert_eq!(
-        nas_machine.wake_mac_address.as_deref(),
-        Some("AA:BB:CC:DD:EE:01")
-    );
-    assert_eq!(nas_machine.wake_timeout_seconds, 300, "the longest timeout");
-    assert!(
-        !nas_machine.shutdown_after_backup,
-        "off unless every repository shut it down"
-    );
-    assert!(
-        nas_machine.intermittent,
-        "on if any repository was intermittent"
-    );
-    assert_eq!(
-        nas_machine.catch_up_recheck_minutes, 15,
-        "the shortest interval"
-    );
-    assert_eq!(
-        nas_machine.catch_up_give_up_minutes, 0,
-        "wait indefinitely wins"
-    );
-
-    let quota = db::server_quota::get_server_quota(&pool, "nas")
-        .await
-        .unwrap()
-        .expect("the quota on nas.lan moves to the host that took over the name");
-    assert_eq!(quota.warn_bytes, Some(100));
-
-    let events = db::get_system_events(
-        &pool,
-        100,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
-    let migrated: Vec<&str> = events
-        .iter()
-        .filter(|e| e.event_type == SystemEventType::RepoHostMigrated)
-        .map(|e| e.message.as_str())
-        .collect();
-    // Five for the aliases, the port, the key and the wake address that lost,
-    // and one for 'f', which had no key pinned and is now held to the host's.
-    assert_eq!(migrated.len(), 6, "{migrated:#?}");
-    assert!(
-        migrated
-            .iter()
-            .any(|m| m.contains("'f' had no SSH host key pinned yet"))
-    );
-    assert!(
-        migrated
-            .iter()
-            .any(|m| m.contains("'b' was reached as nas.lan"))
-    );
-    assert!(
-        migrated
-            .iter()
-            .any(|m| m.contains("'e' was reached as nas.lan"))
-    );
-    assert!(
-        migrated
-            .iter()
-            .any(|m| m.contains("'c' used SSH port 2222"))
-    );
-    assert!(
-        migrated
-            .iter()
-            .any(|m| m.contains("'c' had pinned a different SSH host key"))
-    );
-    assert!(
-        migrated
-            .iter()
-            .any(|m| m.contains("'b' had a different Wake-on-LAN address"))
-    );
 }
 
 /// A dependency host as the tests below use it: answering nowhere in
@@ -18340,148 +17897,6 @@ async fn restores_are_listed_newest_first(pool: PgPool) {
         vec![second.to_string(), first.to_string()]
     );
     assert_eq!(limited.len(), 1);
-}
-
-/// The schema migration that introduced machines, run over data from before
-/// it: every role gets a machine of its own with the settings it had, except a
-/// dependency marked as the same machine as a repository host, which now
-/// shares that host's machine - with the settings the two disagreed on
-/// reconciled the way the repository host migration did, and written to the
-/// Activity Log.
-#[sqlx::test(migrations = false)]
-async fn the_machines_migration_moves_settings_and_merges_linked_dependencies(pool: PgPool) {
-    use sqlx::migrate::Migrate;
-
-    const MACHINES_MIGRATION: i64 = 20_261_011_120_000;
-    let migrator = sqlx::migrate!("./migrations");
-    let mut conn = pool.acquire().await.unwrap();
-    conn.ensure_migrations_table(MIGRATIONS_TABLE)
-        .await
-        .unwrap();
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version < MACHINES_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-    sqlx::query(
-        "INSERT INTO agents (hostname, agent_token_hash, wake_enabled, wake_mac_address, \
-         intermittent, catch_up_give_up_minutes) VALUES ('laptop', 'hash', true, \
-         'AA:BB:CC:DD:EE:01', true, 1440)",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO repo_hosts (ssh_host, wake_enabled, wake_mac_address, wake_timeout_seconds, \
-         intermittent, catch_up_recheck_minutes, catch_up_give_up_minutes) VALUES ('nas', true, \
-         'AA:BB:CC:DD:EE:02', 240, false, 30, 60)",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO dependency_hosts (name, address, port, repo_host_id, wake_enabled, \
-         wake_mac_address, intermittent, catch_up_recheck_minutes, catch_up_give_up_minutes) \
-         SELECT 'nas-smb', 'nas', 445, id, true, 'AA:BB:CC:DD:EE:03', true, 10, 0 FROM repo_hosts \
-         WHERE ssh_host = 'nas'",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO dependency_hosts (name, address, port, wake_enabled, wake_mac_address, \
-         intermittent) VALUES ('files-01', 'files', 2049, true, 'AA:BB:CC:DD:EE:04', true)",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version >= MACHINES_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-    drop(conn);
-
-    let agent = db::get_agent_by_hostname(&pool, "laptop", None)
-        .await
-        .unwrap();
-    let laptop = db::machines::get_machine(&pool, agent.machine_id)
-        .await
-        .unwrap();
-    assert!(laptop.wake_enabled);
-    assert_eq!(
-        laptop.wake_mac_address.as_deref(),
-        Some("AA:BB:CC:DD:EE:01")
-    );
-    assert!(laptop.intermittent);
-    assert_eq!(laptop.catch_up_give_up_minutes, 1440);
-
-    let nas_host = db::repo_hosts::find_repo_host_by_name(&pool, "nas")
-        .await
-        .unwrap()
-        .unwrap();
-    let nas = db::machines::get_machine(&pool, nas_host.machine_id)
-        .await
-        .unwrap();
-    assert_eq!(nas.wake_mac_address.as_deref(), Some("AA:BB:CC:DD:EE:02"));
-    assert_eq!(nas.wake_timeout_seconds, 240);
-    assert!(nas.intermittent, "on if either was");
-    assert_eq!(nas.catch_up_recheck_minutes, 10, "the shorter interval");
-    assert_eq!(nas.catch_up_give_up_minutes, 0, "wait indefinitely wins");
-
-    let dependencies = db::dependency_hosts::list_dependency_hosts(&pool)
-        .await
-        .unwrap();
-    let smb = dependencies
-        .iter()
-        .find(|d| d.host.name == "nas-smb")
-        .unwrap();
-    assert_eq!(smb.host.machine_id, nas_host.machine_id, "one machine now");
-    assert_eq!(smb.host.repo_host_id, Some(nas_host.id));
-    let files = dependencies
-        .iter()
-        .find(|d| d.host.name == "files-01")
-        .unwrap();
-    assert_eq!(files.host.repo_host_id, None);
-    let files_machine = db::machines::get_machine(&pool, files.host.machine_id)
-        .await
-        .unwrap();
-    assert_eq!(
-        files_machine.wake_mac_address.as_deref(),
-        Some("AA:BB:CC:DD:EE:04")
-    );
-    assert!(files_machine.intermittent);
-
-    let machines: i64 = sqlx::query_scalar!("SELECT COUNT(*) AS \"count!\" FROM machines")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        machines, 3,
-        "the linked dependency got no machine of its own"
-    );
-
-    let events = db::get_system_events(
-        &pool,
-        100,
-        AcknowledgedFilter::All,
-        db::SystemEventScope::default(),
-    )
-    .await
-    .unwrap();
-    let migrated: Vec<&str> = events
-        .iter()
-        .filter(|e| e.event_type == SystemEventType::MachineMigrated)
-        .map(|e| e.message.as_str())
-        .collect();
-    assert_eq!(migrated.len(), 1, "{migrated:#?}");
-    let message = migrated.first().unwrap();
-    assert!(message.contains("nas-smb"), "{message}");
-    assert!(message.contains("not always online"), "{message}");
-    assert!(message.contains("10 minutes"), "{message}");
-    assert!(message.contains("own wake settings"), "{message}");
 }
 
 /// Every role gets a machine when it is created, and a machine is removed with
@@ -21767,240 +21182,45 @@ mod append_only_queries {
     }
 }
 
-/// The files-mode migration, run over schedules from before it: a schedule
-/// that set no file field of its own takes each host's files; one that did
-/// becomes "own", and the host values it used to inherit are written into
-/// its own set, shared where every host agrees and per host where they
-/// differ, so every backup reads what it read before.
+/// The table sqlx records applied migrations in.
+const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
+
+/// An upgrade starts no command of the host on a schedule with its own files:
+/// `run_host_commands` is on for those too, where it never had an effect.
 #[sqlx::test(migrations = false)]
-async fn the_files_mode_migration_keeps_every_backup_reading_the_same_files(pool: PgPool) {
+async fn upgrading_starts_no_host_commands_on_a_schedule_with_own_files(pool: PgPool) {
     use sqlx::migrate::Migrate;
 
-    const FILES_MODE_MIGRATION: i64 = 20_261_115_120_000;
+    const OWN_FILES_MIGRATION: i64 = 20_261_231_190_000;
     let migrator = sqlx::migrate!("./migrations");
+    let (before, after): (Vec<_>, Vec<_>) = migrator
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+        .partition(|m| m.version < OWN_FILES_MIGRATION);
     let mut conn = pool.acquire().await.unwrap();
     conn.ensure_migrations_table(MIGRATIONS_TABLE)
         .await
         .unwrap();
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version < FILES_MODE_MIGRATION && m.migration_type.is_up_migration())
-    {
+    for migration in before {
         conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
     }
-
     sqlx::query(
-        "INSERT INTO agents (hostname, agent_token_hash, default_backup_paths, \
-         default_exclude_patterns, default_pre_backup_commands, default_post_backup_commands, \
-         default_file_change_patterns_raw) VALUES ('fm-a', 'hash', ARRAY['/etc'], \
-         ARRAY['*.cache'], '[{\"command\": \"stop\", \"timeout_seconds\": null}]', \
-         '[{\"command\": \"start\", \"timeout_seconds\": null}]', '/wal/** ignore'), ('fm-b', \
-         'hash', ARRAY['/etc'], ARRAY['*.cache'], '[{\"command\": \"stop\", \"timeout_seconds\": \
-         null}]', '[{\"command\": \"start\", \"timeout_seconds\": null}]', '/wal/** ignore'), \
-         ('fm-c', 'hash', ARRAY['/opt'], ARRAY['*.log'], '[]', '[]', '')",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO schedules (name, cron_expression, exclude_patterns_raw, pre_backup_commands) \
-         VALUES ('fm-plain', '0 2 * * *', '', '[]'), ('fm-paths', '0 2 * * *', '*.tmp', \
-         '[{\"command\": \"dump\", \"timeout_seconds\": null}]'), ('fm-extras', '0 2 * * *', \
-         '*.tmp', '[]'), ('fm-mixed', '0 2 * * *', '*.tmp', '[]')",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) SELECT s.id, a.id, \
-         0 FROM schedules s, agents a WHERE (s.name IN ('fm-plain', 'fm-paths') AND a.hostname IN \
-         ('fm-a', 'fm-b')) OR (s.name = 'fm-extras' AND a.hostname = 'fm-a') OR (s.name = \
-         'fm-mixed' AND a.hostname IN ('fm-a', 'fm-c'))",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO backup_sources (schedule_id, path, sort_order) SELECT id, '/srv', 0 FROM \
-         schedules WHERE name = 'fm-paths'",
+        "INSERT INTO schedules (name, cron_expression, files_mode, run_host_commands) VALUES \
+         ('own', '0 2 * * *', 'own', TRUE)",
     )
     .execute(&mut *conn)
     .await
     .unwrap();
 
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version >= FILES_MODE_MIGRATION && m.migration_type.is_up_migration())
-    {
+    for migration in after {
         conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
     }
     drop(conn);
 
     let schedules = db::list_schedules(&pool).await.unwrap();
-    let by_name = |name: &str| {
-        schedules
-            .iter()
-            .find(|s| s.name == name)
-            .unwrap_or_else(|| panic!("schedule {name} exists"))
-    };
-
-    let plain = by_name("fm-plain");
-    assert_eq!(plain.files_mode, ScheduleFilesMode::Host);
-    assert!(plain.run_host_commands);
-
-    // Own paths on two hosts with the same defaults: one shared set that
-    // carries the host excludes, patterns and commands it used to inherit.
-    let paths = by_name("fm-paths");
-    assert_eq!(paths.files_mode, ScheduleFilesMode::Own);
-    // An upgrade starts no command of the host on a schedule with its own files.
-    assert!(!paths.run_host_commands_with_own_files);
-    assert_eq!(
-        db::list_backup_sources_for_schedule(&pool, paths.id)
-            .await
-            .unwrap(),
-        vec!["/srv".to_owned()]
-    );
-    assert_eq!(paths.exclude_patterns_raw, "*.cache\n*.tmp");
-    assert_eq!(paths.file_change_patterns_raw, "/wal/** ignore");
-    let commands = |list: &[shared::hooks::HookCommand]| {
-        list.iter().map(|c| c.command.clone()).collect::<Vec<_>>()
-    };
-    assert_eq!(commands(&paths.pre_backup_commands.0), ["stop", "dump"]);
-    assert_eq!(commands(&paths.post_backup_commands.0), ["start"]);
-
-    // Only extras of its own: it took the host's paths, which are now its own.
-    let extras = by_name("fm-extras");
-    assert_eq!(extras.files_mode, ScheduleFilesMode::Own);
-    assert_eq!(
-        db::list_backup_sources_for_schedule(&pool, extras.id)
-            .await
-            .unwrap(),
-        vec!["/etc".to_owned()]
-    );
-    assert_eq!(extras.exclude_patterns_raw, "*.cache\n*.tmp");
-
-    // Hosts whose sets differ keep their own values per host.
-    let mixed = by_name("fm-mixed");
-    assert_eq!(mixed.files_mode, ScheduleFilesMode::Own);
-    let a = db::get_agent_by_hostname(&pool, "fm-a", None)
-        .await
-        .unwrap()
-        .id;
-    let c = db::get_agent_by_hostname(&pool, "fm-c", None)
-        .await
-        .unwrap()
-        .id;
-    assert_eq!(
-        db::list_backup_sources_for_schedule_agent(&pool, mixed.id, c)
-            .await
-            .unwrap(),
-        vec!["/opt".to_owned()]
-    );
-    assert_eq!(
-        db::get_per_agent_excludes_raw(&pool, mixed.id, a)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("*.cache\n*.tmp")
-    );
-    assert_eq!(
-        db::get_per_agent_excludes_raw(&pool, mixed.id, c)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("*.log\n*.tmp")
-    );
-    let c_commands = db::get_per_agent_commands(&pool, mixed.id, c)
-        .await
-        .unwrap()
-        .expect("hosts with different commands keep them per host");
-    assert_eq!(
-        c_commands.pre_backup_commands,
-        Vec::<shared::hooks::HookCommand>::new()
-    );
-}
-
-/// The migration that dropped a host's VM and database switches, run over a
-/// host that had both off: it backed up none of its domains or sources, and
-/// still does, because its selections become "only selected" with nothing
-/// selected. A host that had them on is left exactly as it was.
-#[sqlx::test(migrations = false)]
-async fn dropping_the_host_switches_keeps_a_switched_off_host_backing_up_nothing(pool: PgPool) {
-    use sqlx::migrate::Migrate;
-
-    const SWITCHES_MIGRATION: i64 = 20_261_115_130_000;
-    let migrator = sqlx::migrate!("./migrations");
-    let mut conn = pool.acquire().await.unwrap();
-    conn.ensure_migrations_table(MIGRATIONS_TABLE)
-        .await
-        .unwrap();
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version < SWITCHES_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-
-    sqlx::query(
-        "INSERT INTO agents (hostname, agent_token_hash, vm_snapshot_enabled, \
-         database_backup_enabled) VALUES ('sw-off', 'hash', false, false), ('sw-on', 'hash', \
-         true, true)",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO agent_vms (agent_id, name, included) SELECT id, 'vm1', NULL FROM agents \
-         UNION ALL SELECT id, 'vm2', TRUE FROM agents",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO agent_database_sources (agent_id, runtime, namespace, name, included) SELECT \
-         id, 'docker', '', 'db', NULL FROM agents",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-
-    for migration in migrator
-        .iter()
-        .filter(|m| m.version >= SWITCHES_MIGRATION && m.migration_type.is_up_migration())
-    {
-        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
-    }
-    drop(conn);
-
-    let off = db::get_agent_by_hostname(&pool, "sw-off", None)
-        .await
-        .unwrap();
-    let vms = db::vms::load_config(&pool, off.id).await.unwrap();
-    assert!(vms.enabled, "the server always sends the switch on");
-    assert_eq!(vms.selection, shared::vm::VmSelectionMode::Selected);
-    assert_eq!(vms.domains.len(), 2);
-    assert!(
-        vms.domains
-            .iter()
-            .all(|domain| domain.included == Some(false))
-    );
-    let dumps = db::databases::load_config(&pool, off.id).await.unwrap();
-    assert_eq!(dumps.selection, DatabaseSelectionMode::Selected);
-    assert_ne!(dumps.sources.len(), 0);
-    assert!(
-        dumps
-            .sources
-            .iter()
-            .all(|source| source.included == Some(false))
-    );
-
-    let on = db::get_agent_by_hostname(&pool, "sw-on", None)
-        .await
-        .unwrap();
-    let vms = db::vms::load_config(&pool, on.id).await.unwrap();
-    assert_eq!(vms.selection, shared::vm::VmSelectionMode::All);
-    let dumps = db::databases::load_config(&pool, on.id).await.unwrap();
-    assert_eq!(dumps.selection, DatabaseSelectionMode::All);
+    let schedule = schedules.first().unwrap();
+    assert_eq!(schedule.files_mode, shared::types::ScheduleFilesMode::Own);
+    assert!(!schedule.run_host_commands_with_own_files);
 }
 
 /// Upgrading must not leave anybody without the alert about deleted archives:
@@ -22173,200 +21393,6 @@ async fn schedule_keep_counts_out_of_range_are_refused_by_the_database(pool: PgP
             "{count}: {err:?}"
         );
     }
-}
-
-/// The upgrade has to get past rows older versions stored, and must not let
-/// one of them prune archives that were kept before.
-#[sqlx::test(migrations = "./migrations")]
-async fn schedule_keep_count_migration_repairs_rows_without_pruning_more(pool: PgPool) {
-    const MAX: i32 = 1_000_000;
-
-    let (agent, repo, _) = create_test_schedule(&pool).await;
-    sqlx::query!(
-        "ALTER TABLE schedules DROP CONSTRAINT schedules_keep_hourly_range, DROP CONSTRAINT \
-         schedules_keep_daily_range, DROP CONSTRAINT schedules_keep_weekly_range, DROP CONSTRAINT \
-         schedules_keep_monthly_range, DROP CONSTRAINT schedules_keep_yearly_range"
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let cases = [
-        ("valid", [24, 7, 4, 6, 0], [24, 7, 4, 6, 0]),
-        ("nothing kept", [0; 5], [0; 5]),
-        // Zero here would prune every daily archive.
-        (
-            "negative beside kept",
-            [24, -1, 4, 6, 0],
-            [24, MAX, 4, 6, 0],
-        ),
-        (
-            "several negative",
-            [-5, 7, -1, 0, i32::MIN],
-            [MAX, 7, MAX, 0, MAX],
-        ),
-        // Never pruned before: a lone maximum would start pruning.
-        ("only negative", [-1, 0, 0, 0, 0], [0; 5]),
-        ("all negative", [-1; 5], [0; 5]),
-        ("too large", [i32::MAX, 7, 0, 0, 0], [MAX, 7, 0, 0, 0]),
-    ];
-    let mut ids = Vec::new();
-    for (name, [hourly, daily, weekly, monthly, yearly], _) in cases {
-        let schedule = create_test_schedule_for(&pool, agent.id, repo.id, name).await;
-        sqlx::query!(
-            "UPDATE schedules SET keep_hourly = $2, keep_daily = $3, keep_weekly = $4, \
-             keep_monthly = $5, keep_yearly = $6 WHERE id = $1",
-            schedule.id,
-            hourly,
-            daily,
-            weekly,
-            monthly,
-            yearly,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        ids.push(schedule.id);
-    }
-
-    // In one transaction, as sqlx runs a migration.
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261222100000_schedule_keep_count_bounds.sql"
-    ))
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-
-    for ((name, _, repaired), id) in cases.into_iter().zip(ids) {
-        let row = db::get_schedule_by_id(&pool, id).await.unwrap();
-        assert_eq!(
-            [
-                row.keep_hourly,
-                row.keep_daily,
-                row.keep_weekly,
-                row.keep_monthly,
-                row.keep_yearly
-            ],
-            repaired,
-            "{name}"
-        );
-    }
-}
-
-/// The upgrade turns a negative rate limit into no limit, leaves the others
-/// alone, and the database refuses a new one.
-#[sqlx::test(migrations = "./migrations")]
-async fn the_rate_limit_migration_repairs_negative_limits(pool: PgPool) {
-    let (agent, repo, _) = create_test_schedule(&pool).await;
-    sqlx::query!("ALTER TABLE schedules DROP CONSTRAINT schedules_rate_limit_kbps_range")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let cases = [
-        ("negative", Some(-1), None),
-        ("unlimited", Some(0), Some(0)),
-        ("limited", Some(5000), Some(5000)),
-        ("unset", None, None),
-    ];
-    let mut ids = Vec::new();
-    for (name, limit, _) in cases {
-        let schedule = create_test_schedule_for(&pool, agent.id, repo.id, name).await;
-        sqlx::query!(
-            "UPDATE schedules SET rate_limit_kbps = $2 WHERE id = $1",
-            schedule.id,
-            limit,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        ids.push(schedule.id);
-    }
-
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261225091500_schedule_rate_limit_bound.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    for ((name, _, repaired), id) in cases.into_iter().zip(ids) {
-        let schedule = db::get_schedule_by_id(&pool, id).await.unwrap();
-        assert_eq!(schedule.rate_limit_kbps, repaired, "{name}");
-    }
-
-    let params = ScheduleParams {
-        rate_limit_kbps: Some(-1),
-        ..test_schedule_params("negative-rate")
-    };
-    let err = db::insert_schedule(&pool, repo.id, &params, None)
-        .await
-        .expect_err("a negative limit must be refused");
-    assert!(
-        matches!(
-            &err,
-            server::error::ApiError::Database(e)
-                if e.as_database_error().and_then(|e| e.constraint())
-                    == Some("schedules_rate_limit_kbps_range")
-        ),
-        "{err:?}"
-    );
-}
-
-/// Failed deliveries used to be recorded with the full webhook URL or push endpoint, which
-/// is a credential. The migration takes it out of old rows and leaves the rest alone.
-#[sqlx::test(migrations = "./migrations")]
-async fn the_delivery_error_url_migration_redacts_only_the_url(pool: PgPool) {
-    let channel_id: i64 = sqlx::query_scalar(
-        "INSERT INTO notification_channels (name, channel_type) VALUES ('old-errors', 'webhook') \
-         RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let cases = [
-        (
-            "http error: error sending request for url (https://hooks.example/a(b)c?k=MARKER)",
-            "http error: error sending request",
-        ),
-        (
-            "configuration error: web push transport error: error sending request for url \
-             (https://push.example/MARKER) -> client error (Connect) (raw TCP probe: 192.0.2.1:443 \
-             connected)",
-            "configuration error: web push transport error: error sending request -> client error \
-             (Connect) (raw TCP probe: 192.0.2.1:443 connected)",
-        ),
-        (
-            "configuration error: webhook returned status 500",
-            "configuration error: webhook returned status 500",
-        ),
-    ];
-    for (old, _) in cases {
-        sqlx::query(
-            "INSERT INTO notification_deliveries (channel_id, event_type, status, error_message) \
-             VALUES ($1, 'backup_success', 'failed', $2)",
-        )
-        .bind(channel_id)
-        .bind(old)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261222160000_redact_delivery_error_urls.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let stored: Vec<String> =
-        sqlx::query_scalar("SELECT error_message FROM notification_deliveries ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(stored, cases.map(|(_, redacted)| redacted));
 }
 
 /// Records a restore test of `target` that started `days_ago`.

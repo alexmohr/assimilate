@@ -57,6 +57,8 @@ pub mod maintenance;
 pub mod metrics;
 /// Axum middleware (CSP headers).
 pub mod middleware;
+/// Database migrations, and taking over a database from before they were squashed.
+pub mod migrations;
 /// Archives mounted on agents.
 pub mod mounts;
 /// Giving enabled schedules without a next run one, at startup.

@@ -1038,6 +1038,13 @@ pub async fn delete_repo(pool: &PgPool, repo_id: i64) -> Result<(), ApiError> {
     .await
     .map_err(ApiError::Database)?;
 
+    // Before the repository: its archive index refers to its paths without a
+    // cascade, and the database may otherwise delete the paths first.
+    sqlx::query!("DELETE FROM archives WHERE repo_id = $1", repo_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
+
     let result = sqlx::query!("DELETE FROM repos WHERE id = $1", repo_id)
         .execute(&mut *tx)
         .await

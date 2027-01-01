@@ -6,7 +6,7 @@
 //! value encrypted.
 //!
 //! This cannot be a SQL migration: the key is derived from `ASSIMILATE_SECRET_KEY` and never
-//! reaches the database. So the server runs it at startup, after `sqlx::migrate!` has created
+//! reaches the database. So the server runs it at startup, after the migrations have created
 //! the table. It is idempotent - once a row's `headers` key is gone there is nothing left to
 //! match.
 

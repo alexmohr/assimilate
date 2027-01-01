@@ -373,6 +373,22 @@ The schedule's Overview and the dashboard show the backup progress in real time.
 
 See [Scheduling & Retention](scheduling.md) for retention policies and pre/post hooks.
 
+## Upgrading an older server
+
+A new server version updates the database itself when it starts. It can do that for the database of server 0.1.1010 (30 December 2026) and later. On an older database it stops with this error, and changes nothing:
+
+```text
+the database is from a version this server can no longer upgrade; nothing was changed.
+```
+
+Go through version 0.1.1010 once:
+
+1. Back up the database.
+2. Start the image `ghcr.io/alexmohr/assimilate:sha-6884633` on the database, with the same settings, and wait until you can open the web UI.
+3. Start the new version again.
+
+The same applies to a [recovered server](server-backup.md#recover-the-server) whose backup was made by an older version.
+
 ## Devcontainer Setup
 
 The project includes a devcontainer for contributors. It provides a fully self-contained environment — no local PostgreSQL, SSH keys, or borg installation required.

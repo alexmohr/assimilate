@@ -5,7 +5,7 @@
 //! `notification_channels.config` into the encrypted `smtp_password_encrypted` column.
 //!
 //! This cannot be a SQL migration: the key is derived from `ASSIMILATE_SECRET_KEY` and never
-//! reaches the database. So the server runs it at startup, after `sqlx::migrate!` has added the
+//! reaches the database. So the server runs it at startup, after the migrations have added the
 //! column. It is idempotent - once a row's plaintext is gone there is nothing left to match.
 
 use sqlx::PgPool;

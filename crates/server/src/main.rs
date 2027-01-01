@@ -40,8 +40,8 @@ use utoipa::OpenApi as _;
 enum StartupError {
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
-    #[error("migration error: {0}")]
-    Migration(#[from] sqlx::migrate::MigrateError),
+    #[error(transparent)]
+    Schema(#[from] server::migrations::SchemaError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("missing env var: {0}")]
@@ -292,7 +292,7 @@ async fn main() -> Result<(), StartupError> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(20);
     let pool = connect_with_retry(&database_url, max_connections, DB_CONNECT_RETRY).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    server::migrations::run(&pool).await?;
 
     bootstrap_admin(&pool).await?;
     prepare_ssh(&pool).await?;

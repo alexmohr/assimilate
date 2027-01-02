@@ -100,7 +100,8 @@ impl HostLimits {
     }
 
     /// Whether virtual machines may be staged as `config` says: at all, and
-    /// into its folder.
+    /// into its folder. A host whose policy names no folder takes any
+    /// absolute one, whatever the server says.
     ///
     /// # Errors
     ///
@@ -116,7 +117,12 @@ impl HostLimits {
                     allowed: allowed.clone(),
                 })
             }
-            Some(_) | None => Ok(()),
+            // The policy's own folder was checked when it was read.
+            Some(_) => Ok(()),
+            None if shared::host_policy::is_plain_folder(&config.staging_dir) => Ok(()),
+            None => Err(PolicyRefusal::VmStagingDirUnusable {
+                asked: config.staging_dir.clone(),
+            }),
         }
     }
 
@@ -273,6 +279,12 @@ pub enum PolicyRefusal {
          change vm_staging_dir in the policy"
     )]
     VmStagingDir { asked: String, allowed: String },
+    #[error(
+        "virtual machines cannot be staged in {asked:?}: the staging directory must be an \
+         absolute folder other than /, without \"..\"; change the host's staging directory on the \
+         server"
+    )]
+    VmStagingDirUnusable { asked: String },
     #[error(transparent)]
     Location(LocationRefusal),
 }

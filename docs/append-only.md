@@ -104,7 +104,7 @@ The server changes the file in an order that cannot lock it out:
 2. Only then, logging in with the maintenance key, it replaces the server key's line with the restricted one. The restriction names every repository on the login with `--restrict-to-repository`.
 3. It checks that the backup key still authenticates, and undoes the change if it does not.
 
-Every other line that holds the server key is removed, since it would let agents in without the restriction. So is the server key in RFC 4716 format (`---- BEGIN SSH2 PUBLIC KEY ----`), which Hetzner Storage Boxes read for SFTP on port 22: that format cannot carry a restriction. Turning append-only off does not put it back.
+Every other line that holds the server key is removed, since it would let agents in without the restriction. So is the server key in RFC 4716 format (`---- BEGIN SSH2 PUBLIC KEY ----`), which Hetzner Storage Boxes read for SFTP on port 22: that format cannot carry a restriction. Turning append-only off does not put it back in that format.
 
 Lines it does not manage, comments and blank lines included, are kept. SFTP cannot replace a file atomically, so the file as Assimilate first found it is copied to `~/.ssh/authorized_keys.assimilate-backup` before anything changes, and the copy is never overwritten by later changes.
 
@@ -470,7 +470,14 @@ Append-only cannot be turned off while deletions are queued, since nothing would
 
 ## Turning it off
 
-Turn off **Append-only**. The server logs in with the maintenance key, makes the server key's line a plain line again, and removes the maintenance key's line. Maintenance stops, its schedule and its snapshot login are removed, and the run history is kept. Backups prune and compact after each run again.
+Turn off **Append-only**. The server logs in with the maintenance key, puts the server key's line back, and removes the maintenance key's line. The server key gets:
+
+- the line it had before append-only was turned on, taken from `~/.ssh/authorized_keys.assimilate-backup`. A restriction you had set yourself, such as `command="borg serve --restrict-to-path ..."`, comes back with it.
+- a line with `command="borg serve --restrict-to-repository ..."` for the login's repositories, if that copy is gone or does not hold the key. The agents can then use those repositories, delete included, and nothing else on the host. To add a repository later, or to let the server log in over SFTP, edit the line by hand.
+
+Removing or deleting the last repository of the login, or moving it to another login, turns append-only off too. If the server key was not in the file before, its line is then removed.
+
+Maintenance stops, its schedule and its snapshot login are removed, and the run history is kept. Backups prune and compact after each run again.
 
 !!! warning
     If maintenance is stopped because archives vanished, turning append-only off has the same effect as **Accept and resume**: the records of those archives are removed, and the server logs which ones. Look into why they vanished, and undo the deletes if they were not intended, before turning it off.

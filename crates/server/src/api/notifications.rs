@@ -838,13 +838,14 @@ pub async fn set_vapid_keys(
             "both public_key and private_key are required".to_owned(),
         ));
     }
+    let sealed = vapid::seal(req.private_key.trim(), &state.encryption_key)?;
     // Both halves in one statement, as `ensure_vapid_keys` writes them: a
     // failure between two writes would leave a pair that signs nothing.
     db::set_settings(
         &state.pool,
         &[
             (vapid::PUBLIC_KEY_SETTING, req.public_key.trim()),
-            (vapid::PRIVATE_KEY_SETTING, req.private_key.trim()),
+            (vapid::PRIVATE_KEY_SETTING, sealed.as_str()),
         ],
     )
     .await?;

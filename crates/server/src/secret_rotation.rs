@@ -14,6 +14,8 @@
 use shared::crypto::{CryptoError, decrypt_passphrase, encrypt_passphrase};
 use sqlx::PgPool;
 
+use crate::notifications::vapid::{self, DamagedPrivateKey, StoredPrivateKey};
+
 /// The encrypted columns a rotation re-encrypts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum_macros::Display)]
 pub enum StoredSecretKind {
@@ -44,6 +46,9 @@ pub enum StoredSecretKind {
     /// `ssh_certificate_authority.private_key_encrypted`.
     #[strum(to_string = "private key")]
     CertificateAuthorityKey,
+    /// `system_settings.value` of `vapid_private_key`.
+    #[strum(to_string = "private key")]
+    VapidPrivateKey,
 }
 
 /// Why a rotation failed. Nothing is changed in any of these cases.
@@ -172,7 +177,11 @@ pub async fn rotate_stored_secrets(
         offsite_copy_keys: rotate_offsite_copy_keys(&mut tx, keys).await?,
     };
     let certificate_authority = rotate_certificate_authority(&mut tx, keys).await?;
+    let vapid_private_key = rotate_vapid_private_key(&mut tx, keys).await?;
     tx.commit().await?;
+    if vapid_private_key {
+        tracing::info!("re-encrypted the VAPID private key under ASSIMILATE_SECRET_KEY");
+    }
     if certificate_authority {
         tracing::info!("re-encrypted the SSH certificate authority under ASSIMILATE_SECRET_KEY");
     }
@@ -402,6 +411,46 @@ async fn rotate_certificate_authority(
     sqlx::query!(
         "UPDATE ssh_certificate_authority SET private_key_encrypted = $1",
         encrypted,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
+/// Leaves a private key an older version stored in plaintext to
+/// [`ensure_vapid_keys`](crate::notifications::NotificationService::ensure_vapid_keys), which
+/// encrypts it later at startup.
+async fn rotate_vapid_private_key(
+    tx: &mut Tx<'_>,
+    keys: &RotationKeys,
+) -> Result<bool, SecretRotationError> {
+    let Some(stored) = sqlx::query_scalar!(
+        "SELECT value FROM system_settings WHERE key = $1 FOR UPDATE",
+        vapid::PRIVATE_KEY_SETTING,
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let owner = || "the VAPID key pair".to_owned();
+    let encrypted = match stored.parse() {
+        Ok(StoredPrivateKey::Plain(_)) => return Ok(false),
+        Ok(StoredPrivateKey::Sealed(encrypted)) => encrypted,
+        Err(DamagedPrivateKey) => {
+            return Err(SecretRotationError::Undecryptable {
+                kind: StoredSecretKind::VapidPrivateKey,
+                owner: owner(),
+            });
+        }
+    };
+    let Some(encrypted) = keys.rekey(&encrypted, StoredSecretKind::VapidPrivateKey, owner)? else {
+        return Ok(false);
+    };
+    sqlx::query!(
+        "UPDATE system_settings SET value = $2 WHERE key = $1",
+        vapid::PRIVATE_KEY_SETTING,
+        vapid::sealed_setting(&encrypted),
     )
     .execute(&mut **tx)
     .await?;

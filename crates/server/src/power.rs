@@ -44,16 +44,19 @@ use tracing::warn;
 
 pub use self::orphans::{power_hold_sweep_interval, release_orphaned_holds};
 
+mod host_use;
 mod orphans;
 pub mod unpinned;
-use self::unpinned::PowerStep;
+use self::{host_use::RepoUse, unpinned::PowerStep};
 use crate::{
+    RepoLock,
     db::{
         AgentRow, RepoRow,
         power_holds::{self, PowerHoldRow},
         run_events,
         ssh_host_keys::PowerHostOwner,
     },
+    repo_op_tracker::RepoOpTracker,
     ssh::{self, SystemctlAction},
     ws::{registry::AgentRegistry, ui_broadcast::UiBroadcast},
 };
@@ -293,6 +296,7 @@ pub struct PowerSessionTracker {
     sessions: Arc<RwLock<HashMap<PowerHostKey, PowerSession>>>,
     store: Option<sqlx::PgPool>,
     orphans: Arc<Mutex<Vec<PowerHoldRow>>>,
+    repo_use: RepoUse,
 }
 
 impl PowerSessionTracker {
@@ -302,6 +306,16 @@ impl PowerSessionTracker {
         Self {
             store: Some(pool),
             ..Self::default()
+        }
+    }
+
+    /// Makes the tracker keep a machine up for as long as `ops` or `locks`
+    /// shows one of its repositories in use.
+    #[must_use]
+    pub fn watching(self, ops: RepoOpTracker, locks: RepoLock) -> Self {
+        Self {
+            repo_use: RepoUse { ops, locks },
+            ..self
         }
     }
 
@@ -1000,25 +1014,28 @@ pub async fn ensure_repo_online(
 /// Shuts an agent's host down (if this session woke it) or stops the agent
 /// process (if this session started it, and the host wasn't also shut down)
 /// -- but only once every concurrently-running target relying on this host
-/// has finished, per [`PowerSessionTracker`]. Best-effort: logs failures
+/// has finished, per [`PowerSessionTracker`], and nothing else, such as a
+/// restore, still needs it. Best-effort: logs failures
 /// rather than failing the run, since the backup itself already completed.
 pub async fn teardown_agent_power(ctx: PowerCtx<'_>, agent: &AgentRow, repo_id: i64, run_id: &str) {
-    let Some((woke, started_agent)) = ctx
-        .power_sessions
-        .end(
-            PowerHostKey::Agent(agent.id),
-            HoldOwner::target(run_id, agent.id, repo_id),
-        )
-        .await
-    else {
+    let key = PowerHostKey::Agent(agent.id);
+    let owner = HoldOwner::target(run_id, agent.id, repo_id);
+    let Some((woke, started_agent)) = ctx.power_sessions.end(key, owner).await else {
         return;
     };
-    if !woke && !started_agent {
+    if !(woke && agent.shutdown_after_backup || started_agent && agent.stop_agent_after_backup) {
         return;
     }
     let Some(ssh_host) = agent.ssh_host.as_deref() else {
         return;
     };
+    if ctx
+        .power_sessions
+        .keep_while_in_use(ctx.pool, key, owner, Some(repo_id), (woke, started_agent))
+        .await
+    {
+        return;
+    }
     let ssh_user = agent.last_ssh_user.as_deref().unwrap_or(FALLBACK_SSH_USER);
     let port = port_u16(agent.ssh_port);
     let target_ids = TargetIds {
@@ -1107,8 +1124,9 @@ pub async fn teardown_agent_power(ctx: PowerCtx<'_>, agent: &AgentRow, repo_id: 
 }
 
 /// Shuts a repository's host down, if this session woke it and every
-/// concurrently-running target relying on it has finished. Best-effort: logs
-/// failures rather than failing the run.
+/// concurrently-running target relying on it has finished. While something
+/// else uses one of its repositories the shutdown is put off. Best-effort:
+/// logs failures rather than failing the run.
 ///
 /// `reserved_host_id` is the host this target reserved before the run. It is
 /// the session released here even if `repo` has since been moved to another
@@ -1122,17 +1140,19 @@ pub async fn teardown_repo_power(
     run_id: &str,
     hostname: &str,
 ) {
-    let Some((woke, _)) = ctx
-        .power_sessions
-        .end(
-            PowerHostKey::RepoHost(reserved_host_id),
-            HoldOwner::target(run_id, agent_id, repo.id),
-        )
-        .await
-    else {
+    let key = PowerHostKey::RepoHost(reserved_host_id);
+    let owner = HoldOwner::target(run_id, agent_id, repo.id);
+    let Some(flags @ (woke, _)) = ctx.power_sessions.end(key, owner).await else {
         return;
     };
     if !woke || !repo.shutdown_after_backup || repo.repo_host_id != reserved_host_id {
+        return;
+    }
+    if ctx
+        .power_sessions
+        .keep_while_in_use(ctx.pool, key, owner, Some(repo.id), flags)
+        .await
+    {
         return;
     }
     shutdown_repo_host(
@@ -1184,11 +1204,8 @@ async fn release_dependency_hold(
     event_repo_id: Option<i64>,
     hostname: &str,
 ) {
-    let Some((woke, _)) = ctx
-        .power_sessions
-        .end(PowerHostKey::RepoHost(repo_host_id), owner)
-        .await
-    else {
+    let key = PowerHostKey::RepoHost(repo_host_id);
+    let Some(flags @ (woke, _)) = ctx.power_sessions.end(key, owner).await else {
         return;
     };
     if !woke {
@@ -1210,6 +1227,13 @@ async fn release_dependency_hold(
         return;
     };
     if !repo.shutdown_after_backup {
+        return;
+    }
+    if ctx
+        .power_sessions
+        .keep_while_in_use(ctx.pool, key, owner, event_repo_id, flags)
+        .await
+    {
         return;
     }
     shutdown_repo_host(

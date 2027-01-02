@@ -61,6 +61,7 @@ pub fn ssh_relay_handler(
 ) -> impl std::future::Future<Output = impl IntoResponse> {
     let agent = agent_socket(std::env::var("SSH_AUTH_SOCK").ok());
     let relay = RelayRequest { hostname, client };
+    let ws = crate::ws::channel::limit_frames(ws);
     std::future::ready(ws.on_upgrade(|socket| handle_ssh_relay(socket, relay, state, agent)))
 }
 
@@ -695,6 +696,26 @@ mod tests {
                 .await
                 .expect("connect");
         (ws, state)
+    }
+
+    /// A message larger than any the encrypted channel sends ends the
+    /// connection before it is read, on the real route.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_oversized_message_on_the_real_route_is_never_read(pool: PgPool) {
+        let state = crate::test_support::build_test_state(pool, b"ssh-relay-test-secret-key");
+        let app = axum::Router::new()
+            .route(
+                "/ws/ssh-agent/{hostname}",
+                axum::routing::get(ssh_relay_handler),
+            )
+            .with_state(state);
+        let addr = crate::test_support::serve_on_loopback(app).await;
+
+        crate::ws::channel::tests::assert_frames_are_limited(&format!(
+            "ws://{addr}/ws/ssh-agent/web01"
+        ))
+        .await;
     }
 
     /// A fake SSH agent listening on a Unix socket in `dir`, and its path.

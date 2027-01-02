@@ -156,9 +156,11 @@ The script writes `ASSIMILATE_SECRET_KEY`, and a new `POSTGRES_PASSWORD` if ther
 |---------------------|---------|-------------|
 | `--kit <file>` | `-` | The recovery kit, `-` for standard input |
 | `--repository <name>` | The first in the kit that can be read | Recover from this repository |
-| `--archive <name>` | The newest | Recover this server backup |
+| `--archive <name>` | The newest the server wrote | Recover this server backup |
 
 `recover-server.sh` passes `--repository` and `--archive` on.
+
+The first line `recover` prints names the backup and when the server wrote it. Check that it is the one you expect. A line starting with `Passed over` names an archive that looks like a newer server backup but is not one: somebody who may write into the repository put it there. See [Security](#security).
 
 ### After the recovery
 
@@ -178,6 +180,7 @@ Recover into a second installation without network access to your agents once in
 ## Security
 
 - The dump and the other files are staged in a directory only the server's user can enter, with files only that user can read. They are removed when the backup ends, fails or is stopped. What a killed server left behind is removed when it starts again.
+- Every machine that backs up into the repository can add archives to it, also ones named like a server backup. The encrypted part of a server backup therefore names the archive it was written for and carries the checksum of the dump. `recover` passes over an archive whose name does not match, so an old backup cannot be put in place of the newest one. Backups from older versions do not name their archive: they are only used if there is no newer kind, or if you ask for one with `--archive`, and the most recently written one is taken.
 - The database password reaches `pg_dump` through its environment, not as an argument, so it is not in the process list.
 - The kit's encryption key is derived from the passphrase with Argon2id (256 MiB of memory, 3 passes, 4 lanes) and a random salt. The kit is encrypted with AES-256-GCM.
 - Changing the settings, starting and stopping a backup, and exporting the kit are recorded in the [audit log](audit-log.md). A kit is not handed out if that entry cannot be written.

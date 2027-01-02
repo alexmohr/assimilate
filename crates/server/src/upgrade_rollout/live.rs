@@ -48,7 +48,8 @@ impl LiveDriver {
                 .await
                 .map_err(|e| e.to_string());
         if let Err(error) = &result {
-            tracing::warn!(hostname = %job.hostname, error = %error, "agent self-update failed");
+            // The error can quote the agent, so it is logged escaped.
+            tracing::warn!(hostname = %job.hostname, error = ?error, "agent self-update failed");
         }
         let outcome = match &result {
             Ok(()) => AgentSelfUpdateOutcome::Succeeded,

@@ -79,6 +79,7 @@ pub fn ws_handler(
     client: ClientIp,
     State(state): State<AppState>,
 ) -> impl std::future::Future<Output = impl IntoResponse> {
+    let ws = crate::ws::channel::limit_frames(ws);
     std::future::ready(ws.on_upgrade(move |socket| handle_socket(socket, client, state)))
 }
 
@@ -399,9 +400,10 @@ async fn handle_agent_message_impl(
             error,
         } => {
             if let Some(reason) = error.as_deref() {
+                let logged_error = agent_text::Logged(reason);
                 tracing::warn!(
                     hostname = %hostname,
-                    error = %reason,
+                    error = %logged_error,
                     "virtual machine build failed on the agent"
                 );
             }
@@ -451,9 +453,10 @@ async fn handle_agent_message_impl(
             tracing::warn!(hostname = %hostname, "unexpected Enroll after handshake");
         }
         AgentToServer::RestartFailed { error_message } => {
+            let logged_error = agent_text::Logged(&error_message);
             tracing::error!(
                 hostname = %hostname,
-                error = %error_message,
+                error = %logged_error,
                 "agent restart failed"
             );
         }
@@ -1990,6 +1993,20 @@ exit 0
         );
     }
 
+    /// A message larger than any the encrypted channel sends ends the
+    /// connection before it is read, on the real route.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_oversized_message_on_the_real_route_is_never_read(pool: PgPool) {
+        let app = axum::Router::new()
+            .route("/ws/agent", axum::routing::get(ws_handler))
+            .with_state(build_test_state(pool));
+        let addr = crate::test_support::serve_on_loopback(app).await;
+
+        crate::ws::channel::tests::assert_frames_are_limited(&format!("ws://{addr}/ws/agent"))
+            .await;
+    }
+
     /// End to end over a real agent WebSocket: the Hello's instance id is
     /// recorded with the connection, a restore that waited for the agent is
     /// handed over once it has connected, and its answer settles it.
@@ -2377,6 +2394,27 @@ exit 0
         );
     }
 
+    /// An agent may claim a cancellation as often as it likes; without a
+    /// backup in flight there is nothing to sync, so none is queued.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_cancellation_of_nothing_queues_no_sync(pool: PgPool) {
+        let (agent, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+        let state = build_test_state(pool);
+
+        handle_agent_message(
+            &wire(&AgentToServer::BackupCancelled {
+                repo_id: RepoId(repo.id),
+            }),
+            &agent.hostname,
+            agent.id,
+            &state,
+        )
+        .await;
+
+        assert!(!state.background_task_tracker.any_active());
+    }
+
     /// A run the agent aborted may still have written an archive before the
     /// abort, and its prune may have removed others, so the cancellation is
     /// followed by the same sync - queued on the repository lock, and without
@@ -2395,6 +2433,17 @@ exit 0
             .power_sessions
             .reserve(host, crate::power::TEST_HOLD)
             .await;
+        crate::db::insert_backup_started(
+            &pool,
+            agent.id,
+            repo.id,
+            None,
+            Timestamp::now(),
+            None,
+            None,
+        )
+        .await
+        .expect("insert the running backup");
 
         let held = state.repo_lock.acquire(repo.id).await;
         let msg = serde_json::to_string(&AgentToServer::BackupCancelled {
@@ -4997,6 +5046,120 @@ exit 0
             &logs,
             "unexpected RestoreTestCompleted with no pending request"
         ));
+    }
+
+    /// Whatever text of an agent's ends up in the server's log stays on its
+    /// line, so an agent cannot forge an entry there.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_agent_cannot_forge_a_log_line(pool: PgPool) {
+        const FORGED: &str = "x\nFORGED entry";
+        let agent = crate::db::insert_agent(&pool, "forging-host", None, "hash", None, None)
+            .await
+            .expect("insert agent");
+        let state = build_test_state(pool);
+        let text = || FORGED.to_owned();
+        let (others_tx, _others_rx) = tokio::sync::oneshot::channel();
+        state
+            .pending_dryruns
+            .insert(text(), agent.id.saturating_add(1), others_tx)
+            .await;
+
+        let messages = [
+            AgentToServer::VmScanResult {
+                request_id: None,
+                vms: Vec::new(),
+                error: Some(text()),
+            },
+            AgentToServer::VmStageResult {
+                request_id: None,
+                outcome: shared::vm::VmSnapshotOutcome {
+                    name: text(),
+                    action: shared::vm::VmRunAction::Skipped,
+                    mode: shared::vm::VmSnapshotMode::Incremental,
+                    staged_bytes: 0,
+                    chain_length: 0,
+                    error: Some(text()),
+                },
+            },
+            AgentToServer::VmBuildResult {
+                request_id: text(),
+                outcome: None,
+                error: Some(text()),
+            },
+            AgentToServer::RestartFailed {
+                error_message: text(),
+            },
+            AgentToServer::BackupRejected {
+                repo_id: RepoId(1),
+                reason: text(),
+            },
+            AgentToServer::RestoreCompleted {
+                request_id: text(),
+                success: true,
+                files_restored: 0,
+                error_message: None,
+            },
+            AgentToServer::MigrateEncryptionCompleted {
+                request_id: text(),
+                success: true,
+                error_message: None,
+            },
+            // This one is a request sent to another agent.
+            AgentToServer::DryRunResult {
+                request_id: text(),
+                files: Vec::new(),
+                total_size: 0,
+                error_message: None,
+            },
+            AgentToServer::DryRunResult {
+                request_id: format!("{FORGED} 2"),
+                files: Vec::new(),
+                total_size: 0,
+                error_message: None,
+            },
+            AgentToServer::LiveFileRead {
+                request_id: text(),
+                file: shared::live_file::LiveFile::Binary,
+            },
+            AgentToServer::RestoreTestCompleted {
+                request_id: text(),
+                report: shared::restore_test::RestoreTestReport {
+                    files_verified: 0,
+                    bytes_verified: 0,
+                    failure: None,
+                },
+            },
+            AgentToServer::OperationFailed {
+                request_id: format!("{FORGED} 3"),
+                error: text(),
+            },
+            AgentToServer::UnsupportedMessage {
+                request_id: format!("{FORGED} 4"),
+                message_type: text(),
+            },
+            AgentToServer::UpdateStaged {
+                request_id: text(),
+                version: text(),
+            },
+            AgentToServer::DeleteArchivesResult {
+                request_id: text(),
+                success: true,
+                deleted_count: 0,
+                error_message: None,
+            },
+        ];
+        for message in &messages {
+            let ((), logs) = crate::test_support::formatted_logs_while(Box::pin(
+                handle_agent_message(&wire(message), &agent.hostname, agent.id, &state),
+            ))
+            .await;
+            assert!(logs.contains("FORGED entry"), "{message:?} logs nothing");
+            assert!(
+                !logs.lines().any(|line| line.starts_with("FORGED")),
+                "{message:?}: {logs}"
+            );
+        }
     }
 
     /// Messages the server only logs - a second Hello, a failed restart, a

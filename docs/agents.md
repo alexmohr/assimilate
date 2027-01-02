@@ -128,11 +128,13 @@ Use **New > Install command** when the server cannot reach the host over SSH, so
 On Linux and macOS the command looks like this:
 
 ```bash
-curl -fsSL https://your-server/install.sh | sudo sh -s -- \
+{ echo BORG_ENROLLMENT_TOKEN=<enrollment token>; curl -fsSL https://your-server/install.sh; } \
+  | sudo sh -s -- \
   --server https://your-server \
-  --token <enrollment token> \
   --server-key <server key>
 ```
+
+The enrollment token goes in ahead of the script instead of as an option, because every user of a host can read the arguments of its running processes. The older `--token` option still works and prints a warning.
 
 On Windows, run it from an administrator PowerShell:
 
@@ -190,7 +192,7 @@ The server gives the same answer for an unknown, expired, revoked or used token,
 Creating, using and revoking a token each write an entry to the [audit log](audit-log.md#tokens). None of them records the token.
 
 !!! note
-    The enrollment token appears on the command line of `sudo sh` while the script runs, where other local users can read it. It is single-use and short-lived, so a token read that way is worth nothing once the host has enrolled. Use the manual steps, which pass it through the environment, to avoid even that.
+    The commands contain the enrollment token, so your shell may keep it in its history. It is single-use and short-lived, so it is worth nothing once the host has enrolled.
 
 !!! warning
     Serve the server over HTTPS for this flow. The script, the agent binary and its SHA-256 all come from the same server, so over plain `http://` anyone who can modify the traffic can serve a changed script and binary with a matching checksum. The checksum then proves nothing. The encrypted, key-pinned channel only protects the enrollment that follows, not these downloads. `install.sh` prints a warning when `--server` starts with `http://`.
@@ -540,7 +542,7 @@ An SSH upgrade is a regular [deploy](#ssh-deploy-from-dashboard): it also instal
 You can close the dialog while the rollout runs; a banner on the **Agents** page shows its progress and reopens it. The server keeps one rollout at a time, in memory, so a rollout in progress when the server restarts stops, although hosts that were already upgraded stay upgraded. Each rollout, and each host's self-update, writes an entry to the [audit log](audit-log.md#agents).
 
 !!! note
-    **Upgrade all** needs the same permission as **Deploy agent**: an admin, or the [Upgrade Agent](access-control.md#roles) permission. For a user who is not an admin, the same SSH destination rules apply to the hosts upgraded over SSH.
+    **Upgrade all** needs the same permission as **Deploy agent**: an admin, or the [Upgrade Agent](access-control.md#roles) permission. For a user who is not an admin, the same SSH destination rules apply to the hosts upgraded over SSH. Stopping or dismissing a rollout is left to users who can see every host in it, so nobody stops the upgrade of a [hidden](access-control.md) or otherwise invisible host.
 
 ### Agents Older Than the Server
 

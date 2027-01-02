@@ -249,7 +249,8 @@ async fn agents_update_themselves_only_with_a_signed_build(pool: PgPool) {
 }
 
 /// A holder of **Upgrade Agent** who is not an admin can neither put a
-/// hidden agent in a rollout nor see it in one an admin started.
+/// hidden agent in a rollout, nor see it in one an admin started, nor stop or
+/// dismiss that rollout.
 #[cfg(unix)]
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
@@ -285,9 +286,24 @@ async fn a_hidden_agent_is_the_admins_alone_in_a_rollout(pool: PgPool) {
     .unwrap();
     assert_eq!(started.hosts.len(), 2);
 
-    let seen = get_rollout(State(state.clone()), upgrader).await.unwrap().0;
+    let seen = get_rollout(State(state.clone()), upgrader.clone())
+        .await
+        .unwrap()
+        .0;
     let seen: Vec<i64> = seen.hosts.iter().map(|host| host.agent_id).collect();
     assert_eq!(seen, [shown.id]);
+
+    let stopped = stop_rollout(State(state.clone()), upgrader.clone()).await;
+    assert!(
+        matches!(&stopped, Err(ApiError::Forbidden(_))),
+        "{stopped:?}"
+    );
+    let dismissed = dismiss_rollout(State(state.clone()), upgrader).await;
+    assert!(
+        matches!(&dismissed, Err(ApiError::Forbidden(_))),
+        "{dismissed:?}"
+    );
+    assert!(state.upgrade_rollouts.status().is_some());
 }
 
 /// An admin starts a rollout, follows it, retries the hosts that failed,

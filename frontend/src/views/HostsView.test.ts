@@ -2117,7 +2117,7 @@ describe('HostsView install command tab', () => {
       tag_ids: [3],
     })
     const command = document.querySelector('[data-testid="install-command"]')
-    expect(command?.textContent).toContain('--token enr_secret')
+    expect(command?.textContent).toContain('BORG_ENROLLMENT_TOKEN=enr_secret')
     expect(command?.textContent).toContain('--server-key SERVERKEY=')
   })
 

@@ -9,13 +9,14 @@ type VueRouterModule = typeof VueRouter
 
 const toastSuccess = vi.fn()
 const toastError = vi.fn()
+const toastInfo = vi.fn()
 const routerPush = vi.fn()
 
 vi.mock('../api/client', () => ({
   apiClient: { post: vi.fn(), delete: vi.fn() },
 }))
 vi.mock('../composables/useToast', () => ({
-  useToast: () => ({ success: toastSuccess, error: toastError }),
+  useToast: () => ({ success: toastSuccess, error: toastError, info: toastInfo }),
 }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<VueRouterModule>()),
@@ -322,6 +323,17 @@ describe('RepoDangerZone', () => {
       await confirmVia(wrapper, 'Delete repository', 'Destroy Forever')
 
       expect(apiClient.post).toHaveBeenCalledWith('/repos/12/destroy')
+      expect(routerPush).toHaveBeenCalledWith('/repos')
+    })
+
+    it('says so when the host is still deleting the repository', async () => {
+      vi.mocked(apiClient.post).mockResolvedValueOnce({ status: 202 })
+      const wrapper = mount()
+      await confirmVia(wrapper, 'Delete repository', 'Destroy Forever')
+
+      expect(toastInfo).toHaveBeenCalledWith(
+        expect.stringContaining('The host is still deleting server-daily'),
+      )
       expect(routerPush).toHaveBeenCalledWith('/repos')
     })
 

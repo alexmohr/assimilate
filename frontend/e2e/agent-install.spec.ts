@@ -23,7 +23,7 @@ test.describe('Install command', () => {
 
     const command = page.getByTestId('install-command')
     await expect(command).toContainText('/install.sh')
-    await expect(command).toContainText('--token enr_')
+    await expect(command).toContainText('BORG_ENROLLMENT_TOKEN=enr_')
     await expect(command).toContainText('--server-key')
     await expect(page.getByTestId('install-expiry')).toContainText('Expires in')
 

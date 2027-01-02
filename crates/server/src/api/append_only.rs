@@ -571,7 +571,7 @@ async fn disable(
         }
     }
 
-    let edit = match ssh::append_only::disable(ctx.login(), access).await {
+    let edit = match ssh::append_only::disable(ctx.login(), &ctx.repo_paths(), access).await {
         Ok(edit) => edit,
         Err(e) => {
             let e = e.unless_refused()?;
@@ -1170,7 +1170,7 @@ pub(super) async fn with_new_repositories_allowed<T>(
 /// Takes the repository's lock if nobody holds it. A maintenance run holds it
 /// for the whole run, so what needs to stay out of a run's way - the queue of
 /// deletions, the archives marked vanished - is changed only while holding it.
-async fn lock_unless_busy(
+pub(super) async fn lock_unless_busy(
     state: &AppState,
     repo_id: i64,
 ) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
@@ -1327,7 +1327,7 @@ async fn write_login_paths(
         // The last repository left the login, so there is nothing to restrict
         // the key to, and no repository left to turn it off through later:
         // take the restriction off now.
-        let edit = ssh::append_only::disable(login, Access::ServerKey)
+        let edit = ssh::append_only::disable(login, &paths, Access::ServerKey)
             .await
             .map_err(|e| {
                 ApiError::BadGateway(format!(

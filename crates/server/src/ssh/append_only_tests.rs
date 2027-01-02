@@ -52,6 +52,8 @@ struct HostState {
     open_for_writing: HashSet<String>,
     /// The commands run over `exec`, answered with success.
     commands: Vec<String>,
+    /// The commands [`StuckCommands::Hang`] keeps running.
+    hanging: Vec<(russh::server::Handle, ChannelId)>,
     /// When a file was last modified, for the files [`Fixture::put`] added.
     mtimes: HashMap<String, u32>,
     faults: Faults,
@@ -97,6 +99,15 @@ impl Clock {
     }
 }
 
+/// How a command on the host does not end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StuckCommands {
+    /// It runs until [`Fixture::finish_commands`].
+    Hang,
+    /// The host stops answering anything once it starts.
+    FreezeHost,
+}
+
 /// Ways the host misbehaves on purpose, set per test.
 #[derive(Default)]
 pub(crate) struct Faults {
@@ -110,6 +121,8 @@ pub(crate) struct Faults {
     pub(crate) exit_status: u32,
     /// Commands end without the host reporting how they went.
     pub(crate) exit_unreported: Option<Unreported>,
+    /// What a command that starts does instead of ending.
+    pub(crate) stuck_commands: Option<StuckCommands>,
     /// A path whose writes fail once this many have succeeded.
     pub(crate) fail_writes_to: Option<(String, usize)>,
     /// A path whose closes fail after it was opened for writing.
@@ -294,13 +307,18 @@ impl Handler for Connection {
 
     keep_offered_channels!();
 
-    fn exec_request(
+    async fn exec_request(
         &mut self,
         channel: ChannelId,
         data: &[u8],
         session: &mut Session,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        std::future::ready(self.exec(channel, data, session))
+    ) -> Result<(), Self::Error> {
+        let frozen = self.state.lock().expect("state").faults.stuck_commands
+            == Some(StuckCommands::FreezeHost);
+        if frozen {
+            std::future::pending::<()>().await;
+        }
+        self.exec(channel, data, session)
     }
 
     async fn subsystem_request(
@@ -368,6 +386,10 @@ impl Connection {
             state
                 .commands
                 .push(String::from_utf8_lossy(data).into_owned());
+            if state.faults.stuck_commands == Some(StuckCommands::Hang) {
+                state.hanging.push((session.handle(), channel));
+                return session.channel_success(channel);
+            }
             (
                 state.faults.exit_status,
                 state.faults.exit_unreported.is_none(),
@@ -841,6 +863,19 @@ impl Fixture {
             .unwrap_or(0)
     }
 
+    /// Ends the commands that [`StuckCommands::Hang`] kept running, with success.
+    pub(crate) async fn finish_commands(&self) {
+        let hanging = std::mem::take(&mut self.state.lock().expect("state").hanging);
+        for (session, channel) in hanging {
+            session
+                .exit_status_request(channel, 0)
+                .await
+                .expect("exit status");
+            session.eof(channel).await.expect("eof");
+            session.close(channel).await.expect("close");
+        }
+    }
+
     /// The commands run on the host over `exec`.
     pub(crate) fn commands(&self) -> Vec<String> {
         self.state.lock().expect("state").commands.clone()
@@ -877,6 +912,18 @@ impl Fixture {
             .expect("state")
             .files
             .insert(AUTHORIZED_KEYS.to_owned(), text.as_bytes().to_vec());
+    }
+
+    fn set_authorized_keys_bytes(&self, bytes: &[u8]) {
+        let mut state = self.state.lock().expect("state");
+        state
+            .files
+            .insert(AUTHORIZED_KEYS.to_owned(), bytes.to_vec());
+    }
+
+    fn bytes(&self, path: &str) -> Vec<u8> {
+        let state = self.state.lock().expect("state");
+        state.files.get(path).cloned().unwrap_or_default()
     }
 
     async fn maintenance(&self) -> PublicKey {
@@ -1130,9 +1177,13 @@ async fn turning_it_off_restores_the_plain_key_and_removes_the_maintenance_key()
         .await
         .expect("enable");
 
-    host.scoped(disable(host.login(), Access::ServerKey))
-        .await
-        .expect("disable");
+    host.scoped(disable(
+        host.login(),
+        &paths(&["/srv/borg/a"]),
+        Access::ServerKey,
+    ))
+    .await
+    .expect("disable");
 
     let text = host.authorized_keys();
     assert_eq!(
@@ -1142,6 +1193,144 @@ async fn turning_it_off_restores_the_plain_key_and_removes_the_maintenance_key()
     assert!(!text.contains(MAINTENANCE_COMMENT), "{text}");
     assert!(text.contains("bob"), "{text}");
     assert!(!text.contains("command="), "{text}");
+}
+
+#[tokio::test]
+async fn turning_it_off_restores_the_restriction_the_admin_had_set() {
+    let host = Fixture::start(HostOptions::default()).await;
+    // The password lets the server in, since its own key gets no SFTP.
+    let by_hand = format!(
+        "command=\"borg serve --restrict-to-path /srv\",restrict {}\n",
+        host.backup.to_openssh().expect("key")
+    );
+    host.set_authorized_keys(&by_hand);
+    host.scoped(enable(
+        host.login(),
+        &paths(&["/srv/borg/a"]),
+        Access::Password(PASSWORD),
+    ))
+    .await
+    .expect("enable");
+    let restricted = host.authorized_keys();
+
+    let edit = host
+        .scoped(disable(
+            host.login(),
+            &paths(&["/srv/borg/a"]),
+            Access::ServerKey,
+        ))
+        .await
+        .expect("disable");
+
+    assert_eq!(host.authorized_keys(), by_hand);
+
+    // Neither key of the server's could edit the file now, so the session
+    // that did is the one that undoes it.
+    assert!(format!("{edit:?}").contains("Session"), "{edit:?}");
+    host.scoped(undo(host.login(), &edit)).await.expect("undo");
+    assert_eq!(host.authorized_keys(), restricted);
+}
+
+#[tokio::test]
+async fn turning_it_off_without_a_copy_limits_the_key_to_its_repositories() {
+    let host = Fixture::start(HostOptions::default()).await;
+    let edit = host
+        .enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    assert!(format!("{edit:?}").contains("Maintenance"), "{edit:?}");
+    host.remove(BACKUP_COPY);
+
+    host.scoped(disable(
+        host.login(),
+        &paths(&["/srv/borg/a"]),
+        Access::ServerKey,
+    ))
+    .await
+    .expect("disable");
+
+    let text = host.authorized_keys();
+    assert!(
+        text.contains(
+            "command=\"borg serve --restrict-to-repository '/srv/borg/a'\",restrict ssh-ed25519"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains(MAINTENANCE_COMMENT), "{text}");
+}
+
+#[tokio::test]
+async fn turning_it_off_with_no_repository_and_no_key_before_takes_the_key_out() {
+    let host = Fixture::start(HostOptions::default()).await;
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    let restricted = host.authorized_keys();
+    host.put(BACKUP_COPY, Vec::new(), 1);
+
+    let edit = host
+        .scoped(disable(host.login(), &[], Access::ServerKey))
+        .await
+        .expect("disable");
+
+    assert_eq!(
+        authorized_keys::restriction_of(&host.authorized_keys(), &host.backup),
+        Restriction::Absent
+    );
+    host.scoped(undo(host.login(), &edit)).await.expect("undo");
+    assert_eq!(host.authorized_keys(), restricted);
+}
+
+#[tokio::test]
+async fn turning_it_off_works_without_a_copy_but_not_for_a_path_that_cannot_be_quoted() {
+    let host = Fixture::start(HostOptions::default()).await;
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    let restricted = host.authorized_keys();
+    host.remove(BACKUP_COPY);
+    host.fault(|f| f.deny_stat = Some(BACKUP_COPY.to_owned()));
+    let off = async |path: &str| {
+        host.scoped(disable(host.login(), &paths(&[path]), Access::ServerKey))
+            .await
+    };
+
+    let error = off("/srv/\"a").await.expect_err("the path is unsafe");
+    assert!(error.to_string().contains("in a forced command"), "{error}");
+    assert_eq!(host.authorized_keys(), restricted);
+
+    off("/srv/borg/a").await.expect("disable");
+    assert!(
+        host.authorized_keys()
+            .contains("borg serve --restrict-to-repository '/srv/borg/a'"),
+        "{}",
+        host.authorized_keys()
+    );
+}
+
+#[tokio::test]
+async fn a_copy_that_cannot_be_read_stops_turning_it_off() {
+    let host = Fixture::start(HostOptions::default()).await;
+    host.enable_with_server_key(&["/srv/borg/a"])
+        .await
+        .expect("enable");
+    let restricted = host.authorized_keys();
+    host.fault(|f| f.fail_reads_of = Some(BACKUP_COPY.to_owned()));
+
+    let result = host
+        .scoped(disable(
+            host.login(),
+            &paths(&["/srv/borg/a"]),
+            Access::ServerKey,
+        ))
+        .await;
+
+    let error = result.expect_err("the copy is unreadable").to_string();
+    assert!(
+        error.contains("failed to read .ssh/authorized_keys.assimilate-backup"),
+        "{error}"
+    );
+    assert_eq!(host.authorized_keys(), restricted);
 }
 
 /// A Storage Box: the provider's borg, a path relative to the home directory,
@@ -1224,7 +1413,11 @@ async fn undoing_a_removal_puts_the_restriction_back() {
         .expect("enable");
     let restricted = host.authorized_keys();
     let edit = host
-        .scoped(disable(host.login(), Access::ServerKey))
+        .scoped(disable(
+            host.login(),
+            &paths(&["/srv/borg/a"]),
+            Access::ServerKey,
+        ))
         .await
         .expect("disable");
     assert_ne!(host.authorized_keys(), restricted);
@@ -1455,7 +1648,13 @@ async fn turning_it_off_with_a_write_that_does_not_stick_puts_the_file_back() {
     let next = host.keys_writes();
     host.fault(|f| f.drop_keys_write = Some(next));
 
-    let result = host.scoped(disable(host.login(), Access::ServerKey)).await;
+    let result = host
+        .scoped(disable(
+            host.login(),
+            &paths(&["/srv/borg/a"]),
+            Access::ServerKey,
+        ))
+        .await;
 
     assert!(matches!(result, Err(SetupError::NotWritten)), "{result:?}");
     assert_eq!(host.authorized_keys(), restricted);
@@ -1609,7 +1808,13 @@ async fn turning_it_off_puts_the_restriction_back_when_the_host_refuses_the_plai
     let enabled = host.authorized_keys();
     host.fault(|f| f.refuse_backup_when = Some(Restriction::Unrestricted));
 
-    let result = host.scoped(disable(host.login(), Access::ServerKey)).await;
+    let result = host
+        .scoped(disable(
+            host.login(),
+            &paths(&["/srv/borg/a"]),
+            Access::ServerKey,
+        ))
+        .await;
 
     assert!(
         matches!(result, Err(SetupError::BackupKeyRejected)),
@@ -1635,7 +1840,13 @@ async fn turning_it_off_reports_a_host_that_refuses_the_plain_key_and_the_undo()
         f.fail_writes_to = Some((AUTHORIZED_KEYS.to_owned(), 1));
     });
 
-    let result = host.scoped(disable(host.login(), Access::ServerKey)).await;
+    let result = host
+        .scoped(disable(
+            host.login(),
+            &paths(&["/srv/borg/a"]),
+            Access::ServerKey,
+        ))
+        .await;
 
     assert!(
         matches!(result, Err(SetupError::BackupKeyRejected)),
@@ -1777,6 +1988,69 @@ async fn an_sftp_deploy_whose_write_the_host_refuses_reports_the_write() {
         error.contains("failed to save authorized_keys: writing failed"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn an_sftp_deploy_that_cannot_read_the_file_leaves_it_alone() {
+    let host = host_without_the_servers_key().await;
+    host.set_authorized_keys("ssh-ed25519 AAAA bob\n");
+    host.fault(|f| f.fail_reads_of = Some(AUTHORIZED_KEYS.to_owned()));
+
+    let error = failed_deploy(&host, &deploy_request(host.port)).await;
+
+    assert!(error.contains("failed to read authorized_keys"), "{error}");
+    assert_eq!(host.authorized_keys(), "ssh-ed25519 AAAA bob\n");
+}
+
+#[tokio::test]
+async fn a_refused_deploy_write_leaves_the_other_keys_in_place() {
+    let host = host_without_the_servers_key().await;
+    host.set_authorized_keys("ssh-ed25519 AAAA bob\n");
+    host.fault(|f| f.fail_writes_to = Some((AUTHORIZED_KEYS.to_owned(), 0)));
+
+    failed_deploy(&host, &deploy_request(host.port)).await;
+
+    assert_eq!(host.authorized_keys(), "ssh-ed25519 AAAA bob\n");
+}
+
+#[tokio::test]
+async fn an_sftp_deploy_adds_the_key_after_what_the_file_holds() {
+    // Latin-1, and no newline at the end.
+    const OTHERS: &[u8] = b"ssh-ed25519 AAAA J\xf6rg";
+    let host = host_without_the_servers_key().await;
+    host.set_authorized_keys_bytes(OTHERS);
+
+    let response = host
+        .scoped(super::deploy_key(&deploy_request(host.port)))
+        .await
+        .unwrap();
+
+    assert!(response.success, "{:?}", response.error);
+    let bytes = host.bytes(AUTHORIZED_KEYS);
+    assert!(bytes.starts_with(OTHERS), "{bytes:?}");
+    let added = bytes.get(OTHERS.len()..).expect("the added key");
+    assert!(added.starts_with(b"\nssh-ed25519 "), "{added:?}");
+    assert!(added.ends_with(b"\n"), "{added:?}");
+}
+
+#[tokio::test]
+async fn an_sftp_deploy_creates_the_file_the_host_does_not_have() {
+    let host = Fixture::start(HostOptions {
+        server_key_authorized: false,
+        no_authorized_keys: true,
+        ..HostOptions::default()
+    })
+    .await;
+
+    let response = host
+        .scoped(super::deploy_key(&deploy_request(host.port)))
+        .await
+        .unwrap();
+
+    assert!(response.success, "{:?}", response.error);
+    let text = host.authorized_keys();
+    assert!(text.starts_with("ssh-ed25519 "), "{text}");
+    assert_eq!(text.lines().count(), 1);
 }
 
 #[tokio::test]

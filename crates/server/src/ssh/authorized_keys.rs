@@ -70,6 +70,15 @@ pub fn forced_command(
     remote_borg: Option<RemoteBorg>,
     repo_paths: &[String],
 ) -> Result<String, AuthorizedKeysError> {
+    serve_command(remote_borg, "serve --append-only", repo_paths)
+}
+
+/// `serve`, run by the host's borg and limited to `repo_paths`.
+fn serve_command(
+    remote_borg: Option<RemoteBorg>,
+    serve: &str,
+    repo_paths: &[String],
+) -> Result<String, AuthorizedKeysError> {
     if repo_paths.is_empty() {
         return Err(AuthorizedKeysError::NoRepositories);
     }
@@ -87,7 +96,7 @@ pub fn forced_command(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(format!(
-        "{} serve --append-only {}",
+        "{} {serve} {}",
         remote_executable(remote_borg),
         restrictions.join(" ")
     ))
@@ -116,11 +125,54 @@ pub fn restricted_line(
     remote_borg: Option<RemoteBorg>,
     repo_paths: &[String],
 ) -> Result<String, AuthorizedKeysError> {
-    let command = forced_command(remote_borg, repo_paths)?;
-    Ok(format!(
-        "command=\"{command}\",restrict {}",
-        key_line(backup)
+    Ok(forced_line(
+        backup,
+        &forced_command(remote_borg, repo_paths)?,
     ))
+}
+
+fn forced_line(key: &PublicKey, command: &str) -> String {
+    format!("command=\"{command}\",restrict {}", key_line(key))
+}
+
+/// The agents' key's lines for a login that stops being append-only.
+///
+/// They are the ones in `first_copy`, the file as Assimilate first found it,
+/// so that a restriction the admin had set comes back with them. A copy that
+/// holds the key in RFC 4716 format alone gives a plain line. Without the key
+/// in the copy, it is limited to the repositories at `repo_paths`, and has no
+/// line at all when there are none.
+///
+/// # Errors
+///
+/// Returns [`AuthorizedKeysError::UnsafePath`] as [`forced_command`] does.
+pub fn lines_without_append_only(
+    first_copy: &str,
+    backup: &PublicKey,
+    remote_borg: Option<RemoteBorg>,
+    repo_paths: &[String],
+) -> Result<Vec<String>, AuthorizedKeysError> {
+    let original: Vec<String> = first_copy
+        .lines()
+        .filter(|line| {
+            parse_line(line).is_some_and(|parsed| {
+                parsed.key.key_data() == backup.key_data()
+                    && classify(parsed.options) != Restriction::AppendOnly
+            })
+        })
+        .map(str::to_owned)
+        .collect();
+    if !original.is_empty() {
+        return Ok(original);
+    }
+    if ssh2_keys::holds(first_copy, backup) {
+        return Ok(vec![key_line(backup)]);
+    }
+    if repo_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let command = serve_command(remote_borg, "serve", repo_paths)?;
+    Ok(vec![forced_line(backup, &command)])
 }
 
 /// The maintenance key's line: unrestricted, so the server keeps its shell
@@ -315,16 +367,21 @@ pub fn with_restricted_backup_key(
 #[must_use]
 pub fn with_restricted_line(existing: &str, backup: &PublicKey, restricted: &str) -> String {
     let openssh_only = ssh2_keys::lines_without(existing, backup).join("\n");
-    replace_key_lines(&openssh_only, backup, restricted)
+    replace_key_lines(&openssh_only, backup, &[restricted.to_owned()])
 }
 
-/// Turns append-only off: the agents' key becomes a plain line again and the
-/// maintenance key's line, any older one, and the certificate authority's are
-/// removed.
+/// Turns append-only off: the agents' key gets `backup_lines`, which
+/// [`lines_without_append_only`] chose, and the maintenance key's line, any
+/// older one, and the certificate authority's are removed.
 #[must_use]
-pub fn without_append_only(existing: &str, backup: &PublicKey, maintenance: &PublicKey) -> String {
-    let plain = replace_key_lines(existing, backup, &key_line(backup));
-    let kept: Vec<String> = plain
+pub fn without_append_only(
+    existing: &str,
+    backup: &PublicKey,
+    maintenance: &PublicKey,
+    backup_lines: &[String],
+) -> String {
+    let restored = replace_key_lines(existing, backup, backup_lines);
+    let kept: Vec<String> = restored
         .lines()
         .filter(|line| !holds_key(line, maintenance) && !names_maintenance_key(line))
         .filter(|line| !names_ca(line))
@@ -333,27 +390,22 @@ pub fn without_append_only(existing: &str, backup: &PublicKey, maintenance: &Pub
     join(&kept)
 }
 
-/// Replaces every line that holds `key` with `replacement` (once), or appends
-/// it when none does.
-fn replace_key_lines(existing: &str, key: &PublicKey, replacement: &str) -> String {
-    let mut replaced = false;
-    let mut lines: Vec<String> = lines_of(existing)
-        .into_iter()
-        .filter_map(|line| {
-            if !holds_key(&line, key) {
-                return Some(line);
-            }
-            if replaced {
-                return None;
-            }
-            replaced = true;
-            Some(replacement.to_owned())
-        })
+/// Puts `replacements` where the first line that holds `key` is, or at the end
+/// when none does, and takes every line that holds it out.
+fn replace_key_lines(existing: &str, key: &PublicKey, replacements: &[String]) -> String {
+    let lines = lines_of(existing);
+    let at = lines
+        .iter()
+        .position(|line| holds_key(line, key))
+        .unwrap_or(lines.len());
+    let (before, from) = lines.split_at(at);
+    let kept: Vec<String> = before
+        .iter()
+        .chain(replacements)
+        .chain(from.iter().filter(|line| !holds_key(line, key)))
+        .cloned()
         .collect();
-    if !replaced {
-        lines.push(replacement.to_owned());
-    }
-    join(&lines)
+    join(&kept)
 }
 
 /// What the file says about the agents' key.
@@ -711,7 +763,7 @@ mod tests {
             key_line(&backup)
         );
 
-        let off = without_append_only(&existing, &backup, &current);
+        let off = without_append_only(&existing, &backup, &current, &[key_line(&backup)]);
 
         assert!(!off.contains(MAINTENANCE_COMMENT), "{off}");
         assert!(off.contains(&alice));
@@ -742,12 +794,87 @@ mod tests {
             .unwrap(),
             &maintenance,
         );
-        let off = without_append_only(&on, &backup, &maintenance);
+        let off = without_append_only(&on, &backup, &maintenance, &[key_line(&backup)]);
 
         assert_eq!(restriction_of(&off, &backup), Restriction::Unrestricted);
         assert!(!off.contains(MAINTENANCE_COMMENT));
         assert!(off.contains(&key_line(&other)));
         assert_eq!(off.lines().count(), 2);
+    }
+
+    #[test]
+    fn a_restriction_from_before_append_only_comes_back() {
+        let backup = key("assimilate-server");
+        let by_hand = format!(
+            "command=\"borg serve --restrict-to-path /srv\",restrict {}",
+            key_line(&backup)
+        );
+        let second = format!("from=\"10.0.0.1\" {}", key_line(&backup));
+        let first_copy = format!("{}\n{by_hand}\n{second}\n", key_line(&key("alice")));
+
+        let lines =
+            lines_without_append_only(&first_copy, &backup, None, &paths(&["/srv/a"])).unwrap();
+
+        assert_eq!(lines, [by_hand.clone(), second.clone()]);
+        let on = restricted_line(&backup, None, &paths(&["/srv/a"])).unwrap();
+        let off = without_append_only(&format!("# top\n{on}\n# end\n"), &backup, &key("m"), &lines);
+        assert_eq!(off, format!("# top\n{by_hand}\n{second}\n# end\n"));
+    }
+
+    #[test]
+    fn a_key_that_was_never_there_unrestricted_stays_limited_to_the_repositories() {
+        let backup = key("assimilate-server");
+        let append_only = restricted_line(&backup, None, &paths(&["/srv/a"])).unwrap();
+        for first_copy in ["", append_only.as_str()] {
+            let lines =
+                lines_without_append_only(first_copy, &backup, None, &paths(&["/srv/a", "/srv/b"]))
+                    .unwrap();
+            assert_eq!(
+                lines,
+                [format!(
+                    "command=\"borg serve --restrict-to-repository '/srv/a' \
+                     --restrict-to-repository '/srv/b'\",restrict {}",
+                    key_line(&backup)
+                )]
+            );
+            assert_eq!(
+                lines_without_append_only(first_copy, &backup, None, &[]),
+                Ok(Vec::new()),
+                "without a repository there is nothing to let the key in for"
+            );
+        }
+        assert!(matches!(
+            lines_without_append_only("", &backup, None, &paths(&["/srv/\"a"])),
+            Err(AuthorizedKeysError::UnsafePath(_))
+        ));
+    }
+
+    #[test]
+    fn a_key_that_was_there_in_rfc_4716_format_alone_gets_a_plain_line() {
+        let backup = key("assimilate-server");
+        assert_eq!(
+            lines_without_append_only(
+                &ssh2_keys::block(&backup),
+                &backup,
+                None,
+                &paths(&["/srv/a"])
+            ),
+            Ok(vec![key_line(&backup)])
+        );
+    }
+
+    #[test]
+    fn a_login_no_repository_is_left_on_loses_the_key() {
+        let (backup, maintenance) = (key("assimilate-server"), key("m"));
+        let alice = key_line(&key("alice"));
+        let on = with_maintenance_key(
+            &with_restricted_backup_key(&alice, &backup, None, &paths(&["/srv/a"])).unwrap(),
+            &maintenance,
+        );
+        assert_eq!(
+            without_append_only(&on, &backup, &maintenance, &[]),
+            format!("{alice}\n")
+        );
     }
 
     #[test]
@@ -976,7 +1103,7 @@ mod tests {
         let (backup, maintenance, ca) = (key("assimilate-server"), key(""), key(""));
         let text = with_ca(&with_maintenance_key("", &maintenance), &ca);
 
-        let off = without_append_only(&text, &backup, &maintenance);
+        let off = without_append_only(&text, &backup, &maintenance, &[key_line(&backup)]);
 
         assert_eq!(off.trim(), backup.to_openssh().unwrap());
     }

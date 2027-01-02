@@ -29,7 +29,7 @@ const props = defineProps<{
 const emit = defineEmits<{ error: [message: string]; changed: [] }>()
 
 const router = useRouter()
-const { success: toastSuccess, error: toastError } = useToast()
+const { success: toastSuccess, error: toastError, info: toastInfo } = useToast()
 
 const showConfirmRelocationDialog = ref(false)
 const confirmRelocationLoading = ref(false)
@@ -105,7 +105,11 @@ async function confirmRemove(): Promise<void> {
 async function confirmDelete(): Promise<void> {
   deleteLoading.value = true
   try {
-    await destroyRepo(props.repo.id)
+    if ((await destroyRepo(props.repo.id)) === 'deleting') {
+      toastInfo(
+        `The host is still deleting ${props.repo.name}. The repository stays in the list until that has finished.`,
+      )
+    }
     void router.push('/repos')
   } catch (e: unknown) {
     emit('error', extractError(e))

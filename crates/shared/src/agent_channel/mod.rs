@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 pub use key::{ChannelKeyMatch, ChannelKeys, ChannelPrivateKey, ChannelPublicKey};
 use snow::{Builder, HandshakeState};
-pub use transport::{MessageKind, MessageLimit, Opener, Sealer};
+pub use transport::{MAX_FRAME_LEN, MessageKind, MessageLimit, Opener, Sealer};
 
 /// The Noise protocol name. Changing it, or [`PROLOGUE`], makes every
 /// handshake with a peer on the old value fail.

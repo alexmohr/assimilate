@@ -5,11 +5,15 @@
 
 use std::{collections::HashMap, path::Path};
 
-use shared::server_backup::{ARCHIVE_PREFIX, is_server_backup};
+use shared::{
+    server_backup::{ARCHIVE_PREFIX, is_server_backup},
+    time::Timestamp,
+};
 use sqlx::PgPool;
+use tempfile::TempDir;
 
 use super::{
-    bundle::{self, BundleError, DUMP_FILE, SEALED_FILE},
+    bundle::{self, Binding, BundleError, DUMP_FILE, SEALED_FILE, SealedServer},
     kit::{KitContents, KitRepo},
     pg::{self, PgConnection, PgToolError, PgTools},
     run_borg,
@@ -22,7 +26,8 @@ use crate::{
 };
 
 /// What to recover from. By default the first repository of the kit that can
-/// be read and holds a server backup, and its newest one.
+/// be read and holds a server backup, and the newest one there that the server
+/// wrote under that name.
 #[derive(Debug, Clone, Default)]
 pub struct Source {
     /// The repository's name.
@@ -38,8 +43,12 @@ pub struct Recovered {
     pub repository: String,
     /// The archive it came from.
     pub archive: String,
+    /// When the server wrote it.
+    pub created_at: Timestamp,
     /// The version of the server that wrote it.
     pub server_version: String,
+    /// The archives named like a newer backup that were not taken, and why.
+    pub passed_over: Vec<(String, String)>,
     /// The environment variables the old server ran with, for the admin to
     /// compare with the new one's.
     pub settings: Vec<(String, String)>,
@@ -132,32 +141,120 @@ impl Opened {
         run_borg(&self.borg, what, &super::args(args), &self.env, dir).await
     }
 
-    /// The newest server backup, or `wanted` if it is there. Their names end in
-    /// the time they were made, so the newest is the last by name.
-    async fn find(&self, wanted: Option<&str>) -> Result<Option<String>, ApiError> {
+    /// The archives named like server backups, or `wanted` alone if it is
+    /// there. The names end in a time, and the latest comes first.
+    async fn find(&self, wanted: Option<&str>) -> Result<Vec<String>, ApiError> {
         let glob = format!("{ARCHIVE_PREFIX}*");
         let args = ["list", "--json", "--glob-archives", &glob, &self.url];
         let output = self.run("borg list failed", &args, None).await?;
-        Ok(Listing::parse(&output.stdout)?
+        let mut names: Vec<String> = Listing::parse(&output.stdout)?
             .names()
             .into_iter()
             .filter(|name| is_server_backup(name) && wanted.is_none_or(|wanted| wanted == name))
-            .max())
+            .collect();
+        names.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(names)
+    }
+
+    async fn extract(&self, archive: &str, file: &str, dir: &Path) -> Result<(), RecoverError> {
+        let archive = format!("{}::{archive}", self.url);
+        self.run(
+            "borg extract failed",
+            &["extract", &archive, file],
+            Some(dir),
+        )
+        .await
+        .map(drop)
+        .map_err(RecoverError::Extract)
+    }
+
+    /// Takes the sealed part out of `archive` and opens it.
+    async fn open_backup(
+        &self,
+        archive: &str,
+        encryption_key: &[u8; 32],
+    ) -> Result<(Backup, Binding), RecoverError> {
+        let staging = bundle::staging_dir()?;
+        self.extract(archive, SEALED_FILE, staging.path()).await?;
+        let sealed = bundle::open(staging.path(), encryption_key).await?;
+        let binding = sealed.check_archive(archive)?;
+        let backup = Backup {
+            archive: archive.to_owned(),
+            staging,
+            sealed,
+        };
+        Ok((backup, binding))
+    }
+
+    /// The first of `archives`, the latest name first, that the server wrote
+    /// under that name, and those passed over before it. Every agent backing up
+    /// into the repository can add archives, so a name proves nothing.
+    ///
+    /// The backups of a server that did not say yet which archive they are for
+    /// come after all that do, by the time they were written.
+    async fn newest_genuine(
+        &self,
+        archives: &[String],
+        encryption_key: &[u8; 32],
+    ) -> Result<(Backup, Vec<(String, BundleError)>), RecoverError> {
+        let mut refused = Vec::new();
+        let mut unnamed: Option<Backup> = None;
+        for archive in archives {
+            match self.open_backup(archive, encryption_key).await {
+                Ok((backup, Binding::Bound)) => return Ok((backup, refused)),
+                Ok((backup, Binding::Unnamed)) => {
+                    if unnamed
+                        .as_ref()
+                        .is_none_or(|newest| newest.sealed.created_at < backup.sealed.created_at)
+                    {
+                        unnamed = Some(backup);
+                    }
+                }
+                // The server did write this one, so an older one in its place
+                // would lose data without need.
+                Err(RecoverError::Bundle(error @ BundleError::TooNew(_))) => {
+                    return Err(error.into());
+                }
+                Err(RecoverError::Bundle(error)) => {
+                    tracing::warn!(%archive, %error, "not a backup the server wrote");
+                    refused.push((archive.clone(), error));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        match unnamed {
+            Some(backup) => Ok((backup, refused)),
+            None => Err(RecoverError::NoBackup(
+                refused
+                    .iter()
+                    .map(|(archive, error)| format!("{archive}: {error}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )),
+        }
     }
 }
 
-/// Looks for the backup asked for in one repository.
-async fn look(repo: &KitRepo, wanted: Option<&str>) -> Result<Option<(Opened, String)>, ApiError> {
-    let opened = open(repo).await?;
-    let archive = opened.find(wanted).await?;
-    Ok(archive.map(|archive| (opened, archive)))
+/// A backup whose sealed part was opened.
+struct Backup {
+    archive: String,
+    staging: TempDir,
+    sealed: SealedServer,
 }
 
-/// The first of the kit's repositories that holds the backup asked for.
+/// Looks for the backup asked for in one repository.
+async fn look(repo: &KitRepo, wanted: Option<&str>) -> Result<(Opened, Vec<String>), ApiError> {
+    let opened = open(repo).await?;
+    let archives = opened.find(wanted).await?;
+    Ok((opened, archives))
+}
+
+/// The first of the kit's repositories that holds the backup asked for, and
+/// what is named like it there, the latest first.
 async fn find(
     kit: &KitContents,
     source: &Source,
-) -> Result<(Opened, String, String), RecoverError> {
+) -> Result<(Opened, String, Vec<String>), RecoverError> {
     let asked: Vec<&KitRepo> = kit
         .repos
         .iter()
@@ -178,8 +275,10 @@ async fn find(
     let mut problems = Vec::new();
     for repo in asked {
         match look(repo, source.archive.as_deref()).await {
-            Ok(Some((opened, archive))) => return Ok((opened, repo.name.clone(), archive)),
-            Ok(None) => problems.push(format!("{}: no such server backup", repo.name)),
+            Ok((_, archives)) if archives.is_empty() => {
+                problems.push(format!("{}: no such server backup", repo.name));
+            }
+            Ok((opened, archives)) => return Ok((opened, repo.name.clone(), archives)),
             Err(error) => problems.push(format!("{}: {error}", repo.name)),
         }
     }
@@ -205,15 +304,14 @@ pub async fn recover(
     if !is_empty(pool).await? {
         return Err(RecoverError::DatabaseInUse);
     }
-    let (repo, repository, archive) = find(kit, source).await?;
+    let (repo, repository, archives) = find(kit, source).await?;
+    let (backup, refused) = repo.newest_genuine(&archives, &encryption_key).await?;
+    let Backup {
+        archive, staging, ..
+    } = backup;
     tracing::info!(%repository, %archive, "recovering the server");
 
-    let staging = bundle::staging_dir()?;
-    let extracted = format!("{}::{archive}", repo.url);
-    let args = ["extract", &extracted, DUMP_FILE, SEALED_FILE];
-    repo.run("borg extract failed", &args, Some(staging.path()))
-        .await
-        .map_err(RecoverError::Extract)?;
+    repo.extract(&archive, DUMP_FILE, staging.path()).await?;
     let sealed = bundle::unseal(staging.path(), &encryption_key).await?;
     sealed.install_keys(key_dir).await?;
     let tools = PgTools::from_env(pg::server_major(pool).await?);
@@ -224,7 +322,12 @@ pub async fn recover(
     Ok(Recovered {
         repository,
         archive,
+        created_at: sealed.created_at,
         server_version: sealed.server_version,
+        passed_over: refused
+            .into_iter()
+            .map(|(archive, error)| (archive, error.to_string()))
+            .collect(),
         settings: sealed.settings.into_iter().collect(),
     })
 }
@@ -279,16 +382,141 @@ esac
         let (_dir, _borg) = install_fake_borg(LISTING).await;
         let kit = kit(&["broken", "offsite"]);
 
-        let (_, repository, archive) = find(&kit, &Source::default()).await.ok().unwrap();
+        let (_, repository, archives) = find(&kit, &Source::default()).await.ok().unwrap();
         assert_eq!(repository, "offsite");
-        assert_eq!(archive, "assimilate-server:2026-12-26T03:15:00");
+        assert_eq!(
+            archives,
+            [
+                "assimilate-server:2026-12-26T03:15:00",
+                "assimilate-server:2026-12-25T03:15:00"
+            ]
+        );
 
         let older = source(
             Some("offsite"),
             Some("assimilate-server:2026-12-25T03:15:00"),
         );
-        let (_, _, archive) = find(&kit, &older).await.ok().unwrap();
-        assert_eq!(archive, "assimilate-server:2026-12-25T03:15:00");
+        let (_, _, archives) = find(&kit, &older).await.ok().unwrap();
+        assert_eq!(archives, ["assimilate-server:2026-12-25T03:15:00"]);
+    }
+
+    const KEY: [u8; 32] = [7; 32];
+    const REAL: &str = "assimilate-server:2026-12-26T03:15:00";
+    const OLDER: &str = "assimilate-server:2026-12-25T03:15:00";
+    const FORGED: &str = "assimilate-server:9999-01-01T00:00:00";
+
+    /// Extracts `server.enc` from what lies under the archive's name in the
+    /// directory of the program itself, and fails without it.
+    const EXTRACT: &str = r#"#!/bin/sh
+cp "$(dirname "$0")/${2##*::}" server.enc || exit 2
+"#;
+
+    /// The sealed part a server writes for `archive`, or for none if it is
+    /// older than that, on `day` of December.
+    fn sealed(archive: Option<&str>, day: u8, format: u32) -> Vec<u8> {
+        let json = serde_json::json!({
+            "format": format,
+            "server_version": "9.9.9",
+            "created_at": format!("2026-12-{day:02}T03:15:00Z"),
+            "archive_name": archive,
+            "dump_sha256": "",
+            "settings": {},
+            "keys": [],
+        });
+        shared::crypto::encrypt_passphrase(&json.to_string(), &KEY).unwrap()
+    }
+
+    /// Which of the archives, given by name with their sealed parts, is taken.
+    async fn chosen(
+        archives: &[(&str, Vec<u8>)],
+    ) -> Result<(String, Vec<(String, BundleError)>), RecoverError> {
+        let _gate = acquire_test_binary_gate().await;
+        let (dir, _borg) = install_fake_borg(EXTRACT).await;
+        for (name, sealed) in archives {
+            tokio::fs::write(dir.path().join(name), sealed)
+                .await
+                .unwrap();
+        }
+        let names: Vec<String> = archives
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
+        let repo = kit(&["offsite"]).repos.remove(0);
+        let opened = open(&repo).await.unwrap();
+        let (backup, refused) = opened.newest_genuine(&names, &KEY).await?;
+        Ok((backup.archive, refused))
+    }
+
+    #[tokio::test]
+    async fn an_old_backup_under_a_newer_name_is_passed_over() {
+        let (archive, refused) = chosen(&[
+            (FORGED, sealed(Some(OLDER), 25, 1)),
+            (
+                "assimilate-server:2027-01-01T00:00:00",
+                b"no backup".to_vec(),
+            ),
+            (REAL, sealed(Some(REAL), 26, 1)),
+            (OLDER, sealed(Some(OLDER), 25, 1)),
+        ])
+        .await
+        .unwrap();
+
+        assert_eq!(archive, REAL);
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [(first, BundleError::OtherArchive(own)), (_, BundleError::Crypto(_))]
+                    if first == FORGED && own == OLDER
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn backups_that_do_not_say_their_name_go_by_when_they_were_written() {
+        // The forged one is a copy of the older one.
+        let unnamed = [
+            (FORGED, sealed(None, 25, 1)),
+            (REAL, sealed(None, 26, 1)),
+            (OLDER, sealed(None, 25, 1)),
+        ];
+        assert_eq!(chosen(&unnamed).await.unwrap().0, REAL);
+
+        // One that says its name comes before any that does not.
+        let mixed = [
+            (FORGED, sealed(None, 26, 1)),
+            (OLDER, sealed(Some(OLDER), 25, 1)),
+        ];
+        assert_eq!(chosen(&mixed).await.unwrap().0, OLDER);
+    }
+
+    #[tokio::test]
+    async fn what_keeps_every_backup_from_being_used_is_said() {
+        let error = chosen(&[(FORGED, sealed(Some(OLDER), 25, 1))])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(FORGED) && error.contains(OLDER), "{error}");
+
+        // Neither a newer server's backup nor one that cannot be read makes
+        // way for an older one.
+        let older = (OLDER, sealed(Some(OLDER), 25, 1));
+        let error = chosen(&[(REAL, sealed(Some(REAL), 26, 99)), older.clone()])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RecoverError::Bundle(BundleError::TooNew(_))),
+            "{error}"
+        );
+        let _gate = acquire_test_binary_gate().await;
+        let (_dir, _borg) = install_fake_borg(EXTRACT).await;
+        let opened = open(&kit(&["offsite"]).repos.remove(0)).await.unwrap();
+        let error = opened
+            .newest_genuine(&[REAL.to_owned(), OLDER.to_owned()], &KEY)
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(error, RecoverError::Extract(_)), "{error}");
     }
 
     #[tokio::test]

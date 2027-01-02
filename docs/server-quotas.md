@@ -57,7 +57,7 @@ flowchart TD
     CritAction --> CDisable["disable_schedule: disable triggering schedule only"]
 ```
 
-Combined usage is read from each repository's authoritative `borg info` statistics, except for the repository that just backed up, whose size is the one its agent reported, or the one the server measured after its own backup. As with [repository quotas](quotas.md#whose-numbers-count), an agent's figure alone only reaches the schedules that agent runs: `block_backups` disables every schedule on the host only once the host's measured total agrees there is a breach, and until then disables the reporting host's schedules on it.
+Combined usage is read from each repository's authoritative `borg info` statistics, except for the repository that just backed up, whose size is the one its agent reported, or the one the server measured after its own backup. As with [repository quotas](quotas.md#whose-numbers-count), an agent's figure alone only reaches the schedules that run on that host and no other: `block_backups` disables every schedule on the host only once the host's measured total agrees there is a breach, and until then disables the reporting host's own schedules on it.
 
 ## Removing a Host Quota
 

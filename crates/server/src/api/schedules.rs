@@ -279,6 +279,69 @@ impl ScheduleSettingsRequest {
     }
 }
 
+/// The per-agent overrides a create or update request sends.
+struct PerAgentOverrides<'a> {
+    sources: Option<&'a [AgentBackupSources]>,
+    excludes: Option<&'a [AgentExcludePatterns]>,
+    includes: Option<&'a [AgentIncludePatterns]>,
+    commands: Option<&'a [AgentCommands]>,
+    file_change_patterns: Option<&'a [AgentFileChangePatterns]>,
+}
+
+impl PerAgentOverrides<'_> {
+    /// Refuses an override for an agent the schedule does not run on. Which
+    /// agents the caller may point the schedule at is checked for its targets
+    /// alone, so this is also what keeps them from storing paths or commands
+    /// for an agent they cannot see. An agent that does not exist gets the
+    /// same answer.
+    fn check_targeted(&self, targets: &[i64]) -> Result<(), ApiError> {
+        let sources = self.sources.unwrap_or_default().iter().map(|o| o.agent_id);
+        let excludes = self.excludes.unwrap_or_default().iter().map(|o| o.agent_id);
+        let includes = self.includes.unwrap_or_default().iter().map(|o| o.agent_id);
+        let commands = self.commands.unwrap_or_default().iter().map(|o| o.agent_id);
+        let file_change_patterns = self
+            .file_change_patterns
+            .unwrap_or_default()
+            .iter()
+            .map(|o| o.agent_id);
+        sources
+            .chain(excludes)
+            .chain(includes)
+            .chain(commands)
+            .chain(file_change_patterns)
+            .find(|agent_id| !targets.contains(agent_id))
+            .map_or(Ok(()), |agent_id| {
+                Err(ApiError::BadRequest(format!(
+                    "per-agent settings name agent {agent_id}, which this schedule does not run on"
+                )))
+            })
+    }
+}
+
+impl<'a> From<&'a CreateScheduleRequest> for PerAgentOverrides<'a> {
+    fn from(req: &'a CreateScheduleRequest) -> Self {
+        Self {
+            sources: req.backup_sources_per_agent.as_deref(),
+            excludes: req.exclude_patterns_per_agent.as_deref(),
+            includes: req.include_patterns_per_agent.as_deref(),
+            commands: req.commands_per_agent.as_deref(),
+            file_change_patterns: req.file_change_patterns_per_agent.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a UpdateScheduleRequest> for PerAgentOverrides<'a> {
+    fn from(req: &'a UpdateScheduleRequest) -> Self {
+        Self {
+            sources: req.backup_sources_per_agent.as_deref(),
+            excludes: req.exclude_patterns_per_agent.as_deref(),
+            includes: req.include_patterns_per_agent.as_deref(),
+            commands: req.commands_per_agent.as_deref(),
+            file_change_patterns: req.file_change_patterns_per_agent.as_deref(),
+        }
+    }
+}
+
 /// Request payload for creating a new backup schedule.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateScheduleRequest {
@@ -790,6 +853,7 @@ pub async fn create_schedule(
         check_repo_permission(&state.pool, &auth, *repo_id, |p| p.can_modify_schedules).await?;
     }
     check_agents_visible(&state.pool, &auth, req.agent_ids.iter().copied()).await?;
+    PerAgentOverrides::from(&req).check_targeted(&req.agent_ids)?;
     let primary_repo_id = primary_target(&repo_targets).unwrap_or(req.repo_id);
     check_cron_expression(&req.cron_expression)?;
     validate_per_agent_commands(req.commands_per_agent.as_deref())?;
@@ -1148,6 +1212,7 @@ pub async fn update_schedule(
     let target_plan = authorize_repo_targets(&state, &auth, &req, &existing).await?;
     let agent_ids = target_agent_ids(&state.pool, existing.id).await?;
     authorize_agent_targets(&state, &auth, &req, &agent_ids).await?;
+    PerAgentOverrides::from(&req).check_targeted(req.agent_ids.as_deref().unwrap_or(&agent_ids))?;
     check_cron_expression(&req.cron_expression)?;
     validate_per_agent_commands(req.commands_per_agent.as_deref())?;
     let values = resolve_effective_schedule_values(&req, &existing)?;
@@ -1443,7 +1508,9 @@ async fn apply_schedule_target_overrides(
         insert_per_agent_file_change_patterns(conn, schedule_id, per_agent).await?;
     }
 
-    Ok(())
+    // What an agent no longer among the targets had stored would come back
+    // with it, and a client sending the overrides it read would be refused.
+    db::delete_overrides_of_untargeted_agents(conn, schedule_id).await
 }
 
 #[utoipa::path(

@@ -143,16 +143,26 @@ pub async fn cancel(
 
 /// Cancels as [`cancel`] does, but never fails: a report that cannot be
 /// updated is logged, and the backup's end is announced all the same, since
-/// whatever waits on it must still hear that it is over.
-pub async fn cancel_or_log(state: &AppState, agent_id: i64, repo_id: i64, announce: Announce) {
-    if let Err(e) = cancel(state, agent_id, repo_id, announce).await {
-        tracing::error!(
-            agent_id,
-            repo_id,
-            error = %e,
-            "failed to update cancelled backup report"
-        );
-        announce_stopped(state, agent_id, repo_id, None).await;
+/// whatever waits on it must still hear that it is over. Returns whether a
+/// report is known to have been cancelled.
+pub async fn cancel_or_log(
+    state: &AppState,
+    agent_id: i64,
+    repo_id: i64,
+    announce: Announce,
+) -> bool {
+    match cancel(state, agent_id, repo_id, announce).await {
+        Ok(cancelled) => cancelled,
+        Err(e) => {
+            tracing::error!(
+                agent_id,
+                repo_id,
+                error = %e,
+                "failed to update cancelled backup report"
+            );
+            announce_stopped(state, agent_id, repo_id, None).await;
+            false
+        }
     }
 }
 
@@ -384,7 +394,7 @@ mod tests {
         let mut outcomes = state.completion_bus.subscribe();
         let mut ui = state.ui_broadcast.subscribe();
 
-        let ((), logs) = crate::test_support::formatted_logs_while(cancel_or_log(
+        let (cancelled, logs) = crate::test_support::formatted_logs_while(cancel_or_log(
             &state,
             agent_id,
             repo_id,
@@ -392,6 +402,7 @@ mod tests {
         ))
         .await;
 
+        assert!(!cancelled);
         assert!(
             logs.contains("failed to update cancelled backup report"),
             "{logs}"

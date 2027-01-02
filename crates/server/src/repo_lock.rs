@@ -258,6 +258,17 @@ impl RepoLock {
         guard
     }
 
+    /// Whether anyone holds `repo_id`'s lock, or is about to.
+    pub async fn is_held(&self, repo_id: i64) -> bool {
+        // Whoever holds it or waits for it has a share of the mutex. Trying to
+        // lock it instead could turn a caller of `try_acquire` away.
+        self.locks
+            .lock()
+            .await
+            .get(&repo_id)
+            .is_some_and(|entry| Arc::strong_count(&entry.mutex) > 1)
+    }
+
     /// How many callers are currently waiting for `repo_id`'s lock, not
     /// counting the one holding it.
     pub async fn queued(&self, repo_id: i64) -> usize {
@@ -325,6 +336,8 @@ mod tests {
 
         let held = lock.try_acquire(1).await.expect("nobody holds it");
         assert!(lock.try_acquire(1).await.is_none(), "held by the first");
+        assert!(lock.is_held(1).await);
+        assert!(!lock.is_held(2).await);
         assert!(
             lock.try_acquire(2).await.is_some(),
             "other repositories are independent"

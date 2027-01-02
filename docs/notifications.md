@@ -468,7 +468,7 @@ A report that cannot be delivered is marked failed in the [delivery history](#de
 
 ## VAPID Keys (Web Push)
 
-Web Push requires a VAPID key pair for authenticating push messages. Assimilate **auto-generates** a VAPID key pair on first startup and stores it in the database — no manual configuration is required.
+Web Push requires a VAPID key pair for authenticating push messages. Assimilate **auto-generates** a VAPID key pair on first startup and stores it in the database, the private key encrypted — no manual configuration is required.
 
 The database is the only place the server reads the key pair from. On each start, the server checks it in this order:
 
@@ -479,7 +479,7 @@ The database is the only place the server reads the key pair from. On each start
 After that, change the pair only through the API described below.
 
 !!! note "Upgrading"
-    Older versions read `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` on every push when the database held no keys. The first start after the upgrade copies them into the database, so existing browser subscriptions keep working and nothing needs to change. From then on, editing the variables has no effect: use `PUT /api/notifications/push/vapid-key` to replace the pair. You can remove the variables from your deployment.
+    Older versions read `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` on every push when the database held no keys. The first start after the upgrade copies them into the database, so existing browser subscriptions keep working and nothing needs to change. From then on, editing the variables has no effect: use `PUT /api/notifications/push/vapid-key` to replace the pair. You can remove the variables from your deployment. Older versions also stored the private key in plaintext. The first start after the upgrade encrypts it with a key derived from `ASSIMILATE_SECRET_KEY`. Database backups made before the upgrade still hold it in plaintext; if somebody else may have read one, [replace the pair](#custom-vapid-keys).
 
 ### Viewing the VAPID Public Key
 

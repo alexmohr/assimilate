@@ -350,7 +350,8 @@ const MAX_VM_DOMAIN_NAME_BYTES: usize = 255;
 /// Whether `path` is an absolute folder of a Linux host other than the root,
 /// without `..`. Windows calls such a path rooted but not absolute, and a
 /// server there reads the policies of Linux hosts too.
-fn is_plain_folder(path: &str) -> bool {
+#[must_use]
+pub fn is_plain_folder(path: &str) -> bool {
     Path::new(path).has_root()
         && Path::new(path).parent().is_some()
         && !has_parent_component(path)

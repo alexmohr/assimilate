@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-//! Releasing the holds a previous server process left behind.
+//! Releasing the holds a previous server process left behind, and those kept
+//! because something else still used the machine when their run ended.
 //!
 //! A run's holds are normally released by the task that awaits the run. When
 //! the server restarts mid-run that task is gone, but the agent's borg run
@@ -45,7 +46,8 @@ pub fn power_hold_sweep_interval() -> Duration {
 
 /// What becomes of one orphaned hold on this pass.
 enum Fate {
-    /// Its run is still going: kept for a later pass.
+    /// Its run is still going, or something else uses its machine: kept for a
+    /// later pass.
     Waiting,
     /// Its run is done (or never got as far as a report): released the way
     /// the run would have released it.
@@ -61,7 +63,7 @@ enum Fate {
 pub async fn release_orphaned_holds(ctx: PowerCtx<'_>) {
     let mut kept = Vec::new();
     for orphan in ctx.power_sessions.take_orphans().await {
-        match fate(ctx.pool, &orphan).await {
+        match fate(ctx, &orphan).await {
             Some(Fate::Settled) => release_settled(ctx, &orphan).await,
             Some(Fate::Abandoned) => abandon(ctx, &orphan).await,
             Some(Fate::Waiting) | None => kept.push(orphan),
@@ -70,8 +72,8 @@ pub async fn release_orphaned_holds(ctx: PowerCtx<'_>) {
     ctx.power_sessions.keep_orphans(kept).await;
 }
 
-async fn fate(pool: &sqlx::PgPool, orphan: &PowerHoldRow) -> Option<Fate> {
-    let in_flight = match power_holds::hold_run_in_flight(pool, orphan.owner()).await {
+async fn fate(ctx: PowerCtx<'_>, orphan: &PowerHoldRow) -> Option<Fate> {
+    let in_flight = match power_holds::hold_run_in_flight(ctx.pool, orphan.owner()).await {
         Ok(in_flight) => in_flight,
         Err(e) => {
             warn!(run_id = %orphan.run_id, error = %e, "failed to check on the run of an orphaned power hold");
@@ -79,7 +81,11 @@ async fn fate(pool: &sqlx::PgPool, orphan: &PowerHoldRow) -> Option<Fate> {
         }
     };
     if !in_flight {
-        return Some(Fate::Settled);
+        let in_use = ctx
+            .power_sessions
+            .is_in_use(ctx.pool, orphan.key, None)
+            .await;
+        return Some(if in_use { Fate::Waiting } else { Fate::Settled });
     }
     let overdue = std::time::Duration::try_from(Timestamp::now().since(orphan.created_at))
         .is_ok_and(|age| age >= ABANDON_AFTER);

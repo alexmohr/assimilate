@@ -5,10 +5,10 @@
 
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message};
+use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
 use futures_util::{Sink, SinkExt as _, Stream};
 use shared::agent_channel::{
-    ChannelKeyMatch, ChannelKeys,
+    ChannelKeyMatch, ChannelKeys, MAX_FRAME_LEN,
     ws::{DecryptedStream, EncryptedSink, Frame, WsChannelError, WsCodec, accept_any},
 };
 
@@ -47,6 +47,14 @@ impl WsCodec for AxumCodec {
     fn binary(bytes: Vec<u8>) -> Message {
         Message::Binary(bytes.into())
     }
+}
+
+/// Holds every WebSocket message of an upgraded connection to what the
+/// channel sends, so that a peer nobody has authenticated cannot make the
+/// server buffer more: the library's own limits are many megabytes.
+pub fn limit_frames(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    ws.max_frame_size(MAX_FRAME_LEN)
+        .max_message_size(MAX_FRAME_LEN)
 }
 
 /// An established channel's two halves.
@@ -124,4 +132,4 @@ where
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

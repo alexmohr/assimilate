@@ -440,7 +440,12 @@ async fn the_way_back_restricts_the_key_again(pool: PgPool) {
         );
         let keys = authorized_keys(host).await;
         assert!(!keys.contains("cert-authority"), "{keys}");
-        assert!(keys.starts_with("ssh-ed25519 "), "{keys}");
+        // The key was not on the host before append-only, so it stays limited to
+        // the repository.
+        assert!(
+            keys.starts_with("command=\"borg serve --restrict-to-repository "),
+            "{keys}"
+        );
         machine.borg(&["list", &host.url]).await.unwrap();
     })
     .await;

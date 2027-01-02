@@ -107,6 +107,25 @@ async fn hooks_off_refuses_a_backup_with_hooks_only() {
     assert!(off.check_backup(&target_with_hooks(&[], &[])).await.is_ok());
 }
 
+#[test]
+fn without_a_listed_folder_only_an_absolute_one_is_staged_into() {
+    let staging = |staging_dir: &str| {
+        HostLimits::default().check_vm_staging(&VmSnapshotConfig {
+            staging_dir: staging_dir.to_owned(),
+            ..VmSnapshotConfig::default()
+        })
+    };
+    assert_eq!(staging("/srv/vm-staging"), Ok(()));
+    for unusable in ["", "/", "vm-staging", "/srv/../etc"] {
+        assert_eq!(
+            staging(unusable),
+            Err(PolicyRefusal::VmStagingDirUnusable {
+                asked: unusable.to_owned()
+            })
+        );
+    }
+}
+
 /// The staging folder joins a backup's sources only after the schedule was
 /// screened, and the server chooses it.
 #[tokio::test]

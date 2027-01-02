@@ -497,7 +497,7 @@ pub async fn deliver_to_channel(
             let password = secrets.smtp_password.as_ref().into();
             email::send(cfg, password, &service.encryption_key, payload).await
         }
-        ChannelConfig::WebPush(cfg) => deliver_web_push(cfg, payload, &service.pool).await,
+        ChannelConfig::WebPush(cfg) => deliver_web_push(cfg, payload, service).await,
         ChannelConfig::Webhook(_)
         | ChannelConfig::Ntfy(_)
         | ChannelConfig::Gotify(_)
@@ -556,12 +556,14 @@ fn push_title_and_body(cfg: &WebPushConfig, payload: &serde_json::Value) -> (Str
 async fn deliver_web_push(
     cfg: &WebPushConfig,
     payload: &serde_json::Value,
-    pool: &PgPool,
+    service: &NotificationService,
 ) -> Result<(), NotificationError> {
-    let vapid_private_key = crate::db::get_setting(pool, vapid::PRIVATE_KEY_SETTING)
+    let pool = &service.pool;
+    let stored_private_key = crate::db::get_setting(pool, vapid::PRIVATE_KEY_SETTING)
         .await
         .map_err(|e| NotificationError::Config(format!("DB error reading VAPID key: {e}")))?
         .ok_or_else(|| NotificationError::Config("VAPID private key not configured".to_owned()))?;
+    let vapid_private_key = vapid::unseal(&stored_private_key, &service.encryption_key)?;
 
     let subscriptions: Vec<PushSubscriptionRow> = sqlx::query_as!(
         PushSubscriptionRow,
@@ -1519,7 +1521,12 @@ mod tests {
             },
         };
 
-        let result = deliver_web_push(&cfg, &serde_json::json!({}), &pool).await;
+        let result = deliver_web_push(
+            &cfg,
+            &serde_json::json!({}),
+            &crate::test_support::test_notification_service(pool.clone()),
+        )
+        .await;
 
         assert!(
             matches!(&result, Err(NotificationError::Config(message)) if message.contains("private/reserved address")),

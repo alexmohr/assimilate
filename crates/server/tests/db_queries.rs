@@ -7268,6 +7268,45 @@ async fn concurrent_totp_attempts_cannot_exceed_the_account_limit(pool: PgPool) 
     );
 }
 
+/// Somebody who knows the password can use up the account's attempts, but not
+/// those of an address its owner logged in from before.
+#[sqlx::test(migrations = "./migrations")]
+async fn wrong_codes_from_elsewhere_do_not_keep_the_owner_out(pool: PgPool) {
+    let owner = db::insert_user(&pool, "second-factor-guessed", "hash")
+        .await
+        .unwrap();
+    db::record_successful_login(&pool, "second-factor-guessed", "192.0.2.80")
+        .await
+        .unwrap();
+    // A login to another account proves nothing about this one.
+    db::record_successful_login(&pool, "somebody-else", "203.0.113.81")
+        .await
+        .unwrap();
+    let begin = async |ip: &str| {
+        db::begin_totp_attempt(&pool, owner.id, ip, 5, 15)
+            .await
+            .unwrap()
+    };
+
+    for guess in 1..=5 {
+        let db::TotpGate::Admitted(attempt) = begin("203.0.113.80").await else {
+            panic!("guess {guess} is within the limit");
+        };
+        assert_eq!(attempt.is_last(), guess == 5);
+    }
+
+    for stranger in ["203.0.113.80", "203.0.113.81"] {
+        assert_eq!(begin(stranger).await, db::TotpGate::Throttled);
+    }
+    for guess in 1..=5 {
+        assert!(
+            matches!(begin("192.0.2.80").await, db::TotpGate::Admitted(_)),
+            "the owner's guess {guess}"
+        );
+    }
+    assert_eq!(begin("192.0.2.80").await, db::TotpGate::Throttled);
+}
+
 /// A finished second-factor login forgives the mistakes made from its own
 /// address only: guesses from elsewhere, and other accounts', keep counting.
 #[sqlx::test(migrations = "./migrations")]

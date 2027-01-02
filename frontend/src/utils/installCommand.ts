@@ -33,7 +33,10 @@ const WINDOWS_DIR = 'C:\\Program Files\\Assimilate'
 
 /** The one-line command for `target`. */
 export function installCommand(target: InstallTarget, p: InstallParams): string {
-  const shell = `curl -fsSL ${p.server}/install.sh | sudo sh -s -- \\\n  --server ${p.server} \\\n  --token ${p.token} \\\n  --server-key ${p.serverKey}`
+  // Any user of the host can read a running process's arguments, so the token
+  // goes in ahead of the script instead: `echo` is part of the shell and starts
+  // no process.
+  const shell = `{ echo BORG_ENROLLMENT_TOKEN=${p.token}; curl -fsSL ${p.server}/install.sh; } \\\n  | sudo sh -s -- \\\n  --server ${p.server} \\\n  --server-key ${p.serverKey}`
   const COMMANDS: Record<InstallTarget, string> = {
     linux: shell,
     macos: shell,

@@ -6,7 +6,10 @@
 
 use shared::protocol::ServerToUi;
 
-use super::{agent_text, validate_agent_repo};
+use super::{
+    agent_text::{self, Logged},
+    validate_agent_repo,
+};
 use crate::{
     AppState,
     db::{self, restore_runs::RestoreOutcome},
@@ -69,9 +72,10 @@ pub(super) async fn handle_vm_scan_result(
     error: Option<String>,
 ) {
     if let Some(reason) = error.as_deref() {
+        let logged_error = Logged(reason);
         tracing::warn!(
             hostname = %hostname,
-            error = %reason,
+            error = %logged_error,
             "virtual machine scan failed on the agent"
         );
     } else if let Err(e) = db::vms::record_scan(&state.pool, agent_id, &vms).await {
@@ -112,7 +116,7 @@ pub(super) async fn handle_database_scan_result(
     failed_runtimes: &[shared::database::DatabaseRuntime],
 ) {
     if let Some(reason) = error.as_deref() {
-        tracing::warn!(hostname = %hostname, error = %reason, "database scan failed on the agent");
+        tracing::warn!(hostname = %hostname, error = %Logged(reason), "database scan failed on the agent");
     }
     let complete_for_searched = error.is_none() || !failed_runtimes.is_empty();
     if complete_for_searched
@@ -148,10 +152,12 @@ pub(super) async fn handle_vm_stage_result(
     outcome: shared::vm::VmSnapshotOutcome,
 ) {
     if let Some(reason) = outcome.error.as_deref() {
+        let logged_domain = Logged(&outcome.name);
+        let logged_error = Logged(reason);
         tracing::warn!(
             hostname = %hostname,
-            domain = %outcome.name,
-            error = %reason,
+            domain = %logged_domain,
+            error = %logged_error,
             "manual virtual machine snapshot failed on the agent"
         );
     }
@@ -198,11 +204,12 @@ pub(super) async fn answer_pending<T>(
             true
         }
         Claim::WrongAgent { expected_agent_id } => {
+            let logged_id = Logged(request_id);
             tracing::warn!(
                 hostname = %hostname,
                 agent_id,
                 expected_agent_id,
-                request_id = %request_id,
+                request_id = %logged_id,
                 "ignoring an answer to a request that was sent to another agent"
             );
             true
@@ -227,11 +234,14 @@ pub(super) async fn handle_restore_completed(
     };
     match restore_runs::settle(state, agent_id, &request_id, outcome).await {
         Settlement::Recorded | Settlement::Retrying => {}
-        Settlement::NotRunning => tracing::warn!(
+        Settlement::NotRunning => {
+            let logged_id = Logged(&request_id);
+            tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected RestoreCompleted for no restore running on this agent"
-        ),
+            );
+        }
     }
 }
 
@@ -272,9 +282,10 @@ pub(super) async fn handle_migrate_encryption_completed(
     )
     .await
     {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected MigrateEncryptionCompleted with no pending request"
         );
     }
@@ -298,9 +309,10 @@ pub(super) async fn handle_dry_run_result(
     )
     .await
     {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected DryRunResult with no pending request"
         );
     }
@@ -322,9 +334,10 @@ pub(super) async fn handle_live_file_read(
     )
     .await
     {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected LiveFileRead with no pending request"
         );
     }
@@ -350,9 +363,10 @@ pub(super) async fn handle_restore_test_completed(
     )
     .await
     {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected RestoreTestCompleted with no pending request"
         );
     }
@@ -366,9 +380,10 @@ pub(super) async fn handle_operation_failed(
     error: String,
 ) {
     if fail_pending(hostname, agent_id, state, &request_id, error).await == FailedRequest::Unknown {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected OperationFailed with no pending request"
         );
     }
@@ -384,10 +399,12 @@ pub(super) async fn handle_unsupported_message(
     request_id: String,
     message_type: String,
 ) {
+    let logged_id = Logged(&request_id);
+    let logged_type = Logged(&message_type);
     tracing::warn!(
         hostname = %hostname,
-        request_id = %request_id,
-        message_type = %message_type,
+        request_id = %logged_id,
+        message_type = %logged_type,
         "agent does not support a message it was sent"
     );
     if answer_pending(
@@ -402,13 +419,15 @@ pub(super) async fn handle_unsupported_message(
         return;
     }
     let error = format!(
-        "the agent on {hostname} does not support {message_type}; update the agent to a version \
-         that matches the server"
+        "the agent on {hostname} does not support {}; update the agent to a version that matches \
+         the server",
+        Logged(&message_type)
     );
     if fail_pending(hostname, agent_id, state, &request_id, error).await == FailedRequest::Unknown {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected UnsupportedMessage with no pending request"
         );
     }
@@ -437,9 +456,10 @@ pub(super) async fn handle_update_staged(
     )
     .await
     {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected UpdateStaged with no pending request"
         );
     }
@@ -564,9 +584,10 @@ pub(super) async fn handle_delete_archives_result(
     )
     .await
     {
+        let logged_id = Logged(&request_id);
         tracing::warn!(
             hostname = %hostname,
-            request_id = %request_id,
+            request_id = %logged_id,
             "unexpected DeleteArchivesResult with no pending request"
         );
     }

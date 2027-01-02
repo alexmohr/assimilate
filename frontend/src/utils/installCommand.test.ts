@@ -23,9 +23,10 @@ describe('installCommand', () => {
   it('pipes the install script into a root shell on Linux and macOS', () => {
     for (const target of ['linux', 'macos'] as const) {
       const command = installCommand(target, PARAMS)
-      expect(command).toContain('curl -fsSL https://backup.example.com/install.sh | sudo sh')
+      expect(command).toContain('curl -fsSL https://backup.example.com/install.sh; }')
       expect(command).toContain('--server https://backup.example.com')
-      expect(command).toContain('--token enr_0123')
+      expect(command).toContain('{ echo BORG_ENROLLMENT_TOKEN=enr_0123; curl ')
+      expect(command.split('| sudo sh')[1]).not.toContain('enr_0123')
       expect(command).toContain('--server-key KEY=')
     }
   })

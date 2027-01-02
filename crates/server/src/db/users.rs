@@ -891,12 +891,16 @@ pub async fn insert_login_attempt(
     Ok(())
 }
 
+/// The failures that count against an attempt from `ip`: its own if a login to
+/// the account was completed from there before, and otherwise everybody's.
+///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
 async fn count_failed_totp_attempts<'e, E>(
     executor: E,
     user_id: i64,
+    ip: &str,
     window_minutes: i32,
 ) -> Result<i64, ApiError>
 where
@@ -910,9 +914,12 @@ where
     let row = sqlx::query_as!(
         CountRow,
         "SELECT COUNT(*) as count FROM totp_attempts WHERE user_id = $1 AND success = false AND \
-         attempted_at > NOW() - ($2 || ' minutes')::INTERVAL",
+         attempted_at > NOW() - ($2 || ' minutes')::INTERVAL AND (ip = $3 OR NOT EXISTS (SELECT 1 \
+         FROM login_attempts l JOIN users u ON u.username = l.username WHERE u.id = $1 AND l.ip = \
+         $3 AND l.success))",
         user_id,
         window_minutes.to_string(),
+        ip,
     )
     .fetch_one(executor)
     .await
@@ -1547,12 +1554,23 @@ fn log_kept_attempt(result: Result<(), ApiError>, kind: AttemptKind) {
 
 /// Database id of a reserved `totp_attempts` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TotpAttemptId(i64);
+pub struct TotpAttemptId {
+    id: i64,
+    is_last: bool,
+}
+
+impl TotpAttemptId {
+    /// Whether no further attempt is admitted if this one turns out wrong.
+    #[must_use]
+    pub fn is_last(self) -> bool {
+        self.is_last
+    }
+}
 
 /// The outcome of [`begin_totp_attempt`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TotpGate {
-    /// The account has used up its failed attempts. Nothing was recorded.
+    /// The failed attempts are used up. Nothing was recorded.
     Throttled,
     /// The attempt was recorded as a failure and may go on to the check.
     Admitted(TotpAttemptId),
@@ -1568,6 +1586,10 @@ pub enum TotpGate {
 /// with [`release_totp_attempt`]; a wrong one needs nothing more. An attempt
 /// that an error stops before the guess is judged is undone with
 /// [`abandon_totp_attempt`].
+///
+/// All addresses share one count, except those a login to the account was
+/// completed from before, which each have their own. Whoever knows the
+/// password could otherwise keep the owner out with wrong codes.
 ///
 /// # Errors
 ///
@@ -1590,7 +1612,8 @@ pub async fn begin_totp_attempt(
     .await
     .map_err(ApiError::Database)?;
 
-    if count_failed_totp_attempts(&mut *tx, user_id, window_minutes).await? >= max_attempts {
+    let failures = count_failed_totp_attempts(&mut *tx, user_id, ip, window_minutes).await?;
+    if failures >= max_attempts {
         tx.commit().await.map_err(ApiError::Database)?;
         return Ok(TotpGate::Throttled);
     }
@@ -1605,7 +1628,33 @@ pub async fn begin_totp_attempt(
     .map_err(ApiError::Database)?;
 
     tx.commit().await.map_err(ApiError::Database)?;
-    Ok(TotpGate::Admitted(TotpAttemptId(id)))
+    Ok(TotpGate::Admitted(TotpAttemptId {
+        id,
+        is_last: failures.saturating_add(1) >= max_attempts,
+    }))
+}
+
+/// Records a system event for the account `user_id`, whose wrong second
+/// factors or passwords just used up the attempts [`begin_totp_attempt`]
+/// admits.
+///
+/// # Errors
+///
+/// Returns an [`ApiError`] if the account is gone or a query fails.
+pub async fn record_totp_limit_reached(
+    pool: &PgPool,
+    user_id: i64,
+    window_minutes: i32,
+) -> Result<(), ApiError> {
+    let username = get_user_by_id(pool, user_id).await?.username;
+    let message = format!(
+        "Two-factor codes and password checks for account '{username}' are refused for up to \
+         {window_minutes} minutes after too many wrong ones; whoever entered them knows the \
+         password or has a session"
+    );
+    insert_system_event(pool, SystemEventType::AccountLocked, None, &message)
+        .await
+        .map(drop)
 }
 
 /// Drops a reserved second-factor attempt whose guess was right.
@@ -1614,7 +1663,7 @@ pub async fn begin_totp_attempt(
 ///
 /// Returns [`ApiError::Database`] if the query fails.
 pub async fn discard_totp_attempt(pool: &PgPool, id: TotpAttemptId) -> Result<(), ApiError> {
-    sqlx::query!("DELETE FROM totp_attempts WHERE id = $1", id.0)
+    sqlx::query!("DELETE FROM totp_attempts WHERE id = $1", id.id)
         .execute(pool)
         .await
         .map_err(ApiError::Database)?;

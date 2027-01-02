@@ -1092,17 +1092,18 @@ pub async fn schedule_runs_agent_on_repo(
     .map_err(ApiError::Database)
 }
 
-/// The schedules that run on `agent_id`.
+/// The schedules that run on `agent_id` and on no other agent.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the database query fails.
-pub async fn list_schedule_ids_targeting_agent(
+pub async fn list_schedule_ids_only_on_agent(
     pool: &PgPool,
     agent_id: i64,
 ) -> Result<Vec<i64>, ApiError> {
     sqlx::query_scalar!(
-        "SELECT DISTINCT schedule_id FROM schedule_targets WHERE agent_id = $1",
+        "SELECT schedule_id FROM schedule_targets GROUP BY schedule_id HAVING bool_and(agent_id = \
+         $1)",
         agent_id,
     )
     .fetch_all(pool)

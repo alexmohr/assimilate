@@ -229,6 +229,33 @@ pub async fn delete_per_agent_backup_sources_for_schedule(
     Ok(())
 }
 
+/// Deletes the overrides of every agent `schedule_id` does not run on.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn delete_overrides_of_untargeted_agents(
+    conn: &mut sqlx::PgConnection,
+    schedule_id: i64,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        "WITH targets AS (SELECT agent_id FROM schedule_targets WHERE schedule_id = $1), sources \
+         AS (DELETE FROM backup_sources WHERE schedule_id = $1 AND agent_id IS NOT NULL AND \
+         agent_id NOT IN (SELECT agent_id FROM targets)), excludes AS (DELETE FROM \
+         per_agent_excludes WHERE schedule_id = $1 AND agent_id NOT IN (SELECT agent_id FROM \
+         targets)), includes AS (DELETE FROM per_agent_includes WHERE schedule_id = $1 AND \
+         agent_id NOT IN (SELECT agent_id FROM targets)), commands AS (DELETE FROM \
+         per_agent_commands WHERE schedule_id = $1 AND agent_id NOT IN (SELECT agent_id FROM \
+         targets)) DELETE FROM per_agent_file_change_patterns WHERE schedule_id = $1 AND agent_id \
+         NOT IN (SELECT agent_id FROM targets)",
+        schedule_id,
+    )
+    .execute(conn)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
 /// Per-agent exclude patterns for a schedule override.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct PerAgentExcludePatterns {

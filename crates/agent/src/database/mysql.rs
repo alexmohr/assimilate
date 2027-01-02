@@ -268,4 +268,179 @@ mod tests {
             ]
         );
     }
+
+    #[cfg(unix)]
+    mod against_mariadb {
+        //! Runs the commands against a real `mariadbd`, which CI installs.
+
+        use std::{path::Path, process::Stdio};
+
+        use futures_util::StreamExt as _;
+
+        use super::*;
+        use crate::database::script_tests::run;
+
+        /// What `restore` passes so that a dump is only SQL to the client.
+        const SQL_ONLY: [&str; 2] = ["--binary-mode", "--local-infile=0"];
+
+        /// A server of its own that stays up for the test, and lets clients
+        /// load files of theirs.
+        struct Server {
+            dir: tempfile::TempDir,
+            connection: [String; 2],
+            _process: tokio::process::Child,
+        }
+
+        impl Server {
+            async fn start() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let user = nix::unistd::User::from_uid(nix::unistd::getuid())
+                    .unwrap()
+                    .unwrap()
+                    .name;
+                let data = format!("--datadir={}", dir.path().join("data").display());
+                let socket = format!("--socket={}", dir.path().join("socket").display());
+                let made = tokio::process::Command::new("mariadb-install-db")
+                    .args(["--no-defaults", "--skip-test-db", &data])
+                    .arg("--auth-root-authentication-method=normal")
+                    .arg(format!("--user={user}"))
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(made.status.success(), "{made:?}");
+                let process = tokio::process::Command::new("mariadbd")
+                    .args(["--no-defaults", "--skip-networking", "--local-infile=1"])
+                    .args([&data, &socket])
+                    .arg(format!("--user={user}"))
+                    .kill_on_drop(true)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let server = Self {
+                    dir,
+                    connection: [socket, "--user=root".to_owned()],
+                    _process: process,
+                };
+                // As for Redis: no branch that only a slow start runs.
+                let up = futures_util::stream::iter(0..300)
+                    .then(|_| async {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        server.try_sql("SELECT 1").await.is_some()
+                    })
+                    .any(|up| async move { up })
+                    .await;
+                assert!(up, "mariadbd did not come up");
+                server
+            }
+
+            const fn client(&self) -> Mysql<'_> {
+                Mysql {
+                    flavor: MysqlFlavor::Mariadb,
+                    login: MysqlLogin::Host {
+                        connection: &self.connection,
+                    },
+                }
+            }
+
+            fn path(&self) -> &Path {
+                self.dir.path()
+            }
+
+            async fn try_sql(&self, statement: &str) -> Option<String> {
+                let command = self.client().statement(statement);
+                let ran = run(self.path(), &command, &[], b"").await;
+                ran.status.success().then(|| ran.stdout.trim().to_owned())
+            }
+
+            async fn sql(&self, statement: &str) -> String {
+                self.try_sql(statement).await.unwrap()
+            }
+        }
+
+        /// A restore over the database `shop`.
+        fn over_shop() -> DatabaseRestore {
+            DatabaseRestore {
+                source: DatabaseSourceId {
+                    runtime: DatabaseRuntime::Host,
+                    namespace: String::new(),
+                    name: "mysql".to_owned(),
+                },
+                database: "shop".to_owned(),
+                archive_path: "dumps/host/mysql/shop.sql".to_owned(),
+                format: DumpFormat::MysqlSql,
+                target: DatabaseRestoreTarget::Original,
+            }
+        }
+
+        /// The trigger has the dump hold `DELIMITER`, a command of the client
+        /// that has to go on working.
+        #[tokio::test]
+        async fn a_dump_restores_over_the_original() {
+            let server = Server::start().await;
+            server.sql("CREATE DATABASE shop").await;
+            server
+                .sql(
+                    "CREATE TABLE shop.t (v TEXT); INSERT INTO shop.t VALUES ('a\\\\! b'); CREATE \
+                     TRIGGER shop.up BEFORE INSERT ON shop.t FOR EACH ROW SET NEW.v = UPPER(NEW.v)",
+                )
+                .await;
+            let dump = run(server.path(), &server.client().dump("shop"), &[], b"").await;
+            assert!(dump.status.success(), "{}", dump.stderr);
+            assert!(dump.stdout.contains("DELIMITER"), "{}", dump.stdout);
+
+            server.sql("DROP TRIGGER shop.up").await;
+            server.sql("DELETE FROM shop.t").await;
+            let restore = server.client().restore(&over_shop());
+            let restored = run(server.path(), &restore, &[], &dump.bytes).await;
+            assert!(restored.status.success(), "{}", restored.stderr);
+
+            server.sql("INSERT INTO shop.t VALUES ('new')").await;
+            let rows = server.sql("SELECT HEX(v) FROM shop.t ORDER BY v").await;
+            // `a\! b` as it was, and `NEW` by the trigger.
+            assert_eq!(rows, "615C212062\n4E4557");
+        }
+
+        /// A dump comes from an archive, which another host may have written.
+        /// Each attack is tried without the two arguments as well: one that
+        /// does nothing then would prove nothing.
+        #[tokio::test]
+        async fn a_dump_runs_no_command_and_reads_no_file() {
+            let server = Server::start().await;
+            server.sql("CREATE DATABASE shop").await;
+            server.sql("CREATE TABLE shop.t (v TEXT)").await;
+            let made = server.path().join("made");
+            let secret = server.path().join("secret");
+            tokio::fs::write(&secret, "INSERT INTO t VALUES ('read');\n")
+                .await
+                .unwrap();
+            let (made_at, secret_at) = (made.display(), secret.display());
+            let guarded = server.client().restore(&over_shop());
+            let open: Vec<String> = guarded
+                .iter()
+                .filter(|arg| !SQL_ONLY.contains(&arg.as_str()))
+                .cloned()
+                .collect();
+            assert_eq!(open.len() + SQL_ONLY.len(), guarded.len());
+
+            for dump in [
+                format!("system touch {made_at}\n"),
+                format!("\\! touch {made_at}\n"),
+                format!("SELECT 1 \\! touch {made_at}\n;\n"),
+                format!("source {secret_at}\n"),
+                format!("LOAD DATA LOCAL INFILE '{secret_at}' INTO TABLE t;\n"),
+            ] {
+                // Whether the dump made a file, or got something into the table.
+                let did_harm = async |command: &[String]| {
+                    let ran = run(server.path(), command, &[], dump.as_bytes()).await;
+                    let wrote = tokio::fs::remove_file(&made).await.is_ok();
+                    let read = server.sql("SELECT COUNT(*) FROM shop.t").await != "0";
+                    server.sql("DELETE FROM shop.t").await;
+                    (wrote || read, ran.status.success())
+                };
+                assert_eq!(did_harm(&open).await, (true, true), "{dump}");
+                assert_eq!(did_harm(&guarded).await, (false, false), "{dump}");
+            }
+        }
+    }
 }

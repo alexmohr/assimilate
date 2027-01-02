@@ -17,11 +17,13 @@ const {
   VerdictError,
   VERDICT_BY_LABEL,
   MAX_BODY_LENGTH,
+  MAX_COMMENTS,
   parseFixedPrNumber,
   parseVerdictLabel,
   resolveBodyFile,
   validateBody,
   recordVerdict,
+  recordComment,
   publishRecordedVerdict,
 } = require("../review-verdict.js");
 
@@ -351,5 +353,135 @@ test("an_api_error_other_than_a_missing_label_is_not_swallowed", async () => {
       }),
       /Server Error/,
     );
+  });
+});
+
+function record(dir, argv, body = "Off by one.") {
+  return recordComment({ argv, env: envFor(dir), readStdin: () => body });
+}
+
+test("an_inline_comment_is_kept_until_the_verdict_is_published", async () => {
+  await withWorkspaceAsync(async (dir) => {
+    record(dir, ["42", "src/a.rs", "7"]);
+    record(dir, ["42", "src/b.rs", "9"], "Unused.\n");
+    recordVerdict({
+      argv: ["42", "claude-changes-requested"],
+      env: envFor(dir),
+      workspace: dir,
+      readStdin: () => "Two findings.",
+    });
+    const { github, calls } = fakeGithub();
+    const names = [];
+
+    const published = await publishRecordedVerdict({
+      github,
+      core: silentCore().core,
+      owner: "o",
+      repo: "r",
+      prNumber: 42,
+      headSha: "head1",
+      verdictDir: join(dir, "out"),
+      onPublished: (name) => names.push(name),
+    });
+
+    assert.equal(published, true);
+    assert.equal(calls.reviews.length, 1, "one review holds everything");
+    assert.equal(calls.reviews[0].body, "Two findings.");
+    assert.deepEqual(calls.reviews[0].comments, [
+      { path: "src/a.rs", line: 7, body: "Off by one.", side: "RIGHT" },
+      { path: "src/b.rs", line: 9, body: "Unused.", side: "RIGHT" },
+    ]);
+    assert.deepEqual(names, ["claude-changes-requested-pr-42-head1"]);
+  });
+});
+
+test("an_inline_comment_is_held_to_the_rules_of_the_review_body", () => {
+  withWorkspace((dir) => {
+    const token = `ghs_${"a".repeat(36)}`;
+    assert.throws(() => record(dir, ["42", "src/a.rs", "7"], token), /shaped like a credential/);
+    assert.throws(() => record(dir, ["42", token, "7"]), /shaped like a credential/);
+    assert.throws(() => record(dir, ["42", "src/a.rs", "7"], " "), /empty/);
+    assert.throws(() => record(dir, ["7", "src/a.rs", "7"]), /reviews PR #42/);
+    assert.throws(() => record(dir, ["42", "src/a.rs"]), /exactly three arguments/);
+    for (const file of ["", "/etc/passwd", "../x", "a/../b", "a\nb", "a`b", "x".repeat(501)]) {
+      assert.throws(() => record(dir, ["42", file, "7"]), /path of a changed file/, `accepted ${file}`);
+    }
+    for (const line of ["0", "-1", "1.5", "seven", ""]) {
+      assert.throws(() => record(dir, ["42", "src/a.rs", line]), /needs a line number/, `accepted ${line}`);
+    }
+    assert.equal(existsSync(join(dir, "out")), false, "a refused comment leaves nothing behind");
+
+    for (let i = 1; i <= MAX_COMMENTS; i += 1) record(dir, ["42", "src/a.rs", String(i)]);
+    assert.throws(() => record(dir, ["42", "src/a.rs", "99"]), /already 50 inline comments/);
+  });
+});
+
+test("inline_comments_are_checked_again_before_they_are_published", async () => {
+  // The reviewer's step could have written the file itself.
+  for (const comments of [
+    [{ path: "a.rs", line: 1, body: `ghs_${"a".repeat(36)}` }],
+    [null],
+    { path: "a.rs", line: 1, body: "x" },
+    Array(MAX_COMMENTS + 1).fill({ path: "a.rs", line: 1, body: "x" }),
+  ]) {
+    await withWorkspaceAsync(async (dir) => {
+      mkdirSync(join(dir, "out"));
+      writeFileSync(
+        join(dir, "out", "verdict.json"),
+        JSON.stringify({ pr: 42, label: "claude-approved", body: "Fine." }),
+      );
+      writeFileSync(join(dir, "out", "comments.json"), JSON.stringify(comments));
+      const { github, calls } = fakeGithub();
+      const { core, warnings } = silentCore();
+      const verdictDir = join(dir, "out");
+      const target = { owner: "o", repo: "r", prNumber: 42, headSha: "head1", verdictDir };
+      assert.equal(await publishRecordedVerdict({ github, core, ...target }), false);
+      assert.deepEqual(calls.reviews, []);
+      assert.deepEqual(calls.added, []);
+      assert.equal(warnings.length, 1);
+    });
+  }
+});
+
+test("comments_github_refuses_go_into_the_review_body", async () => {
+  await withWorkspaceAsync(async (dir) => {
+    record(dir, ["42", "src/a.rs", "7"]);
+    recordVerdict({
+      argv: ["42", "claude-approved"],
+      env: envFor(dir),
+      workspace: dir,
+      readStdin: () => "Fine.",
+    });
+    const { github, calls } = fakeGithub();
+    const target = {
+      github,
+      core: silentCore().core,
+      owner: "o",
+      repo: "r",
+      prNumber: 42,
+      headSha: "head1",
+      verdictDir: join(dir, "out"),
+    };
+    let status = 422;
+    github.rest.pulls.createReview = async (args) => {
+      if (args.comments) throw Object.assign(new Error("refused"), { status });
+      calls.reviews.push(args);
+    };
+
+    assert.equal(await publishRecordedVerdict(target), true);
+    assert.equal(calls.reviews[0].body, "Fine.\n\n**`src/a.rs:7`**\n\nOff by one.");
+
+    status = 500;
+    await assert.rejects(() => publishRecordedVerdict(target), /refused/);
+  });
+});
+
+test("the_cli_records_a_comment", () => {
+  withWorkspace((dir) => {
+    const env = { ...process.env, ...envFor(dir), GITHUB_WORKSPACE: dir };
+    execFileSync("node", [SCRIPT, "comment", "42", "src/a.rs", "7"], { env, input: "Why?\n", stdio: "pipe" });
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "out", "comments.json"), "utf-8")), [
+      { path: "src/a.rs", line: 7, body: "Why?" },
+    ]);
   });
 });

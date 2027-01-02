@@ -65,6 +65,8 @@ export interface CreateScheduleRequest {
   files_mode: ScheduleFilesMode
   /** Whether a schedule taking each host's files runs the hosts' commands. */
   run_host_commands: boolean
+  /** Whether a schedule with its own files also runs the hosts' commands. */
+  run_host_commands_with_own_files: boolean
   exclude_patterns_raw: string
   include_patterns_raw: string
   file_change_patterns_raw: string

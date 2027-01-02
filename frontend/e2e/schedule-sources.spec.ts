@@ -2,7 +2,14 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { Locator, Page } from '@playwright/test'
-import { expect, loginAsAdmin, openSettingsSection, seededIdByName, test } from './fixtures'
+import {
+  expect,
+  loginAsAdmin,
+  openScheduleSources,
+  openSettingsSection,
+  seededIdByName,
+  test,
+} from './fixtures'
 
 /**
  * A schedule takes each host's files, sets its own, or reads none (see
@@ -67,14 +74,25 @@ async function saveOwnFiles(page: Page, own: Locator, id: number): Promise<unkno
   return saved.request().postDataJSON()
 }
 
+/** Saves the settings page and returns the schedule as the server stored it. */
+async function saveChanges(page: Page, id: number): Promise<unknown> {
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (resp) => resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
+    ),
+    page.getByRole('button', { name: 'Save changes' }).click(),
+  ])
+  expect(saved.ok()).toBe(true)
+  return saved.json()
+}
+
 test.describe('Schedule sources', () => {
   test('a schedule takes each host files, then sets only /home of its own', async ({ page }) => {
     await loginAsAdmin(page)
     const name = `e2e own files ${Date.now()}`
     const id = await pausedSchedule(page, name)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
 
       // Each host's files: the table shows db-server-01's own paths.
       const files = sources.getByRole('radiogroup', { name: 'Files' })
@@ -109,14 +127,42 @@ test.describe('Schedule sources', () => {
     }
   })
 
+  // media-store-01 has commands of its own (seed-demo.sh).
+  test("own files can keep running the host's commands", async ({ page }) => {
+    await loginAsAdmin(page)
+    const id = await pausedSchedule(
+      page,
+      `e2e own files host commands ${Date.now()}`,
+      { files_mode: 'own', backup_sources: ['/srv'] },
+      ['media-store-01'],
+    )
+    try {
+      const sources = await openScheduleSources(page, id)
+      const warning = sources.getByTestId('unused-host-commands')
+      await expect(warning).toContainText('Backup commands of the host will not run')
+      const table = sources.locator('.data-table')
+      await expect(table).toContainText('None')
+
+      await sources.getByRole('switch', { name: "Also run each host's backup commands" }).click()
+      await expect(warning).toHaveCount(0)
+      await expect(table).toContainText('2 pre, 1 post')
+
+      expect(await saveChanges(page, id)).toMatchObject({
+        files_mode: 'own',
+        run_host_commands_with_own_files: true,
+      })
+    } finally {
+      expect((await page.request.delete(`/api/schedules/${id}`)).ok()).toBe(true)
+    }
+  })
+
   // Borg never visits a path outside the backup paths, so an include pattern
   // there keeps nothing until it is a backup path itself.
   test('an include pattern outside every backup path can be made one', async ({ page }) => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e include outside ${Date.now()}`)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
       const own = await editOwnFiles(sources)
       await own.locator('#file-sources-paths').fill('/home')
       await own.getByRole('button', { name: 'Include patterns' }).click()
@@ -142,8 +188,7 @@ test.describe('Schedule sources', () => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e data stream ${Date.now()}`)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
       const own = await editOwnFiles(sources)
       await own.locator('#file-sources-paths').fill('C:\\data\\report.txt:notes')
       await own.getByRole('button', { name: 'Save' }).click()
@@ -162,8 +207,7 @@ test.describe('Schedule sources', () => {
     await loginAsAdmin(page)
     const id = await pausedSchedule(page, `e2e files off ${Date.now()}`)
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
 
       await sources
         .getByRole('radiogroup', { name: 'Files' })
@@ -175,15 +219,7 @@ test.describe('Schedule sources', () => {
       await sources.getByRole('switch', { name: 'Databases' }).click()
       await expect(sources.locator('.data-table')).toContainText('database sources')
 
-      const [saved] = await Promise.all([
-        page.waitForResponse(
-          (resp) =>
-            resp.url().endsWith(`/api/schedules/${id}`) && resp.request().method() === 'PUT',
-        ),
-        page.getByRole('button', { name: 'Save changes' }).click(),
-      ])
-      expect(saved.ok()).toBe(true)
-      expect((await saved.json()) as Record<string, unknown>).toMatchObject({
+      expect(await saveChanges(page, id)).toMatchObject({
         files_mode: 'off',
         database_backup_enabled: true,
       })
@@ -203,8 +239,7 @@ test.describe('Schedule sources', () => {
       ['db-server-01', 'web-server-01'],
     )
     try {
-      await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-      const sources = await openSettingsSection(page, 'Sources')
+      const sources = await openScheduleSources(page, id)
       await sources.getByRole('switch', { name: 'Different paths per host' }).click()
 
       const own = sources.locator('.own-files')

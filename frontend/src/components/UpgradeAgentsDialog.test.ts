@@ -227,6 +227,25 @@ describe('UpgradeAgentsDialog', () => {
     expect(body()).toContain('1 of 3 hosts selected')
   })
 
+  it('never offers SSH for a Mac or a container, which are upgraded by hand', async () => {
+    const mac = policyReport({ self_update: 'unsupported' })
+    const off = policyReport({ self_update: 'unsupported' }, { updates: 'off' })
+    const agents = [
+      upgradeAgent({ id: 1, hostname: 'web-01' }),
+      upgradeAgent({ id: 2, hostname: 'mac-01', host_policy: mac }),
+      upgradeAgent({ id: 3, hostname: 'mac-off', host_policy: off }),
+    ]
+    mountDialog(null, { agents })
+    await flushPromises()
+
+    expect(hostRow('mac-01').textContent).toContain('By hand')
+    expect(hostRow('mac-01').textContent).toContain('upgrade the agent on the host')
+    expect(hostRow('mac-01').textContent).not.toContain('SSH')
+    expect(hostRow('mac-01').querySelector('input')?.disabled).toBe(true)
+    expect(hostRow('mac-off').textContent).toContain('Locked by host')
+    expect(body()).toContain('1 of 3 hosts selected')
+  })
+
   it('offers SSH in place of a self-update, but not while the rollout runs', async () => {
     const offered = (): boolean => body().includes('Upgrade over SSH instead')
     postMock.mockResolvedValueOnce({ data: rollout('fetching', 'done') })
@@ -234,6 +253,8 @@ describe('UpgradeAgentsDialog', () => {
     mountDialog([1], { offerSsh: true })
     await flushPromises()
     expect(offered()).toBe(true)
+    // A deploy over SSH does not touch borg.
+    expect(body()).not.toContain('borg')
 
     dialogButton('Upgrade 1 agent').click()
     await flushPromises()

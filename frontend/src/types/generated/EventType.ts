@@ -24,4 +24,5 @@ export type EventType =
   | "offsite_copy_failed"
   | "offsite_copy_behind"
   | "archives_vanished"
+  | "archive_deletion_requested"
   | "summary_report";

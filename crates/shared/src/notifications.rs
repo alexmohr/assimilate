@@ -178,6 +178,9 @@ pub enum EventType {
     /// Archives, or data they need, are gone from an append-only repository
     /// although Assimilate did not delete them, which can mean a break-in.
     ArchivesVanished,
+    /// Somebody asked to delete an archive of an append-only repository, or to
+    /// delete it without waiting any longer.
+    ArchiveDeletionRequested,
     /// A channel's scheduled summary report. Sent by the channel's report
     /// schedule, so no rule can ask for it.
     SummaryReport,

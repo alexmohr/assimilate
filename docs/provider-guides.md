@@ -178,7 +178,7 @@ The key is still unrestricted at this point, and every agent with a repository o
 2. Select **Check now**. All three rows are ticked.
 3. Check that the host enforces the restriction, with the command under [Limitations](append-only.md#check-that-a-host-enforces-the-restriction).
 
-The server now prunes and compacts on the repository's [maintenance schedule](append-only.md#maintenance), and backups do neither. Repositories you add for the same user are included automatically.
+The server now prunes and compacts on the repository's [maintenance schedule](append-only.md#maintenance), and backups do neither. An archive you delete is [kept for 7 days first](append-only.md#deleting-archives). Repositories you add for the same user are included automatically.
 
 !!! tip "One user per backup machine"
     The restriction covers every repository of the SSH user, so machines that share a user can still read and add to each other's repositories. Create a user and a directory for each machine that must not reach the others, for example `borg-web` with `/srv/borg-web`.

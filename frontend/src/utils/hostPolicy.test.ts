@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  buildsVmsByHand,
   DEFAULT_HOST_POLICY,
   hookCommandWarnings,
   hookRestrictions,
@@ -88,6 +89,15 @@ describe('hook restrictions', () => {
     expect(
       hookCommandWarnings(['flush.sh', 'rm -rf /tmp/x'], [{ host: 'db', scripts: ['flush.sh'] }]),
     ).toEqual(['"rm -rf /tmp/x" is not a script in /etc/assimilate/hooks.d on db.'])
+  })
+})
+
+describe('buildsVmsByHand', () => {
+  it('is up to an admin where the agent is not root or restores are staged', () => {
+    expect(buildsVmsByHand(null)).toBe(false)
+    expect(buildsVmsByHand(policyReport({ runs_as_root: true }))).toBe(false)
+    expect(buildsVmsByHand(policyReport({ runs_as_root: false }))).toBe(true)
+    expect(buildsVmsByHand(policyReport({ runs_as_root: true }, { restore: 'staging' }))).toBe(true)
   })
 })
 

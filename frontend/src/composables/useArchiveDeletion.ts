@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { ref, type ComputedRef, type Ref } from 'vue'
+import { deletionDateText } from '../utils/appendOnly'
 import { extractError } from '../utils/error'
 import { logger } from '../utils/logger'
 import { useToast } from './useToast'
@@ -9,6 +10,14 @@ import type { RepoArchive } from '../utils/repoArchive'
 
 /** Shared empty set, so reading a repository with no markers allocates nothing. */
 const EMPTY: ReadonlySet<string> = new Set()
+
+/** What the server made of a request to delete an archive. */
+export interface DeletionOutcome {
+  /** Whether the archive is kept for now, rather than being deleted right away. */
+  queued: boolean
+  /** When it is deleted, while the deletion's waiting time is not over. */
+  dueAt: string | null
+}
 
 export interface UseArchiveDeletionOptions {
   /**
@@ -21,23 +30,23 @@ export interface UseArchiveDeletionOptions {
   sortedArchives: Ref<RepoArchive[]> | ComputedRef<RepoArchive[]>
   /**
    * Sends the delete for `archive` to the repository it names. When it
-   * resolves to a boolean, that is the server's word on whether the deletion
-   * was only queued for maintenance, and it wins over `willBeQueued`.
+   * resolves to an outcome, that is the server's word on whether the archive
+   * is kept for now, and it wins over `willBeQueued`.
    */
-  deleteArchiveByName: (archive: RepoArchive) => Promise<unknown>
+  deleteArchiveByName: (archive: RepoArchive) => Promise<DeletionOutcome | undefined>
   /** Silent reload, so the panel does not flash a loading placeholder. */
   reloadArchives: (silent: boolean) => Promise<unknown>
   refreshRepo: () => Promise<unknown>
   /** Called after a delete is accepted, so the caller can clear a selection. */
   onDeleted?: (archive: RepoArchive) => void
   /**
-   * Whether a delete of `archive` is only queued for the repository's next
-   * maintenance run (an append-only repository). Such an archive is not
-   * "deleting": it stays in the list, so it gets no in-flight marker, no
+   * Whether a delete of `archive` is only queued for later (an append-only
+   * repository that keeps deleted archives for a while, or whose maintenance is
+   * stopped). Such an archive is not "deleting": it stays in the list, so it gets no in-flight marker, no
    * selection is cleared, and `onQueued` fires instead of `onDeleted`.
    */
   willBeQueued?: (archive: RepoArchive) => boolean
-  onQueued?: (archive: RepoArchive) => void
+  onQueued?: (archive: RepoArchive, dueAt: string | null) => void
 }
 
 /**
@@ -135,20 +144,23 @@ export function useArchiveDeletion(options: UseArchiveDeletionOptions): UseArchi
       const outcome = await options.deleteArchiveByName(archive)
       // What the server did, not what was guessed: the repository may have
       // become append-only (or stopped being) since the list last said so.
-      const queued = typeof outcome === 'boolean' ? outcome : predicted
+      const queued = outcome?.queued ?? predicted
+      const dueAt = outcome?.dueAt ?? null
       if (queued && !predicted) forgetIn(repo, archive.name)
       if (!queued && predicted) markIn(repo, archive.name)
       pending.value = null
       if (queued) {
-        options.onQueued?.(archive)
+        options.onQueued?.(archive, dueAt)
       } else {
         options.onDeleted?.(archive)
       }
       await options.refreshRepo()
       toastSuccess(
-        queued
-          ? 'Deletion queued. The archive is removed at the next maintenance run.'
-          : 'Archive deletion started. It will disappear once borg finishes.',
+        !queued
+          ? 'Archive deletion started. It will disappear once borg finishes.'
+          : dueAt === null
+            ? 'Deletion queued. The archive stays until maintenance is resumed.'
+            : `${deletionDateText(dueAt)}. Until then you can keep it.`,
       )
     } catch (e: unknown) {
       // The request never made it (or the server rejected it), so it was

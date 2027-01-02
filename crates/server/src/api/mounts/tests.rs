@@ -344,6 +344,46 @@ async fn mounting_all_archives_takes_an_admin_where_server_backups_may_be(pool: 
     mount(&fixture, &user, single).await.unwrap();
 }
 
+/// A repository copy once took the server's backups along, so the target
+/// holds them without having been chosen for them.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn mounting_all_archives_takes_an_admin_where_a_copy_put_a_server_backup(pool: PgPool) {
+    let fixture = Fixture::new(pool).await;
+    let pool = &fixture.state.pool;
+    let user = viewer(&fixture, "alice", true).await;
+    let source = insert_test_repo(&fixture.state, "copied-from").await;
+    let target = fixture.repo_id;
+    sqlx::query!(
+        "INSERT INTO repo_copies (repo_id, target_repo_id, enabled, after_backup, \
+         cron_expression) VALUES ($1, $2, false, false, '0 5 * * *')",
+        source,
+        target,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let copied = async |name: &str| {
+        sqlx::query!(
+            "INSERT INTO repo_copy_archives (repo_id, archive_id, archive_name) VALUES ($1, $2, \
+             $2)",
+            source,
+            name,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        db::server_backup::may_hold_server_backups(pool, target)
+            .await
+            .unwrap()
+    };
+
+    assert!(!copied("web-1-s3-2026").await);
+    assert!(copied("assimilate-server:2026").await);
+    let (status, _) = refusal(mount(&fixture, &user, request(fixture.agent_id)).await);
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn an_admin_may_mount_all_archives_beside_server_backups(pool: PgPool) {

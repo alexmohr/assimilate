@@ -174,6 +174,7 @@ use crate::{
         crate::api::append_only::certificates::set_certificates,
         crate::api::append_only::certificates::ssh_certificate_authority,
         crate::api::append_only::certificates::regenerate_ssh_certificate_authority,
+        crate::api::append_only::delete_archive_now,
         crate::api::append_only::undo::plan_undo_deletes,
         crate::api::append_only::undo::undo_deletes,
         crate::api::append_only::undo::put_back_undone_deletes,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import { expect, loginAsAdmin, openSettingsSection, scheduleIdByName, test } from './fixtures'
+import { expect, loginAsAdmin, openScheduleSources, scheduleIdByName, test } from './fixtures'
 
 /**
  * A backup dumps the database sources each host includes. The seed's disabled
@@ -42,12 +42,10 @@ test.describe('Databases a host has none of', () => {
     )
   })
 
-  test("the schedule's Sources settings warn under Databases", async ({ page }) => {
+  test("the schedule's Sources tab warns under Databases", async ({ page }) => {
     await loginAsAdmin(page)
     const id = await scheduleIdByName(page, 'Database dumps')
-    await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-
-    const sources = await openSettingsSection(page, 'Sources')
+    const sources = await openScheduleSources(page, id)
     await expect(sources.getByRole('switch', { name: 'Databases' })).toHaveAttribute(
       'aria-checked',
       'true',
@@ -66,9 +64,7 @@ test.describe('Databases a host has none of', () => {
   test('a host with every database runtime off is not warned about', async ({ page }) => {
     await loginAsAdmin(page)
     const id = await scheduleIdByName(page, 'Database dumps')
-    await page.goto(`/schedules/${id}?tab=settings&section=sources`)
-
-    const sources = await openSettingsSection(page, 'Sources')
+    const sources = await openScheduleSources(page, id)
     const row = sources.getByRole('row', { name: /build-runner-01|Build Runner/ })
     await expect(row).toContainText('No databases (all runtimes off)', { timeout: 15_000 })
     await expect(sources.getByTestId('source-not-set-up-databases')).not.toContainText(

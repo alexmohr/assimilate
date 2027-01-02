@@ -17,7 +17,7 @@ Like [VM snapshots](vm-snapshots.md), the settings belong to the **host**, becau
 
 ## Prerequisites
 
-- A Linux [agent](agents.md), running as root like any agent that backs up a whole system.
+- A Linux or macOS [agent](agents.md), running as root like any agent that backs up a whole system.
 - For a cluster: credentials that may list pods and exec into them. See [Grant the agent access](#grant-the-agent-access).
 - For containers: the engine's API socket on the agent's host (Docker's `/var/run/docker.sock`, or Podman's `/run/podman/podman.sock` with `podman.socket` enabled).
 - The engine's own client programs where the dump runs: inside the database container for a cluster or a container, or on the host for a server installed there. Every official image of the engine has them, and so does every `CloudNativePG` image:
@@ -64,9 +64,9 @@ Every place you turn on must be reachable when a backup runs: a backup whose clu
 
 A source that is simply not there, such as a stopped container or a workload scaled to zero, does not stop the backup of everything else. If you turned that source on yourself, the run ends with a **warning** that names it, also when none of your sources is there. This includes a source in a place you turned off, unless every place is off. A source you never touched, which **All except excluded** only includes by default, may come and go without a warning. If a source is gone for good, turn it off to end the warning.
 
-Every schedule takes **Databases** under its **Settings → Sources** (or the **Sources** step of a new schedule); turn it off to leave the dumps out of that schedule. See [Sources](scheduling.md#sources).
+Every schedule takes **Databases** on its **Sources** tab (or the **Sources** step of a new schedule); turn it off to leave the dumps out of that schedule. See [Sources](scheduling.md#sources).
 
-A schedule that takes databases on a host that includes no source backs that host up without them, and says so: the schedule's page and its Sources section name every such host with a link to its database settings, and the host's **Databases** section names the schedules asking. The same applies to [virtual machines](vm-snapshots.md) on a host that includes no domain.
+A schedule that takes databases on a host that includes no source backs that host up without them, and says so: the schedule's page and its Sources tab name every such host with a link to its database settings, and the host's **Databases** section names the schedules asking. The same applies to [virtual machines](vm-snapshots.md) on a host that includes no domain.
 
 A host whose settings were saved with every place above turned off has no databases on purpose, so neither page warns about it: the schedule's table shows **No databases (all runtimes off)** for it instead. A host whose settings were never saved also starts with everything off, but still gets the warning, because it may only be waiting to be set up. If it has no databases, open its **Databases** section, click **Edit**, leave everything off and click **Save**.
 
@@ -345,7 +345,7 @@ If a directory in the sources cannot be listed in full, for example because of a
 If borg still blocks on something, such as a hung network mount, the [stalled backup watchdog](scheduling.md#stalled-and-stuck-backups) stops it.
 
 !!! warning "A failed dump fails the backup"
-    If a dump fails halfway (the pod or container restarts, the dump program exits with an error, the connection drops) the agent stops borg before it can commit, and deletes any checkpoint archive borg wrote while stopping. The run fails with the reason. An archive never holds a truncated dump while reporting success. Cancelling the backup while a dump streams deletes the checkpoint archive too, in the background once borg has exited. The next operation on the repository from the same agent waits for that.
+    If a dump fails halfway (the pod or container restarts, the dump program exits with an error, the connection drops) the agent stops borg before it can commit, and deletes any checkpoint archive borg wrote while stopping. On an [append-only repository](append-only.md) the agent cannot delete it, and the server's next maintenance does. The run fails with the reason. An archive never holds a truncated dump while reporting success. Cancelling the backup while a dump streams deletes the checkpoint archive too, in the background once borg has exited. The next operation on the repository from the same agent waits for that.
 
 If borg never opened a dump's pipe, usually because an exclude pattern matches the dump directory, the run ends with a warning naming the missing dumps.
 
@@ -398,11 +398,11 @@ For MySQL and MariaDB (with `mysql` in place of `mariadb`), and MongoDB:
 ```bash
 # Into a new database
 mariadb -e 'CREATE DATABASE `<new database>`'
-mariadb --database=<new database> < dump.sql
+mariadb --binary-mode --local-infile=0 --database=<new database> < dump.sql
 mongorestore --archive --nsInclude='<database>.*' --nsFrom='<database>.*' --nsTo='<new database>.*'
 
 # Replacing the original database
-mariadb --database=<database> < dump.sql
+mariadb --binary-mode --local-infile=0 --database=<database> < dump.sql
 mongorestore --archive --nsInclude='<database>.*' --drop
 ```
 
@@ -410,12 +410,17 @@ For SQLite:
 
 ```bash
 # Into a new database, next to the original
-sqlite3 -bail /data/<new database>.sqlite3 < dump.sqlite.sql
+sqlite3 -safe -bail -cmd ".dbconfig defensive off" /data/<new database>.sqlite3 < dump.sqlite.sql
 
 # Replacing the original database
-sqlite3 -bail /data/.scratch.db < dump.sqlite.sql
+sqlite3 -safe -bail -cmd ".dbconfig defensive off" /data/.scratch.db < dump.sqlite.sql
 sqlite3 -bail /data/db.sqlite3 ".restore /data/.scratch.db"
 ```
+
+`-safe` keeps the SQL in the dump from running programs or opening other files. The agent also refuses a SQLite dump that contains a command of the `sqlite3` program, such as `.shell`, because `sqlite3 .dump` never writes one. `--binary-mode` and `--local-infile=0` do the same for MySQL and MariaDB. The database file has to be one the source still lists, so remove no path from **Database files** before you have restored it.
+
+!!! note "Restoring needs sqlite3 3.37 or later"
+    Older versions do not know `-safe`, and the restore then fails before it writes anything. RHEL 9 and Debian 11 ship 3.34. Install a newer `sqlite3` there and name its folder as the **programs directory**, or add it to the container's image. Dumping works with older versions.
 
 A SQLite restore over the original loads the dump into a scratch file next to it first, then copies that into the database with `.restore`, which takes SQLite's own locks, so an application holding the file open sees the restored content. A dump that does not load leaves the database exactly as it was, and the scratch file is removed either way.
 
@@ -453,7 +458,7 @@ docker exec -i chat-db sh -c 'mongorestore -u "$MONGO_INITDB_ROOT_USERNAME" -p "
   --authenticationDatabase=admin --archive --drop' < rocket.mongoarchive
 
 # SQLite in a container, into a copy next to the original
-docker exec -i vaultwarden sqlite3 -bail /data/db_restored.sqlite3 < %2Fdata%2Fdb%2Esqlite3.sqlite.sql
+docker exec -i vaultwarden sqlite3 -safe -bail -cmd ".dbconfig defensive off" /data/db_restored.sqlite3 < %2Fdata%2Fdb%2Esqlite3.sqlite.sql
 
 # Redis or Valkey: stop the server, put the file where it keeps its dump, start it again
 # (with appendonly off, since the server loads an append-only file in preference)

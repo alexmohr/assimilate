@@ -46,7 +46,7 @@ Tokens are created and managed via the `/api/tokens` endpoints or the web UI. Cr
 }
 ```
 
-`repo_permissions` takes `view`, `backup`, `modify_schedules`, `extract` and `delete`; `role_permissions` takes the permissions a role grants, in snake case (`create_agent`, `manage_tags`, ...), and only those the caller holds (`403` otherwise). `repo_ids` limits the token to those repositories; leave it out or `null` for every repository the caller can reach. A token limited to repositories cannot hold `delete_repo`, `view_all_repos`, `view_all_agents` or `upgrade_agent` (`400`), and a repository the caller cannot reach answers `404`. A restricted token cannot use the `/api/tokens`, session or two-factor endpoints (`403`). See [Security](security.md#restricted-tokens).
+`repo_permissions` takes `view`, `backup`, `modify_schedules`, `extract` and `delete`; `role_permissions` takes the permissions a role grants, in snake case (`create_agent`, `manage_tags`, ...), and only those the caller holds (`403` otherwise). `repo_ids` limits the token to those repositories; leave it out or `null` for every repository the caller can reach. A token limited to repositories cannot hold `delete_repo`, `view_all_repos`, `view_all_agents` or `upgrade_agent` (`400`), and a repository the caller cannot reach answers `404`. A restricted token cannot use the `/api/tokens`, session, two-factor or push subscription endpoints, or change preferences (`403`). See [Security](security.md#restricted-tokens).
 
 ### Session Cookie
 
@@ -108,6 +108,8 @@ Other list endpoints document their own bounds next to the endpoint. The `days` 
 ### Schedule Sources
 
 A backup schedule's `files_mode` decides whose files it reads: `host` (each host's own **Sources › Files**), `own` (the schedule's `backup_sources`, excludes, patterns and commands) or `off`. `POST /api/schedules` without `files_mode` takes `own` when the request sends backup paths and `host` otherwise. Excludes, include patterns, file change patterns and commands are only used with `own`, so a request that leaves out `files_mode` and sends no paths but sends any of them returns `400` rather than storing values no backup reads. Turning per-host paths off means sending `backup_sources_per_agent: []`: per-host paths left in place are used instead of `backup_sources`. A `host` schedule is refused when any of its hosts lists no backup paths, an `own` one without a path, and an `off` one that takes neither virtual machines nor databases. See [Scheduling](scheduling.md#sources).
+
+With `run_host_commands_with_own_files` set to `true`, an `own` schedule also runs each host's pre- and post-backup commands [around its own](scheduling.md#commands-of-the-host-and-of-the-schedule); it is `false` by default. `run_host_commands` (`true` by default) decides the same for a `host` schedule and has no effect on an `own` one.
 
 ### Updating a Schedule
 
@@ -228,9 +230,9 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `POST` | `/api/repos/{repo_id}/append-only/check` | Try both keys against the host and read its `authorized_keys` (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/reapply` | Rewrite the host's `authorized_keys` for the login's repositories (admin only) |
 | `PUT` | `/api/repos/{repo_id}/append-only/certificates` | Turn a [certificate for each job](append-only.md#a-certificate-for-each-job) on or off for the repository's SSH login (admin only) |
-| `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule (admin only) |
+| `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule and how long deleted archives are kept (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now (admin only) |
-| `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept vanished archives and resume a stopped repository (admin only) |
+| `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept vanished archives and archives without a backup run, and resume a stopped repository (admin only) |
 | `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}/offsite-copy` | Get, set or remove the repository's [offsite copy](offsite-copies.md). `GET` returns `null` if there is none, and never the secret access key (admin only) |
 | `POST` | `/api/repos/{repo_id}/offsite-copy/run` | Copy the repository now. `accept_changes` copies one that lost data (admin only) |
 | `POST` | `/api/repos/{repo_id}/append-only/undo-deletes/plan` | Say what [undoing deletes](append-only.md#undoing-deletes) would do, without changing anything (admin only) |
@@ -239,7 +241,8 @@ See [Agent Management](agents.md) for setup and configuration details.
 | `DELETE` | `/api/repos/{repo_id}/append-only/undo-deletes/files` | Remove the files an undo set aside on the host (admin only) |
 | `GET` / `PUT` / `DELETE` | `/api/repos/{repo_id}/repository-copy` | Get, set or remove the [copy of the archives in another repository](offsite-copies.md#copies-in-another-repository). `GET` returns `null` if there is none (admin only) |
 | `POST` | `/api/repos/{repo_id}/repository-copy/run` | Copy the archives the other repository does not have yet. `409` while they are being copied (admin only) |
-| `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Take an archive off the deletion queue of an append-only repository |
+| `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Call off a deletion that was not carried out yet in an append-only repository |
+| `POST` | `/api/repos/{repo_id}/archives/{archive_name}/deletion/now` | Carry that deletion out without waiting. Needs the caller's own `current_password` (admin only) |
 | `GET` | `/api/repos/{repo_id}/permissions` | List per-repo user permissions |
 | `PUT` | `/api/repos/{repo_id}/permissions/{user_id}` | Grant or update a user's repo permission |
 

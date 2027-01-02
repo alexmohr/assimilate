@@ -12,4 +12,14 @@ export type UpdateMaintenanceRequest = {
    * Whether to check the repository before anything is written.
    */
   check_before_prune: boolean;
+  /**
+   * How many days an archive somebody deletes from now on is kept before it
+   * is really deleted, from 0 (right away) to 90. `None` leaves it as it is.
+   */
+  deletion_delay_days: number | null;
+  /**
+   * The signed-in admin's own password. Only needed to shorten
+   * `deletion_delay_days`, so that a stolen session alone cannot.
+   */
+  current_password: string | null;
 };

@@ -325,7 +325,7 @@ The agent encrypts its connection end to end and only talks to the server that h
 
 The agent shows as **Online** on the Agents page and its own page once it connects.
 
-See [Agent Management](agents.md) for systemd unit examples and advanced options.
+See [Agent Management](agents.md) to install the agent as a service on Linux, Windows or macOS, and for advanced options.
 
 ## Adding Your First Repository
 

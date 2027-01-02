@@ -335,9 +335,7 @@ test('leads from a failed command to the schedule that defines it', async ({
     'Defined in: schedule "Catch-up on an offline repository demo" (own files)',
   )
   await page.getByRole('link', { name: 'Edit command' }).click()
-  await expect(page).toHaveURL(
-    new RegExp(`/schedules/${scheduleId}\\?tab=settings&section=sources`),
-  )
+  await expect(page).toHaveURL(new RegExp(`/schedules/${scheduleId}\\?tab=sources`))
   await expect(page.getByText('echo Preparing the media snapshot')).toBeVisible()
 })
 

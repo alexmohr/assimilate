@@ -111,6 +111,20 @@ pub enum AuditEvent {
     PutBackUndoneDeletes {},
     /// The files an undo of deletes had set aside were removed for good.
     RemoveUndoneDeletes {},
+    /// An admin ended the waiting time of a deletion on an append-only
+    /// repository, so that the archive is deleted right away.
+    DeleteArchiveNow {
+        /// The archive.
+        archive: String,
+    },
+    /// An admin changed how many days archives deleted from an append-only
+    /// repository are kept before they are really deleted.
+    SetDeletionDelay {
+        /// The days before.
+        before: i32,
+        /// The days from now on.
+        after: i32,
+    },
     /// Files from an archive were downloaded.
     DownloadFiles {
         /// The archive the files came from.

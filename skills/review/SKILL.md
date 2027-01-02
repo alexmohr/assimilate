@@ -374,14 +374,14 @@ fresh check once it starts:
 **Tool access:** `anthropics/claude-code-action@v1`'s own built-in MCP tools
 deliberately don't include review-verdict submission, label management, or
 fetching a PR's diff — only CI-status lookups, a single tracked comment,
-file edits, and `create_inline_comment` (itself explicitly scoped down so
-Claude can't use it to approve a PR). The workflow writes what the reviewer
+file edits, and `create_inline_comment`, which is not granted (it posts any
+text straight to the PR; see "Verdict wrapper" below). The workflow writes what the reviewer
 needs from GitHub to disk before the review starts (see "The diff itself is
 not fetched by the reviewer" below), and `claude_args` in `claude-review.yml`
 grants Bash access to a specific set of subcommands (not blanket Bash
-access, and no `gh` at all) — `git log`/`git diff`/`git show` for history,
-`node .github/scripts/review-verdict.js` for the verdict (see "Verdict
-wrapper" below) — plus `Read`/`Grep`/`Glob` against the
+access, and no `gh` at all) — only
+`node .github/scripts/review-verdict.js`, for inline comments and the verdict
+(see "Verdict wrapper" below) — plus `Read`/`Grep`/`Glob` against the
 PR source in `pr-src/` and `TodoWrite` for tracking a large review's
 own progress, so a review of a large, many-file diff can check a claim
 against the actual source instead of every such attempt being denied (which
@@ -389,10 +389,14 @@ on a big enough diff was observed to burn the entire turn budget on nothing
 but denials, ending with `is_error: false` and no verdict ever submitted —
 see PR #425 and PR #441). The review step sets no `GH_TOKEN` of its own.
 claude-code-action still exports the `github_token` it is given into the
-environment Claude Code runs in (it needs the token for its own API calls
-and the inline-comment tool), so the allowlist, not the environment, is what
-keeps that token out of the reviewer's reach: no `gh`, `cat`, `env` or
-`printenv`, and no `Read` under `/proc`.
+environment Claude Code runs in (it needs the token for its own API calls).
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` strips the other credentials from the
+commands the reviewer runs, but not that one, so the allowlist is what keeps
+it out of the reviewer's reach: no `gh`, `cat`, `env` or `printenv`, and no
+`Read` under `/proc`. `git` and the shell filters are gone for the same reason
+(#1122): `git log --format="$GITHUB_TOKEN"` prints a variable, `git diff
+--no-index` and `grep` read files the `Read` deny rules do not cover, and
+`git log --output=` writes one.
 
 **Verdict wrapper (#733).** The reviewer reads text the PR's author wrote, so
 any command it holds can be steered by a prompt injection in that text. It
@@ -412,6 +416,11 @@ under `review-scratch/`). It refuses:
 * an empty body, one over 60000 characters, or one containing anything
   shaped like a credential (GitHub tokens, the OAuth token, Actions JWTs,
   `NAME=value` lines for secret-looking names).
+
+`review-verdict.js comment <pr> <path> <line>`, with the text on stdin, keeps
+one inline comment under the same rules, at most 50 of them. They are posted
+as part of the review once a verdict is handed in. If GitHub refuses them
+because one is on a line the diff does not show, they go into the review body.
 
 It calls no API. It writes the verdict to `REVIEW_VERDICT_DIR` under the
 runner's temp directory, and the "Publish the reviewer's verdict" step posts
@@ -513,8 +522,10 @@ re-checked, that needs a new commit (or, for coverage, a fresh CI run).
 
 `pr-status-labels.yml` (via `sync-pr-labels.js`) publishes its verdict as a
 check run named `PR Merge Gate` on the head commit — `success` only when the
-status is `ready to merge`, `failure` otherwise, with a summary explaining
-why. Labels alone are advisory (nothing stops a human from clicking "Merge"
+status is `ready to merge`, `in_progress` while nothing has failed and the PR
+is only waiting (for CI, for another check, or for an approval once everything
+is green), `failure` otherwise, with a summary explaining why. An `in_progress`
+gate blocks a required-check merge just like a failed one. Labels alone are advisory (nothing stops a human from clicking "Merge"
 on a red-labeled PR); `PR Merge Gate` makes the verdict machine-enforceable
 once it is added as a **required status check** in the repo's ruleset
 (Settings → Rules → Rulesets → `main` → Require status checks to pass → add
@@ -767,6 +778,14 @@ under. A
 label added by any other account is left in place on the PR (so a human can
 still see it was set) but is never trusted as a genuine approval — the PR
 stays at `needs review` and is never auto-merged on its basis.
+
+That actor is shared by every workflow here, so a leaked `GITHUB_TOKEN` could
+write the label and the review it comes with (#1122). Auto-merge therefore
+also asks for proof that a run of `claude-review.yml` published the verdict:
+an artifact named `claude-approved-pr-<number>-<sha>` on such a run, which
+cannot be added with that token (`.github/scripts/lib/review-provenance.js`).
+If it is missing or has expired, the PR still reaches `ready to merge` and a
+person merges it, or `/claude-review` produces a new one.
 
 **Fork and non-collaborator PRs (#733):** provenance is not enough on its
 own. The label comes from `github-actions[bot]` whether the reviewer judged

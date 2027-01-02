@@ -314,6 +314,29 @@ test('a Windows host updates itself without an SSH login', async ({ page }) => {
   })
 })
 
+// An SSH deploy needs Linux with systemd, so neither a Mac nor a container gets one.
+test('a host without systemd is upgraded by hand, not over SSH', async ({ page }) => {
+  await loginAsAdmin(page)
+  await mockAgents(page, [
+    makeAgent(1, 'web-01'),
+    makeAgent(2, 'mac-01', { host_policy: { ...DEFAULT_POLICY, self_update: 'unsupported' } }),
+  ])
+  await page.route(
+    (url) => url.pathname === '/api/agent-upgrades',
+    (route) => route.fulfill({ status: 404, contentType: 'application/json', body: '{}' }),
+  )
+
+  await page.goto('/agents')
+  await page.getByRole('button', { name: 'Upgrade all' }).first().click()
+  const dialog = page.getByRole('dialog')
+  const mac = dialog.locator('[data-hostname="mac-01"]')
+  await expect(mac).toContainText('By hand')
+  await expect(mac).toContainText('upgrade the agent on the host')
+  await expect(mac).not.toContainText('SSH')
+  await expect(mac.getByRole('checkbox')).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Upgrade 1 agent' })).toBeEnabled()
+})
+
 test("shows a locked-down host's policy on its settings", async ({ page }) => {
   await loginAsAdmin(page)
   await mockAgents(page, [

@@ -13,7 +13,7 @@ Before a scheduled backup runs, the server checks each of the two hosts it needs
 
 After the backup finishes — whether it succeeded or failed — the server undoes only what *this run itself* turned on:
 
-- A host is shut down only if this run woke it. A host that was already on when the backup started is left running.
+- A host is shut down only if this run woke it. A host that was already on when the backup started is left running. An agent that is not connected, or a repository host that does not let the server log in, may still be on a running machine, so before it sends the wake packet the server checks whether the machine's SSH port accepts a connection. If it does, the machine counts as already on.
 - The agent process is stopped only if this run started it.
 
 If two schedules concurrently rely on the same host, it stays up until every one of them has finished with it — a host woken for one schedule is never shut down out from under another that is still using it.

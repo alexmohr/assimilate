@@ -628,6 +628,7 @@ async fn a_copy_has_the_permissions_of_its_source() {
 /// The staged image holds the whole disk. With the clone's backing chain still
 /// in the definition, libvirt would read what the image leaves unallocated
 /// from the original host's template.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_restored_disk_loses_its_recorded_backing_chain() {
     let disk = |target: &str| {

@@ -9,7 +9,7 @@ import type {
   UpgradeRolloutResponse,
   UpgradeSshCredentials,
 } from '../types/generated'
-import { isWindowsHost } from './hostPolicy'
+import { isWindowsHost, refusesSshInstall } from './hostPolicy'
 
 /**
  * How one host can be brought to the server's agent version:
@@ -53,15 +53,17 @@ export const WINDOWS_BY_HAND_REASON =
   'Cannot update itself yet · run the install command on the host again'
 export const WINDOWS_NOT_CARRIED_REASON =
   'This server has no signed Windows agent · run the install command on the host again'
-export const UNSUPPORTED_REASON = 'Needs SSH: only Linux hosts with systemd can update themselves'
+export const BY_HAND_REASON =
+  'Upgrades from here need Linux with systemd · upgrade the agent on the host'
 export const UNSIGNED_BUILD_REASON = "Needs SSH: this server's agent build is not signed"
 export const NO_SSH_REASON = 'Needs an upgrade over SSH, which your role does not allow'
 
 /**
  * How `agent` would be upgraded. A host whose policy turns updates off refuses
  * server-pushed updates of any kind, SSH included, so it is locked whatever
- * its SSH setting says. Nothing is installed on Windows over SSH, so a Windows
- * host that cannot update itself is upgraded by hand.
+ * its SSH setting says. An SSH deploy installs on Linux with systemd only, so a
+ * Windows host that cannot update itself, a Mac and a container are upgraded
+ * by hand.
  */
 export function upgradePlan(agent: AgentRow, context: UpgradeContext): UpgradePlan {
   const report = agent.host_policy
@@ -72,6 +74,7 @@ export function upgradePlan(agent: AgentRow, context: UpgradeContext): UpgradePl
       ? { kind: 'self_update' }
       : { kind: 'locked', reason: WINDOWS_NOT_CARRIED_REASON }
   }
+  if (refusesSshInstall(report)) return { kind: 'locked', reason: BY_HAND_REASON }
   if (report?.self_update === 'ready' && context.signedAgentAvailable) {
     return { kind: 'self_update' }
   }
@@ -120,9 +123,8 @@ export function sshReason(agent: AgentRow, plan: UpgradePlan): string | null {
       return NO_UPDATER_REASON
     case 'no_release_key':
       return NO_RELEASE_KEY_REASON
+    // Both lock the host rather than send it to SSH.
     case 'unsupported':
-      return UNSUPPORTED_REASON
-    // Its policy turns updates off, which locks the host rather than sending it to SSH.
     case 'disabled_by_host':
       return null
     case 'ready':

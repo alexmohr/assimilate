@@ -23,8 +23,9 @@ use shared::{
     audit::AuditEvent,
     borg::Borg1Feature,
     database::{
-        DatabaseEngine, DatabaseManifest, DatabaseRestore, DatabaseRestoreTarget,
-        MANIFEST_FILE_NAME, MANIFEST_VERSION, MAX_DATABASE_NAME_BYTES, is_valid_new_database_name,
+        DatabaseEngine, DatabaseManifest, DatabaseManifestEntry, DatabaseRestore,
+        DatabaseRestoreTarget, MANIFEST_FILE_NAME, MANIFEST_VERSION, MAX_DATABASE_NAME_BYTES,
+        is_absolute_posix_path, is_valid_new_database_name,
     },
     responses::{ArchiveDatabaseDump, ArchiveDatabasesResponse},
     types::RestoreRun,
@@ -116,6 +117,17 @@ fn is_safe_entry_path(path: &str) -> bool {
         })
 }
 
+/// Whether every name a manifest entry holds is one a restore may be handed:
+/// they end up in the commands of a host other than the one that may have
+/// written the archive. No engine's names hold control characters, and an
+/// `SQLite` database is named by its absolute path.
+fn has_safe_names(entry: &DatabaseManifestEntry) -> bool {
+    let plain = [&entry.source.namespace, &entry.source.name, &entry.database]
+        .into_iter()
+        .all(|name| !name.chars().any(char::is_control));
+    plain && (entry.engine != DatabaseEngine::Sqlite || is_absolute_posix_path(&entry.database))
+}
+
 /// A dump's path in the archive, from its manifest's directory and the
 /// manifest entry's path relative to it.
 fn dump_archive_path(manifest_dir: &str, entry_path: &str) -> String {
@@ -124,7 +136,8 @@ fn dump_archive_path(manifest_dir: &str, entry_path: &str) -> String {
 
 /// The dumps the manifest at `manifest_path`, holding `contents`, lists.
 /// A manifest that does not parse, or comes from a newer build, lists none;
-/// an entry whose path would leave the manifest's directory is left out.
+/// an entry whose path would leave the manifest's directory, or whose names
+/// are not fit to restore into, is left out.
 fn dumps_in_manifest(manifest_path: &str, contents: &[u8]) -> Vec<ArchiveDatabaseDump> {
     let Some(dir) = manifest_dir(manifest_path) else {
         return Vec::new();
@@ -154,6 +167,18 @@ fn dumps_in_manifest(manifest_path: &str, contents: &[u8]) -> Vec<ArchiveDatabas
                     manifest_path,
                     path = %entry.path,
                     "skipping a database dump whose path leaves its manifest's directory"
+                );
+            }
+            safe
+        })
+        .filter(|entry| {
+            let safe = has_safe_names(entry);
+            if !safe {
+                tracing::warn!(
+                    manifest_path,
+                    source = ?entry.source,
+                    database = ?entry.database,
+                    "skipping a database dump whose names no database has"
                 );
             }
             safe

@@ -7,7 +7,10 @@
 //! it. Someone with the agents' key can also delete single objects and leave
 //! the archive's entry alone. On an append-only connection both only add
 //! entries to the repository's log, and that is where this looks: a backup
-//! writes objects, but deletes none that were there before it.
+//! writes objects, but deletes none that were there before it, not even those
+//! of the backup before. The one exception is the object describing an
+//! archive: borg replaces it when it renames the archive, and with every
+//! checkpoint of a backup.
 
 use std::collections::HashSet;
 
@@ -29,28 +32,79 @@ struct Deletes {
     objects: i64,
 }
 
+/// The archives that explain a delete, or make it one that counts.
+#[derive(Debug, Clone, Copy)]
+struct Archives<'a> {
+    /// Gone from the list since the last look: deleted as asked, renamed, or
+    /// reported by name.
+    gone: &'a HashSet<ObjectId>,
+    /// In the list now, so whatever describes them must be there.
+    listed: &'a HashSet<ObjectId>,
+}
+
+/// What a transaction and those before it wrote, as far as it says which
+/// deletes borg makes by itself.
+#[derive(Debug, Default)]
+struct Written {
+    transaction: Option<u64>,
+    /// The objects the transaction wrote. Nothing refers to them until it is
+    /// committed, so it may drop them again.
+    in_transaction: HashSet<ObjectId>,
+    /// What the transaction wrote last.
+    latest: Option<ObjectId>,
+    /// The objects that describe an archive. borg writes one right before it
+    /// adds it to the manifest. An object that was there before never gets in
+    /// here unnoticed: borg logs a delete before it writes one again.
+    descriptions: HashSet<ObjectId>,
+}
+
+impl Written {
+    fn enter(&mut self, transaction: u64) {
+        if self.transaction.replace(transaction) != Some(transaction) {
+            self.in_transaction.clear();
+            self.latest = None;
+        }
+    }
+
+    fn put(&mut self, id: ObjectId) {
+        if id == MANIFEST_ID {
+            self.descriptions.extend(self.latest.take());
+        } else {
+            self.in_transaction.insert(id);
+            self.latest = Some(id);
+        }
+    }
+
+    /// Whether borg deletes `id` here without anything being lost.
+    fn explains(&self, id: &ObjectId, archives: Archives<'_>) -> bool {
+        *id == MANIFEST_ID
+            || self.in_transaction.contains(id)
+            || archives.gone.contains(id)
+            || (self.descriptions.contains(id) && !archives.listed.contains(id))
+    }
+}
+
 /// Goes through what append-only connections wrote after the transaction
-/// `after`, and counts the objects deleted or overwritten that were there
-/// before. borg replaces the manifest with every transaction, so that one
-/// does not count, and neither does anything in `expected`.
+/// `after`, and counts the objects deleted or overwritten that an earlier
+/// transaction wrote. borg replaces the manifest with every transaction, so
+/// that one does not count, and neither does the description of an archive
+/// that is no longer listed: borg replaces it when it renames an archive, and
+/// that of a checkpoint in the transaction after it.
 async fn deletes_after(
     store: &Store,
     layout: &Layout,
     after: u64,
-    expected: &HashSet<ObjectId>,
+    archives: Archives<'_>,
 ) -> std::io::Result<Deletes> {
-    let mut written: HashSet<ObjectId> = HashSet::new();
+    let mut written = Written::default();
     let mut deletes = Deletes::default();
     for (segment, transaction) in layout.append_only_data(after) {
+        written.enter(transaction);
         let mut reader = store.segment(layout, segment).await?;
         while let Some(entry) = reader.next().await? {
             match entry {
-                Entry::Put(id) => {
-                    written.insert(id);
-                }
-                Entry::Delete(id)
-                    if id != MANIFEST_ID && !written.contains(&id) && !expected.contains(&id) =>
-                {
+                Entry::Put(id) => written.put(id),
+                Entry::Delete(id) if !written.explains(&id, archives) => {
                     deletes.first_transaction.get_or_insert(transaction);
                     deletes.objects = deletes.objects.saturating_add(1);
                 }
@@ -113,13 +167,18 @@ pub async fn look(
     {
         // An archive renamed since is another object under another name, and
         // one that was deleted is found by its name.
-        let expected: HashSet<ObjectId> = before
+        let gone: HashSet<ObjectId> = before
             .iter()
             .filter(|id| !archives.contains(id))
             .filter_map(|id| object_id(id))
             .collect();
+        let listed: HashSet<ObjectId> = archives.iter().filter_map(|id| object_id(id)).collect();
+        let known = Archives {
+            gone: &gone,
+            listed: &listed,
+        };
         let after = u64::try_from(after).unwrap_or(0);
-        let deletes = deletes_after(store, layout, after, &expected)
+        let deletes = deletes_after(store, layout, after, known)
             .await
             .map_err(|e| unreachable_files(&e))?;
         if let Some(first) = deletes.first_transaction {

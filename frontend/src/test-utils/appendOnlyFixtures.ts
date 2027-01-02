@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
-import type { AppendOnlyStatusResponse } from '../types/generated'
+import type { AppendOnlyStatusResponse, PendingDeletionResponse } from '../types/generated'
 
 /**
  * An enabled, healthy append-only status for the specs of the append-only
@@ -39,6 +39,7 @@ const STATUS: AppendOnlyStatusResponse = {
     cron_expression: '30 4 * * 0',
     check_before_prune: true,
     snapshot: null,
+    deletion_delay_days: 7,
     next_run_at: '2026-11-08T04:30:00Z',
     last_run_at: '2026-11-01T04:30:00Z',
     stopped: null,
@@ -53,4 +54,21 @@ export function appendOnlyStatusFixture(
   overrides: Partial<AppendOnlyStatusResponse> = {},
 ): AppendOnlyStatusResponse {
   return { ...STATUS, ...overrides }
+}
+
+/** A deletion that was left waiting; `state` turns it into one of the others. */
+export function pendingDeletionFixture(
+  overrides: Partial<PendingDeletionResponse> = {},
+): PendingDeletionResponse {
+  return {
+    archive_name: 'old',
+    reason: 'manual',
+    requested_by: 'admin',
+    requested_at: '2026-10-25T10:00:00Z',
+    forced: false,
+    due_at: '2026-11-01T10:00:00Z',
+    state: 'left_waiting',
+    waiting_reason: 'borg failed',
+    ...overrides,
+  }
 }

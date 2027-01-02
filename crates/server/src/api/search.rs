@@ -433,7 +433,7 @@ async fn list_archives_sorted(
         });
 
     // What the server's own backups hold is nobody's to search.
-    archives.retain(|archive| !shared::server_backup::is_server_backup(&archive.name));
+    archives.retain(|archive| !shared::server_backup::holds_server_backup(&archive.name));
 
     // Sort by start time descending (most recent first)
     archives.sort_by(|a, b| b.start.cmp(&a.start));

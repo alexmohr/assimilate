@@ -257,6 +257,7 @@ async fn release_interrupted(state: &AppState) {
     // otherwise block every future claim on their archive.
     server::archive_index::release_interrupted(&state.pool).await;
     server::archive_growth::release_interrupted(&state.pool).await;
+    server::maintenance::deletion::release_interrupted(&state.pool).await;
     server::restore_tests::release_interrupted(&state.pool).await;
     server::server_backup::recover_interrupted(state).await;
     server::maintenance::undo::fail_interrupted(state).await;
@@ -1337,6 +1338,10 @@ fn append_only_routes() -> Router<AppState> {
         .route(
             "/api/repos/{repo_id}/archives/{archive_name}/deletion",
             delete(api::append_only::cancel_archive_deletion),
+        )
+        .route(
+            "/api/repos/{repo_id}/archives/{archive_name}/deletion/now",
+            post(api::append_only::delete_archive_now),
         )
         .route(
             "/api/repos/{repo_id}/append-only",

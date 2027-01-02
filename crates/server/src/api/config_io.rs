@@ -243,6 +243,7 @@ async fn build_schedule_export(
             rate_limit_kbps: sched.rate_limit_kbps,
             pre_backup_commands: sched.pre_backup_commands.0.clone(),
             post_backup_commands: sched.post_backup_commands.0.clone(),
+            run_host_commands_with_own_files: sched.run_host_commands_with_own_files,
         },
         hook_timeout_seconds: sched.hook_timeout_seconds,
         missed_backup_threshold: sched.missed_backup_threshold,
@@ -663,6 +664,7 @@ async fn import_schedule(
             .files_mode
             .unwrap_or_else(|| files_mode_of_older_export(sched)),
         run_host_commands: sched.run_host_commands,
+        run_host_commands_with_own_files: sched.policy.run_host_commands_with_own_files,
         exclude_patterns_raw: &sched.exclude_patterns_raw,
         include_patterns_raw: &sched.include_patterns_raw,
         file_change_patterns_raw: &sched.file_change_patterns_raw,
@@ -1043,6 +1045,7 @@ mod tests {
                 rate_limit_kbps: None,
                 pre_backup_commands: Vec::new(),
                 post_backup_commands: Vec::new(),
+                run_host_commands_with_own_files: false,
             },
             hook_timeout_seconds: 60,
             missed_backup_threshold: 3,

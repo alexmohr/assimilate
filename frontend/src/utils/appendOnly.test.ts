@@ -2,14 +2,24 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import { describe, expect, it } from 'vitest'
+import { formatDate } from './format'
 import {
+  deletionDateText,
   isMaintenanceOutcome,
   maintenanceOutcomeBadge,
   maintenanceRunSeconds,
+  queuedDeletionText,
   undoStateBadge,
 } from './appendOnly'
 
 describe('appendOnly utils', () => {
+  it('says when a queued archive is deleted', () => {
+    const due = '2026-01-08T10:00:00Z'
+    expect(deletionDateText(due)).toBe(`Will be deleted on ${formatDate(due)}`)
+    expect(queuedDeletionText(due)).toBe(deletionDateText(due))
+    expect(queuedDeletionText(null)).toBe('Removed at next maintenance')
+  })
+
   it.each([
     ['ok', 'OK', 'success'],
     ['stopped', 'Stopped', 'warning'],

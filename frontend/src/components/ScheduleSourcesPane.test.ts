@@ -160,6 +160,28 @@ describe('ScheduleSourcesPane', () => {
       expect(state.run_host_commands).toBe(false)
     })
 
+    it("offers to keep the hosts' commands only with the schedule's own files", async () => {
+      const label = "Also run each host's backup commands"
+      expect(toggle(mount(), label)).toBeUndefined()
+      expect(toggle(mount({ form: form({ files_mode: 'off' }) }), label)).toBeUndefined()
+
+      const state = form({ files_mode: 'own' })
+      const wrapper = mount({ form: state })
+      await toggle(wrapper, label)!.vm.$emit('update:modelValue', true)
+      expect(state.run_host_commands_with_own_files).toBe(true)
+      expect(state.run_host_commands).toBe(true)
+    })
+
+    it("explains the order of the hosts' commands and the schedule's own", async () => {
+      const wrapper = mount({ form: form({ files_mode: 'own' }) })
+      await wrapper
+        .find(`[aria-label="Help: running the hosts' commands with own files"]`)
+        .trigger('click')
+      const help = wrapper.find('.help-hint-pop').text().replace(/\s+/g, ' ')
+      expect(help).toContain("the host's pre-backup commands first, its post-backup commands last")
+      expect(help).toContain('A command that both have runs once.')
+    })
+
     it('shows no own-files section unless the schedule sets its own files', () => {
       expect(mount().findComponent({ name: 'FileSourcesSection' }).exists()).toBe(false)
       expect(
@@ -545,6 +567,65 @@ describe('ScheduleSourcesPane', () => {
         }),
       )
       expect(rows[0].slice(1, 3)).toEqual(["/srv (replaces the host's 2)", '0 pre, 1 post'])
+    })
+
+    describe("the host's commands with own files", () => {
+      const start = { command: 'start', timeout_seconds: null }
+      const stopApp = { command: 'systemctl stop app\n', timeout_seconds: 30 }
+      const unused = (wrapper: ReturnType<typeof mount>) =>
+        wrapper.find('[data-testid="unused-host-commands"]')
+
+      it('names the hosts whose commands will not run', () => {
+        const agents = [agent(1), agent(2, { default_pre_backup_commands: [] })]
+        const notice = unused(mount({ agents, form: form({ files_mode: 'own' }) }))
+        expect(notice.text()).toContain('Backup commands of the host will not run')
+        expect(notice.findAll('a').map((a) => [a.text(), a.attributes('href')])).toEqual([
+          ['host-01', '/agents/host-01?tab=sources'],
+        ])
+      })
+
+      it('says nothing while the commands run, or with nothing left out', () => {
+        const shown = (overrides: Partial<ScheduleFormState>) =>
+          unused(mount({ form: form(overrides) })).exists()
+        expect(shown({ files_mode: 'host' })).toBe(false)
+        expect(shown({ files_mode: 'off' })).toBe(false)
+        expect(shown({ files_mode: 'own', run_host_commands_with_own_files: true })).toBe(false)
+        // The schedule has a copy of the host's only command.
+        expect(shown({ files_mode: 'own', pre_backup_commands: [stopApp] })).toBe(false)
+      })
+
+      it('counts the commands of both, and one that both have once', () => {
+        const wrapper = mount({
+          form: form({
+            files_mode: 'own',
+            run_host_commands_with_own_files: true,
+            pre_backup_commands: [stopApp, start],
+            post_backup_commands: [start],
+          }),
+        })
+        expect(previewRows(wrapper).map((row) => row[2])).toEqual([
+          '2 pre, 1 post',
+          '2 pre, 1 post',
+        ])
+        expect(wrapper.text()).toContain('The commands of both run.')
+      })
+
+      it('reads the commands a host has of its own on this schedule', () => {
+        const wrapper = mount({
+          form: form({ files_mode: 'own', pre_backup_commands: [start] }),
+          overrides: agentOverrides({
+            usePerAgentCmds: true,
+            perAgentPreCmds: { 1: [stopApp, start] },
+            perAgentPostCmds: { 1: [start] },
+          }),
+        })
+        expect(previewRows(wrapper).map((row) => row[2])).toEqual(['2 pre, 1 post', 'None'])
+        expect(
+          unused(wrapper)
+            .findAll('a')
+            .map((a) => a.text()),
+        ).toEqual(['host-02'])
+      })
     })
 
     it('shows each host its own paths once they are split', () => {

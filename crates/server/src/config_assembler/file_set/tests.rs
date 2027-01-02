@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 use shared::{
-    hooks::HookCommand,
+    hooks::{HookCommand, HookCommandSources, HookSource},
     types::{FileChangeAction, FileChangePattern, ScheduleFilesMode},
 };
 use sqlx::PgPool;
 
-use super::{FileSet, resolve};
-use crate::db;
+use super::{FileSet, merge_repeats, resolve};
+use crate::{config_assembler::assemble_config, db};
 
 fn cmd(command: &str) -> HookCommand {
     HookCommand {
@@ -103,6 +103,7 @@ fn host_set() -> FileSet {
         }],
         pre_backup_commands: vec![cmd("systemctl stop app")],
         post_backup_commands: vec![cmd("systemctl start app")],
+        command_sources: None,
     }
 }
 
@@ -147,6 +148,7 @@ async fn own_files_replace_the_hosts_set_as_a_whole(pool: PgPool) {
             }],
             pre_backup_commands: vec![cmd("pg_dump app")],
             post_backup_commands: vec![cmd("rm /tmp/dump")],
+            command_sources: None,
         }
     );
 }
@@ -184,6 +186,192 @@ async fn a_schedule_with_files_off_reads_nothing_and_runs_no_commands(pool: PgPo
     assert_eq!(
         resolve(&pool, &schedule, &agent).await.unwrap(),
         FileSet::default()
+    );
+}
+
+/// Has the schedule run the host's commands with its own files too.
+fn with_host_commands(schedule: db::ScheduleRow) -> db::ScheduleRow {
+    db::ScheduleRow {
+        run_host_commands_with_own_files: true,
+        ..schedule
+    }
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn own_files_can_keep_the_hosts_commands_around_their_own(pool: PgPool) {
+    let agent = host(&pool, "fs-own-host-commands").await;
+    let schedule = schedule(&pool, ScheduleFilesMode::Own, true).await;
+    let alone = resolve(&pool, &schedule, &agent).await.unwrap();
+
+    let files = resolve(&pool, &with_host_commands(schedule), &agent)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        files,
+        FileSet {
+            pre_backup_commands: vec![cmd("systemctl stop app"), cmd("pg_dump app")],
+            post_backup_commands: vec![cmd("rm /tmp/dump"), cmd("systemctl start app")],
+            command_sources: Some(HookCommandSources {
+                pre_backup: vec![HookSource::Host, HookSource::Schedule],
+                post_backup: vec![HookSource::Schedule, HookSource::Host],
+            }),
+            ..alone
+        }
+    );
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_hosts_own_commands_on_the_schedule_run_with_the_ones_of_the_host(pool: PgPool) {
+    let agent = host(&pool, "fs-split-host-commands").await;
+    let schedule = schedule(&pool, ScheduleFilesMode::Own, true).await;
+    db::upsert_per_agent_commands(
+        &pool,
+        schedule.id,
+        agent.id,
+        &[cmd("sync"), cmd("systemctl stop app")],
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let files = resolve(&pool, &with_host_commands(schedule), &agent)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        files.pre_backup_commands,
+        vec![cmd("systemctl stop app"), cmd("sync")]
+    );
+    assert_eq!(files.post_backup_commands, vec![cmd("systemctl start app")]);
+}
+
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn the_option_for_own_files_changes_no_other_mode(pool: PgPool) {
+    let agent = host(&pool, "fs-other-modes").await;
+    let own_files = with_host_commands(schedule(&pool, ScheduleFilesMode::Host, false).await);
+
+    for (files_mode, expected) in [
+        (ScheduleFilesMode::Host, host_set().without_commands()),
+        (ScheduleFilesMode::Off, FileSet::default()),
+    ] {
+        let schedule = db::ScheduleRow {
+            files_mode,
+            ..own_files.clone()
+        };
+        assert_eq!(resolve(&pool, &schedule, &agent).await.unwrap(), expected);
+    }
+}
+
+/// The agent's config names one source for the whole run, unless the commands
+/// come from both sets.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn the_agents_config_says_where_the_commands_are_defined(pool: PgPool) {
+    let state = crate::test_support::build_test_state(pool.clone(), b"own-files-host-commands");
+    let agent = host(&pool, "fs-config").await;
+    let repo_id = crate::test_support::insert_test_repo(&state, "fs-config-repo").await;
+    db::update_repo_ssh_host_key(&pool, repo_id, "ssh-ed25519 AAAAFILESET")
+        .await
+        .unwrap();
+
+    let mut sources = Vec::new();
+    for run_host_commands_with_own_files in [false, true] {
+        let params = db::ScheduleParams {
+            files_mode: ScheduleFilesMode::Own,
+            run_host_commands_with_own_files,
+            ..db::ScheduleParams::for_test("own", "0 2 * * *")
+        };
+        let schedule = db::insert_schedule(&pool, repo_id, &params, None)
+            .await
+            .unwrap();
+        db::insert_schedule_targets(&pool, schedule.id, &[(agent.id, 0)])
+            .await
+            .unwrap();
+        let config = assemble_config(&pool, &state.encryption_key, agent.id)
+            .await
+            .unwrap();
+        let sent = config
+            .repos
+            .into_iter()
+            .flat_map(|repo| repo.schedules)
+            .find(|sent| sent.id == schedule.id)
+            .unwrap();
+        sources.push((sent.hook_source, sent.hook_command_sources));
+    }
+
+    assert_eq!(
+        sources,
+        [
+            (Some(HookSource::Schedule), None),
+            (
+                None,
+                Some(HookCommandSources {
+                    pre_backup: vec![HookSource::Host],
+                    post_backup: vec![HookSource::Host],
+                })
+            ),
+        ]
+    );
+}
+
+fn timed(command: &str, timeout_seconds: u32) -> HookCommand {
+    HookCommand {
+        timeout_seconds: Some(timeout_seconds),
+        ..cmd(command)
+    }
+}
+
+#[test]
+fn a_command_both_have_runs_once_in_the_hosts_place() {
+    let host = [cmd("mount /srv"), cmd("dump")];
+
+    assert_eq!(
+        merge_repeats(&host, vec![cmd("sync"), cmd(" dump\n"), cmd("dump --all")]),
+        (host.to_vec(), vec![cmd("sync"), cmd("dump --all")])
+    );
+}
+
+#[test]
+fn a_command_listed_twice_on_one_side_still_runs_twice() {
+    let host = [cmd("sync"), cmd("dump"), cmd("sync")];
+    let own = vec![cmd("touch /tmp/a"), cmd("touch /tmp/a")];
+
+    assert_eq!(merge_repeats(&host, own.clone()), (host.to_vec(), own));
+}
+
+#[test]
+fn copies_beyond_the_hosts_still_run() {
+    let host = [cmd("sync"), cmd("dump")];
+    let own = vec![timed("sync", 90), cmd("touch /tmp/a"), cmd("sync")];
+
+    assert_eq!(
+        merge_repeats(&host, own),
+        (
+            vec![timed("sync", 90), cmd("dump")],
+            vec![cmd("touch /tmp/a"), cmd("sync")]
+        )
+    );
+}
+
+#[test]
+fn a_repeated_command_takes_the_schedules_timeout_where_it_sets_one() {
+    let host = [timed("dump", 600), timed("sync", 30), cmd("mount /srv")];
+    let own = vec![cmd("dump"), timed("sync", 90), timed("mount /srv", 5)];
+
+    assert_eq!(
+        merge_repeats(&host, own),
+        (
+            vec![
+                timed("dump", 600),
+                timed("sync", 90),
+                timed("mount /srv", 5)
+            ],
+            Vec::new()
+        )
     );
 }
 

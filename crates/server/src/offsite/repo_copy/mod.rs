@@ -12,6 +12,9 @@
 //! between, so a long first copy does not keep backups waiting. What was
 //! copied is remembered by the id an archive has in the source: the target
 //! keeps to its own retention, and what that deletes does not come back.
+//!
+//! The server's backups of itself are left out: the target may be open to
+//! people who may not read them, and has no record that it holds any.
 
 mod transfer;
 
@@ -20,11 +23,12 @@ mod tests;
 
 use shared::{
     protocol::{RepoOpKind, ServerToUi},
+    server_backup::holds_server_backup,
     time::Timestamp,
 };
 
 use self::transfer::{Archive, End, StepError};
-use super::{broadcast_op, notify};
+use super::broadcast_op;
 use crate::{
     AppState, archive_index,
     db::{
@@ -214,7 +218,11 @@ async fn step(
     let copied = repo_copies::copied(pool, repo_id).await?;
     let missing: Vec<&Archive> = listed
         .iter()
-        .filter(|a| !a.is_leftover() && !copied.iter().any(|id| id == a.id.as_str()))
+        .filter(|a| {
+            !a.is_leftover()
+                && !holds_server_backup(&a.name)
+                && !copied.iter().any(|id| id == a.id.as_str())
+        })
         .collect();
 
     let (present, missing): (Vec<&Archive>, Vec<&Archive>) = missing
@@ -281,7 +289,8 @@ async fn finish(
         Err(e) => {
             tracing::error!(repo_id, target_repo_id, error = %e, "repository copy failed");
             let error = e.to_string();
-            notify(state, repo_id, EventType::OffsiteCopyFailed, &error).await;
+            maintenance::send_repo_alert(state, repo_id, EventType::OffsiteCopyFailed, &error)
+                .await;
             repo_copies::record_failure(&state.pool, repo_id, &error).await
         }
     };

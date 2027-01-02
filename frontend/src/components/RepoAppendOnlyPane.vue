@@ -282,8 +282,9 @@ onMessage('RepoOpChanged', (payload) => {
           <h3 class="panel-title">
             What changes for this repository
             <HelpHint label="what append-only changes">
-              Space is freed only when maintenance runs, so the quota counts queued deletions as
-              used.
+              The space of archives the retention no longer keeps is freed only when maintenance
+              runs, so until then the quota counts them as used. It also counts queued deletions
+              that could not be carried out yet.
             </HelpHint>
           </h3>
           <ul class="effects">
@@ -293,7 +294,8 @@ onMessage('RepoOpChanged', (payload) => {
             </li>
             <li>
               <Lock :size="14" />
-              Deleting an archive in the UI queues it. It disappears at the next maintenance.
+              Only the server can delete an archive. One you delete here is kept for a few more days
+              first, so you can change your mind.
             </li>
           </ul>
         </div>

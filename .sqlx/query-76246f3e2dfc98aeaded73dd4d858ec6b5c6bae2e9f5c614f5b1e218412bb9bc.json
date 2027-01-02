@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE backup_reports SET status = 'failed' WHERE run_id = 'run'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "76246f3e2dfc98aeaded73dd4d858ec6b5c6bae2e9f5c614f5b1e218412bb9bc"
+}

@@ -211,6 +211,24 @@ async fn ensure_one(
     false
 }
 
+/// The repository host, if a wake sent now is what brings its machine up. Not
+/// when the machine is on already and only the dependency's own port does not
+/// answer, nor when that cannot be told: the machine would be shut down later
+/// although no run woke it.
+async fn repo_host_to_credit(pool: &sqlx::PgPool, host_id: i64) -> Option<i64> {
+    match db::repo_hosts::get_repo_host(pool, host_id).await {
+        Ok(host) => (!power::already_up(&host.ssh_host, host.ssh_port).await).then_some(host_id),
+        Err(e) => {
+            tracing::warn!(
+                repo_host_id = host_id,
+                error = %e,
+                "failed to load the repository host a dependency is woken with"
+            );
+            None
+        }
+    }
+}
+
 /// Sends the Wake-on-LAN packet and waits out the wake window. Returns whether
 /// the dependency answered within it.
 async fn wake_and_wait(
@@ -240,6 +258,10 @@ async fn wake_and_wait(
         .wake_broadcast_address
         .as_deref()
         .unwrap_or(power::DEFAULT_BROADCAST_ADDR);
+    let woken_repo_host = match dependency.repo_host_id {
+        Some(host_id) => repo_host_to_credit(ctx.pool, host_id).await,
+        None => None,
+    };
     if let Err(e) = power::send_wol_packet(mac, broadcast).await {
         tracing::warn!(
             dependency = %dependency.name,
@@ -251,7 +273,7 @@ async fn wake_and_wait(
     // Credit the wake to the repository host's session when they are one
     // machine, so that host's own shut-down setting applies once every run
     // relying on it is done - the same as a repository target that woke it.
-    if let Some(host_id) = dependency.repo_host_id {
+    if let Some(host_id) = woken_repo_host {
         ctx.power_sessions
             .record_outcome(PowerHostKey::RepoHost(host_id), true, false)
             .await;
@@ -680,6 +702,23 @@ mod tests {
             }
         }
 
+        /// Lets the server wake the dependency, waiting a second for it.
+        async fn wake_for_a_second(&self, dependency_id: i64) {
+            crate::test_support::update_dependency_host_power(
+                self.pool(),
+                dependency_id,
+                &crate::test_support::DependencyPowerPatch {
+                    repo_host_id: None,
+                    wake_enabled: true,
+                    wake_mac_address: Some("3C:97:0E:2B:9A:44"),
+                    wake_broadcast_address: Some("127.0.0.1"),
+                    wake_timeout_seconds: 1,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
         /// A dependency on `127.0.0.1:port`, required by this target and
         /// marked as not always online when `intermittent`.
         pub(super) async fn require(
@@ -996,19 +1035,7 @@ mod tests {
     async fn a_schedule_that_disables_waking_does_not_wake_a_dependency(pool: sqlx::PgPool) {
         let fx = Fixture::new(pool, "wake-disabled").await;
         let down = fx.require("nas-wake-off", CLOSED_PORT, false).await;
-        crate::test_support::update_dependency_host_power(
-            fx.pool(),
-            down.id,
-            &crate::test_support::DependencyPowerPatch {
-                repo_host_id: None,
-                wake_enabled: true,
-                wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                wake_broadcast_address: Some("127.0.0.1"),
-                wake_timeout_seconds: 1,
-            },
-        )
-        .await
-        .unwrap();
+        fx.wake_for_a_second(down.id).await;
 
         let outcome = check(
             fx.ctx(),
@@ -1033,19 +1060,7 @@ mod tests {
     async fn a_dependency_that_stays_silent_after_a_wake_decides_the_run(pool: sqlx::PgPool) {
         let fx = Fixture::new(pool, "wake-silent").await;
         let down = fx.require("nas-silent", CLOSED_PORT, false).await;
-        crate::test_support::update_dependency_host_power(
-            fx.pool(),
-            down.id,
-            &crate::test_support::DependencyPowerPatch {
-                repo_host_id: None,
-                wake_enabled: true,
-                wake_mac_address: Some("3C:97:0E:2B:9A:44"),
-                wake_broadcast_address: Some("127.0.0.1"),
-                wake_timeout_seconds: 1,
-            },
-        )
-        .await
-        .unwrap();
+        fx.wake_for_a_second(down.id).await;
 
         let outcome = check(
             fx.ctx(),
@@ -1142,6 +1157,32 @@ mod tests {
             Some((true, false)),
             "the wake must be credited to the repository host's session"
         );
+    }
+
+    /// A machine that is on, and only its dependency's port does not answer,
+    /// was not woken: nothing may shut it down later. The same holds where
+    /// the server cannot find out.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_wake_is_only_credited_to_a_host_that_was_off(pool: sqlx::PgPool) {
+        let fx = Fixture::new(pool, "was-on").await;
+        let host_id = fx.repo.repo_host_id;
+        let (_socket, refusing) = refusing_port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listening = listener.local_addr().unwrap().port();
+
+        for (port, credited) in [(refusing, Some(host_id)), (listening, None)] {
+            db::repo_hosts::update_repo_host_address(
+                fx.pool(),
+                host_id,
+                "127.0.0.1",
+                i32::from(port),
+            )
+            .await
+            .unwrap();
+            assert_eq!(repo_host_to_credit(fx.pool(), host_id).await, credited);
+        }
+        assert_eq!(repo_host_to_credit(fx.pool(), i64::MAX).await, None);
     }
 
     /// The last hold on a repository host this session woke shuts it down

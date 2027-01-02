@@ -89,7 +89,7 @@ An agent never starts borg on its own: everything it does with a repository foll
 | Job | Logins are signed from | Until |
 |-----|------------------------|-------|
 | Backup, scheduled, manual or caught up, with its canary check, prune, compact and retries | the server handing it to the agent, so also while it waits in the agent's queue | the agent reports the result, or refuses the run |
-| Cancelled backup | the cancel, which ends the backup's own record | the agent says nothing was running, or 5 minutes have passed. The agent deletes the checkpoint of a backup with [database dumps](database-dumps.md) once borg has stopped |
+| Cancelled backup | the cancel, which ends the backup's own record | the agent says nothing was running, or 5 minutes have passed. The agent deletes the checkpoint of a backup with [database dumps](database-dumps.md) once borg has stopped, unless the repository is [append-only](append-only.md) |
 | Check, verification | the server handing it over | the agent reports the result |
 | Restore of files or a database, [restore test](restore-tests.md), dry run, deletion of a host's archives | the server handing it over | the agent reports the result or an error. A request that timed out in the web UI meanwhile does not end it |
 | [Mounted archive](mounts.md) | the mount being requested | the archive is unmounted |
@@ -291,7 +291,7 @@ The agent notices that a relay connection went away while borg was logging in, a
 1. It names the real cause in the run's report: *borg create could not log in to the repository host: the agent's connection to the server dropped, taking the SSH relay that lends it the login key with it*. ssh's `Permission denied` goes only to the agent's log.
 2. It waits for its connection to the server to come back, for up to 10 minutes, then runs the same borg step again, up to three more times.
 3. Only the step that failed runs again:
-    - **`borg create`** runs under a new archive name, after deleting the `.checkpoint` archive the failed try may have left behind.
+    - **`borg create`** runs under a new archive name, after deleting the `.checkpoint` archive the failed try may have left behind. On an [append-only repository](append-only.md) that archive stays until the next maintenance.
     - **The canary check, `borg prune` and `borg compact`** run after the archive was written. If they still cannot log in after the retries, the run ends with a **Warning** that says the archive was written and what was not done; the next run prunes and compacts. A canary check that could not run is left unchecked rather than reported as a mismatch.
 
 A borg failure with no relay connection lost during it is not retried, and its own error is reported as before.

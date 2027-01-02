@@ -14,12 +14,11 @@ import ScheduleRepoTargets from './ScheduleRepoTargets.vue'
 import ScheduleRetentionPlacement from './ScheduleRetentionPlacement.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 import ScheduleAdvancedTab from './ScheduleAdvancedTab.vue'
-import ScheduleSourcesPane from './ScheduleSourcesPane.vue'
 import SchedulePowerTab from './SchedulePowerTab.vue'
 import ScheduleDependenciesTab from './ScheduleDependenciesTab.vue'
 import SettingsRail, { type SettingsSections } from './SettingsRail.vue'
 import type { ScheduleRepoTarget } from '../api/schedules'
-import type { ScheduleAgentOverrides, ScheduleFormState } from '../types/scheduleForm'
+import type { ScheduleFormState } from '../types/scheduleForm'
 import type { AgentRow } from '../types/agent'
 import type { Repo } from '../types/repo'
 import { MAX_KEEP_COUNT } from '../utils/retention'
@@ -29,7 +28,8 @@ import { humanizeMinutes } from '../utils/duration'
 import { MAX_MIN_LEAD_MINUTES } from '../utils/catchUp'
 
 /**
- * Everything that configures a schedule, behind one tab with a sub-nav.
+ * Everything that configures a schedule, behind one tab with a sub-nav, except
+ * what it backs up: that is the Sources tab beside it (`ScheduleSourcesTab`).
  *
  * These were seven cards stacked in a flat column - General, Target (create
  * only), Schedule Info (read-only, edit only), Target Settings (edit only,
@@ -61,8 +61,6 @@ const props = defineProps<{
    * its own. Without one there is nothing to attach them to yet.
    */
   scheduleId?: number | null
-  /** Saves the schedule from inside a section, for the own-files Save. */
-  commit?: () => Promise<string | null>
 }>()
 
 const emit = defineEmits<{
@@ -75,9 +73,6 @@ const form = defineModel<ScheduleFormState>('form', { required: true })
 const selectedAgentIds = defineModel<number[]>('selectedAgentIds', { required: true })
 const repoTargets = defineModel<ScheduleRepoTarget[]>('repoTargets', { required: true })
 const onFailure = defineModel<'stop' | 'continue'>('onFailure', { required: true })
-const overrides = defineModel<ScheduleAgentOverrides>('overrides', { required: true })
-const usePerHostPaths = defineModel<boolean>('usePerHostPaths', { required: true })
-const perHostSources = defineModel<Record<number, string>>('perHostSources', { required: true })
 
 /**
  * Retention and Advanced only apply to backup-type schedules, and so do the
@@ -89,9 +84,6 @@ const perHostSources = defineModel<Record<number, string>>('perHostSources', { r
 const sections = computed<SettingsSections<ScheduleSettingsSection>>(() => [
   { id: 'general', label: 'General', docs: 'scheduleCron' },
   { id: 'targets', label: 'Targets', docs: 'scheduleTargets' },
-  ...(props.isBackup
-    ? [{ id: 'sources', label: 'Sources', docs: 'scheduleSources' } as const]
-    : []),
   { id: 'power', label: 'Power & dependencies', docs: 'powerSchedule' },
   ...(props.isBackup
     ? [
@@ -338,18 +330,6 @@ const catchUpSourceLinks = computed(() => {
         </PaneRow>
       </div>
     </template>
-
-    <ScheduleSourcesPane
-      v-else-if="currentSection === 'sources'"
-      v-model:form="form"
-      v-model:overrides="overrides"
-      v-model:use-per-host-paths="usePerHostPaths"
-      v-model:per-host-sources="perHostSources"
-      :commit="commit"
-      :agent-ids="selectedAgentIds"
-      :agent-label="agentLabel"
-      :agents="agents"
-    />
 
     <template v-else-if="currentSection === 'retention'">
       <div class="pane-head">

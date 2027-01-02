@@ -46,11 +46,11 @@ export type AppendOnlyStatusResponse = {
    */
   maintenance: MaintenanceSettingsResponse | null;
   /**
-   * Deletions waiting for the next maintenance run.
+   * Deletions that have not been carried out yet.
    */
   pending_deletions: Array<PendingDeletionResponse>;
   /**
-   * The most recent maintenance runs, newest first.
+   * The most recent runs of each kind, newest first.
    */
   recent_runs: Array<MaintenanceRunResponse>;
   /**

@@ -131,17 +131,7 @@ fn sample_payload(event_type: EventType) -> Value {
             "timestamp": "2026-09-18T03:00:00Z",
             "error_message": "host 'laptop-01' did not come back within 1 day",
         }),
-        EventType::ArchivesVanished => archives_vanished_sample(),
-        EventType::CanaryFailed => json!({
-            "event_type": "canary_failed",
-            "hostname": "web-server-01",
-            "repo_name": "daily-backup",
-            "status": "warning",
-            "schedule_name": "Nightly Server Backup",
-            "archive_name": "web-server-01-2026-09-17T03:00:00",
-            "timestamp": "2026-09-17T03:05:03Z",
-            "error_message": "borg extract canary exited with code 2",
-        }),
+        EventType::CanaryFailed => canary_failed_sample(),
         EventType::RestoreTestFailed => restore_test_failed_sample(),
         EventType::OffsiteCopyFailed => offsite_sample(
             "offsite_copy_failed",
@@ -151,7 +141,22 @@ fn sample_payload(event_type: EventType) -> Value {
             "offsite_copy_behind",
             "the offsite copy is more than 48 hours behind: it was never copied",
         ),
+        EventType::ArchivesVanished => archives_vanished_sample(),
+        EventType::ArchiveDeletionRequested => archive_deletion_requested_sample(),
     }
+}
+
+fn canary_failed_sample() -> Value {
+    json!({
+        "event_type": "canary_failed",
+        "hostname": "web-server-01",
+        "repo_name": "daily-backup",
+        "status": "warning",
+        "schedule_name": "Nightly Server Backup",
+        "archive_name": "web-server-01-2026-09-17T03:00:00",
+        "timestamp": "2026-09-17T03:05:03Z",
+        "error_message": "borg extract canary exited with code 2",
+    })
 }
 
 fn archives_vanished_sample() -> Value {
@@ -165,6 +170,18 @@ fn archives_vanished_sample() -> Value {
             web-server-01-s3-2026-09-16T03:00:00. Noticed 2026-09-17 03:05 UTC. Last backups: \
             web-server-01 at 2026-09-17 03:04 UTC. Maintenance is stopped until an admin undoes \
             the deletes or accepts them.",
+    })
+}
+
+fn archive_deletion_requested_sample() -> Value {
+    json!({
+        "event_type": "archive_deletion_requested",
+        "repo_name": "vault-offsite",
+        "status": "warning",
+        "archive_name": "web-server-01-2026-09-10T03:00:00",
+        "timestamp": "2026-09-17T09:30:00Z",
+        "error_message": "admin asked to delete web-server-01-2026-09-10T03:00:00; it can be \
+            kept until 2026-09-24T09:30:00Z",
     })
 }
 
@@ -381,6 +398,7 @@ mod tests {
             EventType::OffsiteCopyFailed,
             EventType::OffsiteCopyBehind,
             EventType::ArchivesVanished,
+            EventType::ArchiveDeletionRequested,
             EventType::SummaryReport,
         ];
         for event_type in all {

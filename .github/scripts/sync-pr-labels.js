@@ -11,6 +11,7 @@
 const { ensureLabelExists } = require("./lib/labels");
 const { waitForAllChecks, latestRunPerName } = require("./lib/wait-for-check");
 const { MERGEABILITY, resolveMergeability } = require("./lib/mergeability");
+const { verdictCameFromReviewRun } = require("./lib/review-provenance.js");
 
 const CI_WORKFLOW_FILE = "ci.yml";
 
@@ -793,6 +794,23 @@ async function approvalCoversThisHead(github, owner, repo, prNumber, headSha, is
     : claudeVerdictCoversHead(github, owner, repo, prNumber, headSha);
 }
 
+// Whether the approval is one an unattended merge may rest on where only the
+// `claude-approved` label gives it: a review run of this PR and commit must
+// have published it. The label and the review alone could have been written by
+// anything holding a token of this repository's automation - see
+// lib/review-provenance.js. A person's approval needs no such proof.
+async function approvalHasAReviewRun(github, core, owner, repo, prNumber, pr, nativeReviewDecision) {
+  if (nativeReviewDecision === "APPROVED" || !classifyPrAuthorTrust(pr).acceptsAutomatedVerdict) return true;
+  const label = REVIEW_VERDICT_LABELS.APPROVED.name;
+  const published = await verdictCameFromReviewRun(github, owner, repo, label, prNumber, pr.head.sha);
+  if (!published) {
+    core.info(
+      `PR #${prNumber}: no review run published ${label} for ${pr.head.sha} - leaving the merge to a human.`,
+    );
+  }
+  return published;
+}
+
 // Squash-merges `pr` and deletes its branch (same-repo PRs only - a fork's
 // branch can't be deleted by this token, mirroring `gh pr merge
 // --delete-branch`'s own behavior). Called only once every deterministic
@@ -890,7 +908,8 @@ async function announceMainUpdated(github, core, owner, repo) {
 
 // `pending` is true only for states where nothing has actually failed and
 // we're purely still waiting on other work to finish (CI hasn't concluded
-// yet, or every other check hasn't reached a conclusion). Publishing those
+// yet, every other check hasn't reached a conclusion, or everything is green
+// and only an approval is missing). Publishing those
 // as a completed "failure" check is misleading - it reads as "this PR is
 // broken" when the honest state is "not done yet" - and it's exactly what a
 // required check being red during a perfectly normal CI run looks like to a
@@ -1270,6 +1289,9 @@ module.exports = async ({
             `\`${REVIEW_VERDICT_LABELS.APPROVED.name}\` label applied by ${TRUSTED_AUTOMATION_LOGIN}.`
           : "CI is green, but this PR comes from a fork or a non-collaborator, so the automated " +
             "review's label cannot approve it — needs a native approving review from someone with write access.";
+        // Nothing failed: the PR waits for a person, so the gate blocks
+        // without a red X. Every Dependabot PR sits here until it is approved.
+        pending = true;
       }
     } else {
       // Not "nothing to review yet" in quite the same sense as the
@@ -1383,7 +1405,7 @@ module.exports = async ({
         repo,
         prNumber,
         pr,
-        approvalCoversHead,
+        approvalCoversHead && (await approvalHasAReviewRun(github, core, owner, repo, prNumber, pr, nativeReviewDecision)),
       );
       if (merged) await announceMainUpdated(github, core, owner, repo);
     }
@@ -1427,6 +1449,7 @@ module.exports.classifyPrAuthorTrust = classifyPrAuthorTrust;
 module.exports.writerApprovalOf = writerApprovalOf;
 module.exports.hasGenuineApproval = hasGenuineApproval;
 module.exports.approvalCoversMergeHead = approvalCoversMergeHead;
+module.exports.approvalHasAReviewRun = approvalHasAReviewRun;
 module.exports.mostRecentlySubmitted = mostRecentlySubmitted;
 module.exports.AUTO_MERGE_PROTECTED_PREFIXES = AUTO_MERGE_PROTECTED_PREFIXES;
 module.exports.AUTO_MERGE_PROTECTED_CONFIG_DIRS = AUTO_MERGE_PROTECTED_CONFIG_DIRS;

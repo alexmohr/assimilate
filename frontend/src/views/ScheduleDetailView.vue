@@ -66,6 +66,7 @@ import MountsPanel from '../components/MountsPanel.vue'
 import ScheduleHeader from '../components/ScheduleHeader.vue'
 import ScheduleOverviewTab from '../components/ScheduleOverviewTab.vue'
 import ScheduleSettingsTab from '../components/ScheduleSettingsTab.vue'
+import ScheduleSourcesTab from '../components/ScheduleSourcesTab.vue'
 import ScheduleBackupsTab from '../components/ScheduleBackupsTab.vue'
 import { useArchiveDeletionEvents } from '../composables/useArchiveDeletionEvents'
 import { useReportsPager } from '../composables/useReportsPager'
@@ -87,13 +88,14 @@ import type {
 import type { Repo } from '../types/repo'
 import BaseModal from '../components/BaseModal.vue'
 import BaseTabs, { type TabOption } from '../components/BaseTabs.vue'
+import { isScheduleSourcesSection, type ScheduleSourcesSection } from '../utils/scheduleSources'
 import { isScheduleSettingsSection, type ScheduleSettingsSection } from '../utils/scheduleSettings'
 
 /**
  * A schedule's detail page: a persistent header, then up to four tabs -
- * Overview, Backups (backup type only, the archive browser), Logs (every
- * run's history, any type), Settings - following the same shape as the
- * agent detail page. Create mode has no status to show yet, so it skips
+ * Overview, Backups (the archive browser) and Sources (what it backs up),
+ * both for the backup type only, and Settings - following the same shape as
+ * the agent detail page. Create mode has no status to show yet, so it skips
  * straight to Settings.
  */
 const props = defineProps<{ id: string }>()
@@ -253,20 +255,20 @@ const estimatedRemainingSecs = computed<number | null>(() => {
   return Math.max(0, Math.round(estimatedTotal - backupElapsedSecs.value))
 })
 
-type TabId = 'overview' | 'backups' | 'settings'
+type TabId = 'overview' | 'backups' | 'sources' | 'settings'
 
 function isTabId(value: unknown): value is TabId {
-  return value === 'overview' || value === 'backups' || value === 'settings'
+  return value === 'overview' || value === 'backups' || value === 'sources' || value === 'settings'
 }
 
 const activeTab = computed<TabId>({
   get() {
     const t = route.query.tab
     if (!isTabId(t)) return 'overview'
-    // The Backups tab only exists for backup-type schedules - a bookmarked
-    // or shared link to it for a non-backup schedule falls back rather than
+    // Backups and Sources only exist for backup-type schedules - a bookmarked
+    // or shared link to one for a non-backup schedule falls back rather than
     // rendering a tab `visibleTabs` doesn't even list.
-    if (t === 'backups' && !isBackup.value) return 'overview'
+    if ((t === 'backups' || t === 'sources') && !isBackup.value) return 'overview'
     return t
   },
   set(val: TabId) {
@@ -279,6 +281,15 @@ const settingsSection = computed<ScheduleSettingsSection>({
     return isScheduleSettingsSection(route.query.section) ? route.query.section : 'general'
   },
   set(val: ScheduleSettingsSection) {
+    router.replace({ query: { ...route.query, section: val } })
+  },
+})
+
+const sourcesSection = computed<ScheduleSourcesSection>({
+  get() {
+    return isScheduleSourcesSection(route.query.section) ? route.query.section : 'files'
+  },
+  set(val: ScheduleSourcesSection) {
     router.replace({ query: { ...route.query, section: val } })
   },
 })
@@ -312,7 +323,9 @@ const isBackup = computed(() => scheduleType.value === 'backup')
  */
 const visibleTabs = computed<TabOption<TabId>[]>(() => {
   const tabs: TabOption<TabId>[] = [{ id: 'overview', label: 'Overview' }]
-  if (isBackup.value) tabs.push({ id: 'backups', label: 'Backups' })
+  if (isBackup.value) {
+    tabs.push({ id: 'backups', label: 'Backups' }, { id: 'sources', label: 'Sources' })
+  }
   tabs.push({ id: 'settings', label: 'Settings' })
   return tabs
 })
@@ -449,6 +462,7 @@ function populateForm(s: ScheduleRow): void {
     backup_sources: '',
     files_mode: s.files_mode,
     run_host_commands: s.run_host_commands,
+    run_host_commands_with_own_files: s.run_host_commands_with_own_files,
   }
   onFailure.value = s.on_failure
 }
@@ -727,7 +741,7 @@ async function loadCatchUpSources(isCurrent: () => boolean): Promise<void> {
  * touching `form` or anything else `loadData()` populates - see `refreshAgent`
  * in AgentDetailView.vue and `refreshRepo` in RepoDetailView.vue for the same
  * pattern, and why: overwriting `form` here would discard an in-progress,
- * unsaved edit on the Settings tab every time an unrelated DataChanged fires
+ * unsaved edit on the Sources or Settings tab every time an unrelated DataChanged fires
  * elsewhere in the app.
  */
 async function refreshSchedule(): Promise<void> {
@@ -1257,16 +1271,26 @@ watch(activeTab, (tab) => {
           @load-more="loadMoreReports"
         />
 
+        <ScheduleSourcesTab
+          v-else-if="activeTab === 'sources'"
+          v-model:section="sourcesSection"
+          v-model:form="form"
+          v-model:overrides="agentOverrides"
+          v-model:use-per-host-paths="usePerHostPaths"
+          v-model:per-host-sources="perHostSources"
+          :agent-ids="selectedAgentIds"
+          :agent-label="agentLabel"
+          :agents="agents"
+          :commit="commitFromSection"
+        />
+
         <ScheduleSettingsTab
           v-else-if="activeTab === 'settings'"
           v-model:section="settingsSection"
           v-model:form="form"
-          v-model:overrides="agentOverrides"
           v-model:selected-agent-ids="selectedAgentIds"
           v-model:repo-targets="repoTargets"
           v-model:on-failure="onFailure"
-          v-model:use-per-host-paths="usePerHostPaths"
-          v-model:per-host-sources="perHostSources"
           :is-backup="isBackup"
           :agents="agents"
           :repos="repos"
@@ -1275,18 +1299,18 @@ watch(activeTab, (tab) => {
           :saving="saving"
           :catch-up-sources="catchUpSources"
           :schedule-id="schedule.id"
-          :commit="commitFromSection"
           @dependencies-saved="loadDependencies()"
         />
       </div>
 
       <!--
-        Save bar. Power & dependencies keeps it for its schedule-wide wake
-        setting; the per-machine choices and the dependencies below it save
-        on their own Edit.
+        Save bar, for the one form Sources and Settings both edit. Power &
+        dependencies keeps it for its schedule-wide wake setting; the
+        per-machine choices and the dependencies below it save on their own
+        Edit.
       -->
       <div
-        v-if="activeTab === 'settings'"
+        v-if="activeTab === 'sources' || activeTab === 'settings'"
         class="save-bar"
       >
         <div

@@ -53,7 +53,7 @@ import { isSettingsSection, type SettingsSection } from '../utils/agentSettings'
 import { isSourcesSection, type SourcesSection } from '../utils/agentSources'
 import { domainParams } from '../utils/agent'
 import { upgradePlan } from '../utils/agentUpgrade'
-import { isWindowsHost } from '../utils/hostPolicy'
+import { refusesSshInstall } from '../utils/hostPolicy'
 import type { Repo } from '../types/repo'
 import BaseModal from '../components/BaseModal.vue'
 import BaseTabs, { type TabOption } from '../components/BaseTabs.vue'
@@ -282,8 +282,8 @@ async function openDeployDialog(target: AgentRow): Promise<void> {
     signedWindowsAgentAvailable: signedWindowsAgentAvailable.value,
     canSsh: authStore.canDeployAgent,
   }
-  // Nothing is installed on Windows over SSH: the dialog says what to do instead.
-  const byHand = isWindowsHost(target.host_policy) && availableAgentVersion.value !== null
+  // An SSH deploy installs on Linux with systemd only: the dialog says what to do instead.
+  const byHand = refusesSshInstall(target.host_policy) && availableAgentVersion.value !== null
   if (upgradePlan(target, context).kind !== 'self_update' && !byHand) {
     openSshDeploy()
     return
@@ -1295,7 +1295,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
       :backing-up="new Set(hasActiveBackups ? [agent.id] : [])"
       :rollout="upgradeRollout"
       :offer-ssh="
-        agent.host_policy?.policy.ssh_deploy !== false && !isWindowsHost(agent.host_policy)
+        agent.host_policy?.policy.ssh_deploy !== false && !refusesSshInstall(agent.host_policy)
       "
       @close="showSelfUpdateDialog = false"
       @use-ssh="openSshDeploy"

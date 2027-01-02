@@ -143,6 +143,7 @@ const mockSchedule = {
   missed_backup_threshold: 3,
   files_mode: 'host',
   run_host_commands: true,
+  run_host_commands_with_own_files: false,
 }
 
 const mockCheckSchedule = {
@@ -164,7 +165,7 @@ const mockVerifySchedule = {
   schedule_type: 'verify',
 }
 
-/** What the Settings › Sources preview reads from each host's own files. */
+/** What the Sources tab's preview reads from each host's own files. */
 const HOST_FILES = {
   default_backup_paths: ['/etc'],
   default_pre_backup_commands: [],
@@ -294,6 +295,15 @@ async function goToSettings(wrapper: ReturnType<typeof renderWithPlugins>): Prom
   await wrapper
     .findAll('.tab')
     .find((t) => t.text() === 'Settings')!
+    .trigger('click')
+  await flushPromises()
+}
+
+/** Opens the Sources tab, whose Files section starts open. */
+async function goToSources(wrapper: ReturnType<typeof renderWithPlugins>): Promise<void> {
+  await wrapper
+    .findAll('.tab')
+    .find((t) => t.text() === 'Sources')!
     .trigger('click')
   await flushPromises()
 }
@@ -1263,6 +1273,7 @@ describe('ScheduleDetailView - edit mode', () => {
     expect(wrapper.findAll('.tab').map((t) => t.text())).toEqual([
       'Overview',
       'Backups',
+      'Sources',
       'Settings',
     ])
 
@@ -1421,7 +1432,7 @@ describe('ScheduleDetailView - edit mode', () => {
     )
   })
 
-  it('propagates form/overrides/per-host-sources updates emitted by the real Settings tab', async () => {
+  it('propagates form updates emitted by the real Settings tab', async () => {
     const wrapper = await createEditWrapper()
     await goToSettings(wrapper)
 
@@ -1432,17 +1443,63 @@ describe('ScheduleDetailView - edit mode', () => {
       ...(settingsTab.props('form') as Record<string, unknown>),
       name: 'Renamed via emit',
     }
-    const newOverrides = {
-      ...(settingsTab.props('overrides') as Record<string, unknown>),
-      usePerHostExcludes: true,
-    }
     await settingsTab.vm.$emit('update:form', newForm)
-    await settingsTab.vm.$emit('update:overrides', newOverrides)
-    await settingsTab.vm.$emit('update:perHostSources', { 10: '/custom/path' })
 
     expect(settingsTab.props('form')).toEqual(newForm)
-    expect(settingsTab.props('overrides')).toEqual(newOverrides)
-    expect(settingsTab.props('perHostSources')).toEqual({ 10: '/custom/path' })
+  })
+
+  it('propagates form/overrides/per-host-sources updates emitted by the real Sources tab', async () => {
+    const wrapper = await createEditWrapper()
+    await goToSources(wrapper)
+
+    const sourcesTab = wrapper.findComponent({ name: 'ScheduleSourcesTab' })
+    expect(sourcesTab.exists()).toBe(true)
+
+    const newForm = {
+      ...(sourcesTab.props('form') as Record<string, unknown>),
+      files_mode: 'own',
+    }
+    const newOverrides = {
+      ...(sourcesTab.props('overrides') as Record<string, unknown>),
+      usePerHostExcludes: true,
+    }
+    await sourcesTab.vm.$emit('update:form', newForm)
+    await sourcesTab.vm.$emit('update:overrides', newOverrides)
+    await sourcesTab.vm.$emit('update:usePerHostPaths', true)
+    await sourcesTab.vm.$emit('update:perHostSources', { 10: '/custom/path' })
+
+    expect(sourcesTab.props('form')).toEqual(newForm)
+    expect(sourcesTab.props('overrides')).toEqual(newOverrides)
+    expect(sourcesTab.props('usePerHostPaths')).toBe(true)
+    expect(sourcesTab.props('perHostSources')).toEqual({ 10: '/custom/path' })
+  })
+
+  it('falls back to the Overview for a Sources link to a schedule that backs nothing up', async () => {
+    setupEditMode(mockCheckSchedule)
+    const wrapper = renderWithPlugins(ScheduleDetailView, {
+      props: { id: '2' },
+      routeOverrides: '/?tab=sources',
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.tab').map((t) => t.text())).toEqual(['Overview', 'Settings'])
+    expect(wrapper.findComponent({ name: 'ScheduleSourcesTab' }).exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ScheduleOverviewTab' }).exists()).toBe(true)
+  })
+
+  it('records the open Sources section in the URL and offers to save there', async () => {
+    const wrapper = await createEditWrapper()
+    await goToSources(wrapper)
+    expect(wrapper.find('.save-bar').exists()).toBe(true)
+
+    await goToSection(wrapper, 'Databases')
+    const { $router } = wrapper.vm as unknown as {
+      $router: { currentRoute: { value: { query: Record<string, string> } } }
+    }
+    expect($router.currentRoute.value.query).toMatchObject({
+      tab: 'sources',
+      section: 'databases',
+    })
   })
 
   it('propagates repo and on-failure select changes from the real Settings tab into the save payload', async () => {
@@ -1503,7 +1560,7 @@ describe('ScheduleDetailView - edit mode', () => {
     const wrapper = await renderSettings({ '/schedules/1/targets': reply(TWO_TARGETS) })
     // The paths and their per-host switch moved from Targets to Sources, and
     // only a schedule with its own files has paths of its own to split.
-    await goToSection(wrapper, 'Sources')
+    await goToSources(wrapper)
     await wrapper
       .findAll('[role="radiogroup"][aria-label="Files"] button')
       .find((b) => b.text() === 'Own files')!
@@ -2713,7 +2770,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     return wrapper
   }
 
-  /** Settings › Sources of a schedule that sets its own files. */
+  /** The Sources tab of a schedule that sets its own files. */
   async function renderOwnFiles(
     sources: Record<string, unknown>,
   ): Promise<ReturnType<typeof renderWithPlugins>> {
@@ -2727,8 +2784,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     mockApiClient.put.mockResolvedValue({ data: { ...mockSchedule, files_mode: 'own' } })
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
     await flushPromises()
-    await goToSettings(wrapper)
-    await goToSection(wrapper, 'Sources')
+    await goToSources(wrapper)
     return wrapper
   }
 
@@ -2751,8 +2807,7 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     mockApiClient.put.mockResolvedValue({ data: mockSchedule })
     const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
     await flushPromises()
-    await goToSettings(wrapper)
-    await goToSection(wrapper, 'Sources')
+    await goToSources(wrapper)
 
     const files = wrapper.findAll('[role="radiogroup"][aria-label="Files"] button')
     expect(files.find((b) => b.attributes('aria-checked') === 'true')!.text()).toBe('Off')
@@ -2761,6 +2816,25 @@ describe('ScheduleDetailView - per-agent overrides', () => {
     expect(mockApiClient.put).toHaveBeenCalledWith(
       '/schedules/1',
       expect.objectContaining({ files_mode: 'off', run_host_commands: false }),
+    )
+  })
+
+  it("reopens on whether the hosts' commands run with own files and sends it back", async () => {
+    setupWithSources({ backup_sources: ['/srv'], backup_sources_per_agent: [] })
+    const saved = { ...mockSchedule, files_mode: 'own', run_host_commands_with_own_files: true }
+    const fallback = mockApiClient.get.getMockImplementation()!
+    mockApiClient.get.mockImplementation((url: string) =>
+      url === '/schedules/1' ? Promise.resolve({ data: saved }) : fallback(url),
+    )
+    mockApiClient.put.mockResolvedValue({ data: saved })
+    const wrapper = renderWithPlugins(ScheduleDetailView, { props: { id: '1' } })
+    await flushPromises()
+    await goToSettings(wrapper)
+
+    await saveChanges(wrapper)
+    expect(mockApiClient.put).toHaveBeenCalledWith(
+      '/schedules/1',
+      expect.objectContaining({ files_mode: 'own', run_host_commands_with_own_files: true }),
     )
   })
 

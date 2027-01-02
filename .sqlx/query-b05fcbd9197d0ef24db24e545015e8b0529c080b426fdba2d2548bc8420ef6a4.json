@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT repo_id, cron_expression, check_before_prune, deletion_delay_days, next_run_at,\n                last_run_at, stopped_at\n         FROM repo_maintenance WHERE repo_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "repo_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cron_expression",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "cron_expression"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "check_before_prune",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "check_before_prune"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "deletion_delay_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "deletion_delay_days"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "next_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "next_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "last_run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "last_run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "stopped_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_maintenance",
+            "name": "stopped_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "b05fcbd9197d0ef24db24e545015e8b0529c080b426fdba2d2548bc8420ef6a4"
+}

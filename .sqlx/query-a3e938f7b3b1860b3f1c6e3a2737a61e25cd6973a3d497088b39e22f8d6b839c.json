@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH noted AS (\n             DELETE FROM repo_unreported_archives\n             WHERE repo_id = $1 AND archive_name = ANY($2) RETURNING archive_name\n         )\n         INSERT INTO archives (repo_id, name, accepted)\n         SELECT $1, archive_name, true FROM noted\n         ON CONFLICT (repo_id, name) DO UPDATE SET accepted = true",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a3e938f7b3b1860b3f1c6e3a2737a61e25cd6973a3d497088b39e22f8d6b839c"
+}

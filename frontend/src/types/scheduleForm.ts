@@ -47,6 +47,8 @@ export interface ScheduleFormState {
   files_mode: ScheduleFilesMode
   /** Whether each host's own pre/post-backup commands run around the files. */
   run_host_commands: boolean
+  /** Whether a schedule with its own files also runs each host's commands. */
+  run_host_commands_with_own_files: boolean
 }
 
 /**
@@ -85,6 +87,7 @@ export const DEFAULT_SCHEDULE_FORM_STATE: ScheduleFormState = {
   backup_sources: '',
   files_mode: 'host',
   run_host_commands: true,
+  run_host_commands_with_own_files: false,
 }
 
 /**

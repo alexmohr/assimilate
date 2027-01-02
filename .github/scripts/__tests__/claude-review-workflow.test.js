@@ -595,3 +595,62 @@ test("what a comment can influence reaches a script as data, not as code", () =>
   assert.deepEqual(spliced, []);
   assert.match(WORKFLOW, /body: process\.env\.RESOLVE_ERROR,/);
 });
+
+test("the reviewer's only shell command is the verdict wrapper (#1122)", () => {
+  assert.deepEqual(
+    allowedTools().filter((entry) => entry.startsWith("Bash") || entry.startsWith("mcp__")),
+    [VERDICT_TOOL],
+  );
+  assert.match(step("Run Claude review"), /^ +CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"$/m);
+  assert.doesNotMatch(WORKFLOW, /^ +id-token:/m);
+});
+
+test("the prompt records an inline comment through the wrapper (#1122)", () => {
+  const prompt = step("Run Claude review");
+  const command = prompt.match(/^ +node \.github\/scripts\/review-verdict\.js comment (\$\{\{ [^}]+ \}\}) \S+ \d+ <<'(\w+)'$/m);
+  assert.ok(command, "the prompt no longer shows the comment command");
+  assert.equal(command[1], "${{ steps.resolve.outputs.pr_number }}");
+  assert.match(prompt, new RegExp(`^ +${command[2]}$`, "m"), "the heredoc is closed");
+});
+
+test("a published verdict leaves a proof on its run (#1122)", () => {
+  const publish = step("Publish the reviewer's verdict");
+  assert.match(publish, /^ +id: publish$/m);
+  assert.match(publish, /core\.setOutput\("artifact", artifact\)/);
+  const file = publish.match(/^ +PROOF_FILE: (.+)$/m);
+  assert.ok(file, "the publish step does not write the proof");
+  const proof = step("Record that this run published the verdict");
+  assert.match(proof, /if: steps\.publish\.outputs\.artifact != ''/);
+  assert.match(proof, /name: \$\{\{ steps\.publish\.outputs\.artifact \}\}/);
+  assert.ok(proof.includes(`path: ${file[1]}`), "another file is uploaded");
+});
+
+test("the reviewer's command gets the sandbox it is made to run in", () => {
+  // CLAUDE_CODE_SUBPROCESS_ENV_SCRUB runs every command in a sandbox. Without
+  // its packages each one fails, and a finished review is lost (#1035).
+  const prepareAt = WORKFLOW.indexOf("- name: Prepare the sandbox for the reviewer's command");
+  const reviewAt = WORKFLOW.indexOf("- name: Run Claude review");
+  assert.ok(prepareAt > 0 && prepareAt < reviewAt, "the sandbox must be ready before the review");
+  assert.match(WORKFLOW, /CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"/);
+  assert.match(
+    stepScript("Prepare the sandbox for the reviewer's command"),
+    /^sudo apt-get install .*\bbubblewrap socat$/m,
+  );
+  // The sandbox puts an empty file in place of a missing package.json, and
+  // Node does not start with one.
+  assert.match(
+    stepScript("Prepare the sandbox for the reviewer's command"),
+    /^\[ -e package\.json \] \|\| echo '\{\}' > package\.json$/m,
+  );
+  // A review that cannot hand in its verdict is not worth starting, and the
+  // step must not fail the job: a later step tells the PR that there is none.
+  assert.match(WORKFLOW.slice(prepareAt, reviewAt), /^ +continue-on-error: true$/m);
+  assert.match(WORKFLOW.slice(reviewAt), /^.*\n.*\n +if: .*steps\.sandbox\.outcome == 'success'$/m);
+});
+
+test("the sandbox lets the reviewer's command reach the verdict directory", () => {
+  const dirs = [...WORKFLOW.matchAll(/^ +(?:REVIEW_VERDICT_DIR:|--add-dir) (.+)$/gm)].map((m) => m[1]);
+  // Made, written by the reviewer, opened to its command, and read back.
+  assert.equal(dirs.length, 4);
+  assert.equal(new Set(dirs).size, 1, `different verdict directories: ${[...new Set(dirs)].join(", ")}`);
+});

@@ -120,14 +120,37 @@ pub fn build_env(params: &EnvParams<'_>) -> Vec<(String, String)> {
     env
 }
 
+/// Checks that each of `patterns` stays on the one line of a pattern file it
+/// is written to. borg reads every line as a rule of its own, and a line like
+/// `R /etc` in a `--patterns-from` file as another folder to back up, so a
+/// pattern with a line break in it could add folders nobody listed. A tab is
+/// the one control character a file name plausibly holds.
+///
+/// # Errors
+///
+/// Returns an error naming the first pattern with a control character in it.
+pub fn check_patterns(patterns: &[String]) -> std::io::Result<()> {
+    patterns
+        .iter()
+        .find(|pattern| pattern.chars().any(|c| c.is_control() && c != '\t'))
+        .map_or(Ok(()), |pattern| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("the pattern {pattern:?} holds a line break or another control character"),
+            ))
+        })
+}
+
 /// Writes `patterns` to a temp file, one per line, for `borg --exclude-from`.
 /// Always creates the file, even when `patterns` is empty, so callers can
 /// rely on a path always being available.
 ///
 /// # Errors
 ///
-/// Returns an error if the temp file can't be created or written.
+/// Returns an error if a pattern is not one line, or the temp file can't be
+/// created or written.
 pub fn write_exclude_file(patterns: &[String]) -> std::io::Result<NamedTempFile> {
+    check_patterns(patterns)?;
     let mut file = NamedTempFile::new()?;
     for pattern in patterns {
         writeln!(file, "{pattern}")?;
@@ -143,8 +166,10 @@ pub fn write_exclude_file(patterns: &[String]) -> std::io::Result<NamedTempFile>
 ///
 /// # Errors
 ///
-/// Returns an error if the temp file can't be created or written.
+/// Returns an error if a pattern is not one line, or the temp file can't be
+/// created or written.
 pub fn write_include_patterns_file(patterns: &[String]) -> std::io::Result<Option<NamedTempFile>> {
+    check_patterns(patterns)?;
     if patterns.is_empty() {
         return Ok(None);
     }
@@ -289,6 +314,23 @@ mod tests {
         let file = write_exclude_file(&[]).unwrap();
         let content = std::fs::read_to_string(file.path()).unwrap();
         assert_eq!(content, "");
+    }
+
+    #[test]
+    fn a_pattern_that_is_more_than_one_line_is_not_written() {
+        for injected in ["x\nR /etc", "x\rR /etc", "x\0y"] {
+            let patterns = ["/fine".to_owned(), injected.to_owned()];
+            for error in [
+                write_exclude_file(&patterns).map(drop).unwrap_err(),
+                write_include_patterns_file(&patterns)
+                    .map(drop)
+                    .unwrap_err(),
+            ] {
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                assert!(error.to_string().contains(&format!("{injected:?}")));
+            }
+        }
+        check_patterns(&["a\tb".to_owned(), "*.tmp".to_owned()]).unwrap();
     }
 
     #[test]

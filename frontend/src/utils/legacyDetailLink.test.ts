@@ -62,6 +62,19 @@ describe('legacyDetailLink', () => {
     })
   })
 
+  it("moves a schedule's Sources settings to its Sources tab, the rest of the link kept", () => {
+    expect(
+      legacyDetailLink(
+        { tab: 'settings', section: 'sources', open: 'commands' },
+        { scheduleId: 7 },
+      ),
+    ).toEqual({ query: { tab: 'sources', open: 'commands' } })
+    expect(legacyDetailLink({ tab: 'settings', section: 'targets' }, { scheduleId: 7 })).toBeNull()
+    expect(
+      legacyDetailLink({ tab: 'settings', section: 'sources' }, { hostname: 'web-01' }),
+    ).toBeNull()
+  })
+
   it('only moves agent settings sections, not a schedule', () => {
     expect(legacyDetailLink({ tab: 'settings', section: 'vms' }, { scheduleId: 7 })).toBeNull()
   })

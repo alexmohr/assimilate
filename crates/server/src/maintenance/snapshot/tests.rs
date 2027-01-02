@@ -11,7 +11,7 @@ use axum::{
     extract::{Path, State},
 };
 use shared::append_only::{
-    AppendOnlyStatusResponse, MaintenanceOutcome, SetMaintenanceSnapshotRequest,
+    AppendOnlyStatusResponse, MaintenanceOutcome, MaintenanceRunKind, SetMaintenanceSnapshotRequest,
 };
 use sqlx::PgPool;
 use tokio::process::{Child, Command};
@@ -132,13 +132,21 @@ impl<'a> Admin<'a> {
             .map(|Json(taken)| taken.output)
     }
 
-    /// Backs up two archives and queues the deletion of `web-1`.
+    /// Backs up two archives and queues the deletion of `web-1`, which does
+    /// not wait before it may be carried out.
     async fn queue_a_deletion(&self) {
         self.host.backup("web-1", "monday").await.unwrap();
         self.host.backup("web-2", "tuesday").await.unwrap();
         self.host.sync().await;
+        db::append_only::set_deletion_delay(&self.host.state.pool, self.host.repo_id, 0)
+            .await
+            .unwrap();
+        self.queue("web-1").await;
+    }
+
+    async fn queue(&self, archive: &str) {
         let pool = &self.host.state.pool;
-        db::append_only::queue_deletion(pool, self.host.repo_id, "web-1", "admin", false)
+        db::append_only::queue_deletion(pool, self.host.repo_id, archive, "admin", false)
             .await
             .unwrap();
     }
@@ -223,6 +231,65 @@ async fn a_run_without_its_snapshot_writes_nothing(pool: PgPool) {
         assert_eq!(host.archives().await.unwrap(), ["web-2"]);
         let alerts = host.alerts().await;
         assert_eq!(alerts.len(), 1, "{alerts:?}");
+    })
+    .await;
+}
+
+/// The short run that only carries out deletions writes too, so it needs its
+/// snapshot as much as the full one does.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn deletions_alone_wait_for_their_snapshot_too(pool: PgPool) {
+    RealHost::run(pool, "snapshot-deletion", async |host| {
+        let at = host.dir.path().display();
+        let command =
+            format!("cat {at}/space >&2 || exit 3; cp -r {at}/repo {at}/snap && echo tank@one");
+        let storage = Storage::start(host, &command).await;
+        storage.confirm_host_key().await;
+        let admin = Admin::of(host).await;
+        admin.queue_a_deletion().await;
+        host.backup("web-3", "wednesday").await.unwrap();
+        host.sync().await;
+        admin.set(Some(&storage.login)).await.unwrap();
+
+        maintenance::deletion::carry_out(&host.state, host.repo_id, "admin").await;
+        host.settled().await;
+
+        let status = admin.status().await;
+        let run = status.recent_runs.first().unwrap();
+        assert_eq!(run.kind, MaintenanceRunKind::Deletion);
+        assert_eq!(run.outcome, MaintenanceOutcome::Failed);
+        assert_eq!(
+            host.archives().await.unwrap(),
+            ["web-1", "web-2", "web-3"],
+            "nothing was written"
+        );
+        let [waiting] = status.pending_deletions.as_slice() else {
+            panic!("one deletion is left: {:?}", status.pending_deletions);
+        };
+        let why = waiting.waiting_reason.as_deref().unwrap();
+        assert!(why.contains("no storage snapshot was taken"), "{why}");
+        let recorded = sqlx::query_scalar!(
+            "SELECT message FROM system_events WHERE event_type = 'archive_delete_failed'"
+        )
+        .fetch_all(&host.state.pool)
+        .await
+        .unwrap();
+        assert!(
+            matches!(recorded.as_slice(), [message] if message.contains(why)),
+            "{recorded:?}"
+        );
+
+        // The next deletion's run takes the one left waiting along.
+        tokio::fs::write(host.path("space"), "").await.unwrap();
+        admin.queue("web-2").await;
+        maintenance::deletion::carry_out(&host.state, host.repo_id, "admin").await;
+        host.settled().await;
+
+        assert_eq!(host.archives().await.unwrap(), ["web-3"]);
+        let snapshot = host.path("snap").to_string_lossy().into_owned();
+        let taken = tokio::fs::metadata(&snapshot).await.unwrap();
+        assert!(taken.is_dir(), "the snapshot was taken");
     })
     .await;
 }

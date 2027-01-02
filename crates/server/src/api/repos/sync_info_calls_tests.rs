@@ -26,8 +26,8 @@ use crate::{
     },
     db,
     test_support::{
-        build_test_state, formatted_logs_while, insert_auth_user, insert_test_repo, logged,
-        make_admin, warnings_while,
+        build_test_state, formatted_logs_while, insert_agent_schedule, insert_auth_user,
+        insert_test_repo, logged, make_admin, warnings_while,
     },
 };
 
@@ -330,6 +330,57 @@ async fn a_sync_reads_archive_by_archive_what_the_listing_does_not_tell(pool: Pg
         fx.recorded().await,
         [row("a-1", "2026-06-01T10:00:00Z", "2026-06-01T10:09:00Z")]
     );
+}
+
+/// The server lost the run that wrote the archive. While another run of the
+/// schedule goes on, nobody can tell yet whether the archive is its own.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sync_credits_an_archive_to_the_schedule_it_names(pool: PgPool) {
+    let _gate = crate::borg::acquire_test_binary_gate().await;
+    let fx = Fixture::new(pool).await;
+    let schedule_id =
+        insert_agent_schedule(&fx.state.pool, fx.repo_id, fx.agent_id, "weekly").await;
+    let name = format!("{HOSTNAME}-s{schedule_id}-2026-06-01T10:00:00");
+    let archive = listed(&name, "01", "2026-06-01T10:00:00.000000");
+    fx.serve_archives("list", std::slice::from_ref(&archive))
+        .await;
+    fx.serve_archives(
+        "metadata",
+        &[with_metadata(&archive, "2026-06-01T10:05:00.000000")],
+    )
+    .await;
+    let credited = || async {
+        sqlx::query_scalar!(
+            "SELECT schedule_id FROM backup_reports WHERE archive_name = $1",
+            name
+        )
+        .fetch_one(&fx.state.pool)
+        .await
+        .unwrap()
+    };
+    sqlx::query!(
+        "INSERT INTO backup_reports (agent_id, repo_id, schedule_id, run_id, started_at, \
+         finished_at, status) VALUES ($1, $2, $3, 'run', NOW(), NOW(), 'started')",
+        fx.agent_id,
+        fx.repo_id,
+        schedule_id,
+    )
+    .execute(&fx.state.pool)
+    .await
+    .unwrap();
+
+    let (imported, _) = fx.sync().await;
+    assert_eq!(imported, 1);
+    assert_eq!(credited().await, None);
+
+    sqlx::query!("UPDATE backup_reports SET status = 'failed' WHERE run_id = 'run'")
+        .execute(&fx.state.pool)
+        .await
+        .unwrap();
+    let (imported, _) = fx.sync().await;
+    assert_eq!(imported, 0);
+    assert_eq!(credited().await, Some(schedule_id));
 }
 
 /// Two borgs that both create a repository's cache can break each other and

@@ -170,7 +170,9 @@ pub async fn read_trusted(
         .map_err(|reason| TrustError::new(path, reason))
 }
 
-async fn open_nofollow(path: &Path) -> io::Result<tokio::fs::File> {
+/// Opens `path` for reading, unless it is a symbolic link. Never waits for a
+/// writer where a pipe is in the file's place.
+pub(super) async fn open_nofollow(path: &Path) -> io::Result<tokio::fs::File> {
     tokio::fs::OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC | nix::libc::O_NONBLOCK)

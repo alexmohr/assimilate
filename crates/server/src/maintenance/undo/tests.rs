@@ -446,6 +446,55 @@ async fn rename_record(pool: &PgPool, repo_id: i64, from: &str, to: &str) {
     .unwrap();
 }
 
+/// borg commits checkpoints of a long backup, and replaces what describes
+/// the archive each time; so does a rename. Both between two runs is no
+/// reason to stop, while deleting data of that same backup is.
+#[ignore = "requires DATABASE_URL, borg and sshd"]
+#[sqlx::test(migrations = "./migrations")]
+async fn only_deletes_borg_does_not_make_itself_stop_maintenance(pool: PgPool) {
+    RealHost::run(pool, "undo-checkpoints", async |host| {
+        let admin = Admin::of(host).await;
+        host.backup("web-1", "monday").await.unwrap();
+        host.sync().await;
+        maintenance::run(&host.state, host.repo_id, "admin").await;
+
+        let slow = "for part in 1 2 3; do head -c 12000000 /dev/urandom; sleep 1.1; done";
+        host.agent_borg(&[
+            "create",
+            "--checkpoint-interval",
+            "1",
+            "--content-from-command",
+            "::web-2",
+            "--",
+            "sh",
+            "-c",
+            slow,
+        ])
+        .await
+        .unwrap();
+        host.agent_borg(&["rename", "::web-2", "web-2-aside"])
+            .await
+            .unwrap();
+        let store = Store::connect(&host.state, host.repo_id).await.unwrap();
+        let commits = store.layout().await.unwrap().transactions().count();
+        assert!(commits > 5, "borg wrote checkpoints: {commits}");
+        maintenance::run(&host.state, host.repo_id, "admin").await;
+        let run = admin.status().await.recent_runs;
+        assert_eq!(
+            run.first().unwrap().outcome,
+            shared::append_only::MaintenanceOutcome::Ok,
+            "{run:?}"
+        );
+
+        host.backup("web-3", "tuesday").await.unwrap();
+        delete_data_of(host, "web-3").await;
+        maintenance::run(&host.state, host.repo_id, "admin").await;
+        let stopped = admin.status().await.maintenance.unwrap().stopped.unwrap();
+        assert_eq!(stopped.deleted_data.unwrap().objects, 1);
+    })
+    .await;
+}
+
 /// Deletes the content of the file in `archive` and leaves the archive
 /// listed, with the agents' key.
 async fn delete_data_of(host: &RealHost, archive: &str) {
@@ -970,6 +1019,7 @@ async fn data_deleted_during_maintenance_ends_it_before_the_next_write(pool: PgP
             state: &host.state,
             repo: &repo,
             repo_id: host.repo_id,
+            kind: shared::append_only::MaintenanceRunKind::Full,
             expected: repo.list().await.unwrap(),
             explained: HashSet::new(),
             removed: HashSet::new(),

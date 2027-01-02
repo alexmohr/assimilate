@@ -224,8 +224,12 @@ pub struct ScheduleSettingsRequest {
     /// each host's.
     pub files_mode: Option<ScheduleFilesMode>,
     /// Whether a schedule taking each host's files runs the hosts' pre- and
-    /// post-backup commands (defaults to true).
+    /// post-backup commands (defaults to true). Has no effect on a schedule
+    /// with its own files, see `run_host_commands_with_own_files`.
     pub run_host_commands: Option<bool>,
+    /// Whether a schedule with its own files also runs the hosts' pre- and
+    /// post-backup commands, around its own (defaults to false).
+    pub run_host_commands_with_own_files: Option<bool>,
     /// Raw exclude pattern text.
     pub exclude_patterns_raw: Option<String>,
     /// Raw include pattern text, rescuing paths from a broader exclude.
@@ -895,6 +899,9 @@ pub async fn create_schedule(
             .files_mode
             .unwrap_or_else(|| default_files_mode(&req)),
         run_host_commands: settings.run_host_commands.unwrap_or(true),
+        run_host_commands_with_own_files: settings
+            .run_host_commands_with_own_files
+            .unwrap_or(false),
         exclude_patterns_raw: &exclude_patterns_raw,
         include_patterns_raw: &include_patterns_raw,
         ignore_global_excludes: settings.ignore_global_excludes.unwrap_or(false),
@@ -1278,6 +1285,10 @@ fn updated_schedule_params<'a>(
             .settings
             .run_host_commands
             .unwrap_or(existing.run_host_commands),
+        run_host_commands_with_own_files: req
+            .settings
+            .run_host_commands_with_own_files
+            .unwrap_or(existing.run_host_commands_with_own_files),
         exclude_patterns_raw: &values.exclude_patterns_raw,
         include_patterns_raw: &values.include_patterns_raw,
         ignore_global_excludes: req
@@ -1457,8 +1468,7 @@ async fn apply_schedule_target_overrides(
     req: &UpdateScheduleRequest,
 ) -> Result<(), ApiError> {
     if let Some(agent_ids) = &req.agent_ids {
-        db::delete_schedule_targets(&mut *conn, schedule_id).await?;
-        db::insert_schedule_targets_in(conn, schedule_id, &ordered_targets(agent_ids)).await?;
+        db::replace_schedule_targets_in(conn, schedule_id, &ordered_targets(agent_ids)).await?;
         db::reset_schedule_failure_tracking_if_target_dropped(
             &mut *conn,
             schedule_id,

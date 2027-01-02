@@ -255,6 +255,7 @@ describe('RepoAppendOnlyPane', () => {
           stopped: {
             since: '2026-10-19T04:31:00Z',
             vanished_archives: ['gone-1'],
+            unreported_archives: [],
             deleted_data: null,
           },
         },

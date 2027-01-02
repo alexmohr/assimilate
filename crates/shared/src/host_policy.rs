@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use utoipa::ToSchema;
 
+use crate::repo_address::RepoAddressError;
+
 /// Where the agent reads its policy from. Root-owned and writable by no one
 /// else, like the directory holding it.
 pub const POLICY_FILE: &str = "/etc/assimilate/policy.toml";
@@ -359,6 +361,10 @@ pub fn is_plain_folder(path: &str) -> bool {
 /// Why a repository or a schedule is refused by the host's policy.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LocationRefusal {
+    #[error("the agent does not connect to a repository whose {0}")]
+    /// The SSH user, host or path is not one: `ssh` could take it for an
+    /// option. Refused whatever the policy says.
+    Address(#[from] RepoAddressError),
     #[error(
         "this host's policy ({POLICY_FILE}) does not list {location} among the destinations it \
          backs up to"
@@ -511,6 +517,10 @@ fn display_path(path: &str) -> String {
 /// The name of the approval an admin gives for deleting `archives` from the
 /// repository at `repo`: the same for the same deletion, whichever order the
 /// archives come in, so asking again after the approval finds it.
+///
+/// It is short enough to type, and so short enough for whoever controls the
+/// server to find two deletions that share one. It only finds an approval;
+/// [`deletion_digest`] says whether that approval is for this deletion.
 #[must_use]
 pub fn approval_id(repo: &str, archives: &[String]) -> String {
     use sha2::{Digest, Sha256};
@@ -526,13 +536,54 @@ pub fn approval_id(repo: &str, archives: &[String]) -> String {
     }
     hasher
         .finalize()
-        .iter()
+        .into_iter()
         .take(6)
-        .fold(String::with_capacity(12), |mut id, byte| {
-            use std::fmt::Write as _;
-            let _ = write!(id, "{byte:02x}");
-            id
-        })
+        .fold(String::with_capacity(12), push_hex)
+}
+
+fn push_hex(mut hex: String, byte: u8) -> String {
+    use std::fmt::Write as _;
+    let _ = write!(hex, "{byte:02x}");
+    hex
+}
+
+/// What an approval binds to: a full SHA-256 over the repository and the
+/// archives, in any order. Each is preceded by its length, so no two
+/// deletions are hashed as the same bytes.
+#[must_use]
+pub fn deletion_digest(repo: &str, archives: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let sorted: std::collections::BTreeSet<&str> = archives.iter().map(String::as_str).collect();
+    std::iter::once(repo)
+        .chain(sorted)
+        .fold(
+            Sha256::new_with_prefix(b"assimilate-delete-archives-v2\n"),
+            |hasher, part| {
+                hasher
+                    .chain_update(part.len().to_string())
+                    .chain_update(b":")
+                    .chain_update(part)
+            },
+        )
+        .finalize()
+        .into_iter()
+        .fold(String::with_capacity(64), push_hex)
+}
+
+/// Whether `text` would not look like what it is on a terminal: it holds a
+/// control character, or one that hides or reorders the text around it.
+#[must_use]
+pub fn is_deceptive(text: &str) -> bool {
+    text.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{feff}'
+            )
+    })
 }
 
 /// Whether `id` can name an approval: twelve lowercase hex digits.
@@ -833,6 +884,46 @@ mod tests {
             r#"{"destinations": [{"host": "nas", "host_key": "ssh-ed25519 "#,
             r#"AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl nas"}]}"#,
         ));
+    }
+
+    #[test]
+    fn a_deletion_digest_tells_every_two_deletions_apart() {
+        let digest = |repo: &str, names: &[&str]| {
+            deletion_digest(
+                repo,
+                &names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+        let whole = digest("repo", &["a", "b"]);
+        assert_eq!(whole.len(), 64);
+        assert_eq!(whole, digest("repo", &["b", "a", "a"]));
+        for (repo, names) in [
+            ("repo", ["a"].as_slice()),
+            ("other", &["a", "b"]),
+            ("repo", &["a\0b"]),
+            ("repo", &["ab"]),
+            ("repo", &["a1:b"]),
+            ("repoa", &["b"]),
+        ] {
+            assert_ne!(whole, digest(repo, names), "{repo} {names:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_a_terminal_would_not_show_as_it_is_is_deceptive() {
+        for text in ["web-2026-11-03T02:00:00", "b\u{fc}ro-1", "a b"] {
+            assert!(!is_deceptive(text), "{text:?}");
+        }
+        for text in [
+            "a\nb",
+            "a\0b",
+            "\u{1b}[2K",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "a\u{2066}b",
+        ] {
+            assert!(is_deceptive(text), "{text:?}");
+        }
     }
 
     #[test]

@@ -180,6 +180,11 @@ export const DOCS_TARGETS = {
   tunnelDetail: { page: 'ssh-tunnels', heading: 'Tunnel Page', anchor: 'tunnel-page' },
   tunnels: { page: 'ssh-tunnels', heading: 'SSH Tunnel Management' },
   undoDeletes: { page: 'append-only', heading: 'Undoing deletes', anchor: 'undoing-deletes' },
+  deleteArchive: {
+    page: 'append-only',
+    heading: 'Deleting archives',
+    anchor: 'deleting-archives',
+  },
   users: { page: 'access-control', heading: 'Access Control' },
   vmRestore: { page: 'vm-snapshots', heading: 'Restore a domain', anchor: 'restore-a-domain' },
   agentAliases: {
@@ -275,13 +280,22 @@ export const DOCS_TARGETS = {
     heading: 'Cron Expression Builder',
     anchor: 'cron-expression-builder',
   },
+  schedulePreview: {
+    page: 'scheduling',
+    heading: 'What each host will back up',
+    anchor: 'what-each-host-will-back-up',
+  },
   scheduleRetention: {
     page: 'scheduling',
     heading: 'Retention Policy',
     anchor: 'retention-policy',
   },
-  scheduleSources: { page: 'scheduling', heading: 'Sources', anchor: 'sources' },
   scheduleTargets: { page: 'scheduling', heading: 'Backup targets', anchor: 'backup-targets' },
+  scheduleVmsAndDatabases: {
+    page: 'scheduling',
+    heading: 'Virtual machines and databases',
+    anchor: 'virtual-machines-and-databases',
+  },
   sessions: { page: 'profile', heading: 'Sessions', anchor: 'sessions' },
   totp: {
     page: 'profile',

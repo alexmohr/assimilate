@@ -869,13 +869,14 @@ pub async fn set_vapid_keys(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::BadRequest`] if the request is invalid, and [`ApiError::Conflict`]
-/// if another user holds the endpoint.
+/// Returns [`ApiError::BadRequest`] if the request is invalid, [`ApiError::Forbidden`] for
+/// a restricted API token, and [`ApiError::Conflict`] if another user holds the endpoint.
 pub async fn subscribe_push(
     State(state): State<AppState>,
     user: AuthUser,
     ApiJson(req): ApiJson<SubscribePushRequest>,
 ) -> Result<StatusCode, ApiError> {
+    user.require_account_access()?;
     if req.endpoint.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "endpoint must not be empty".to_owned(),
@@ -915,12 +916,13 @@ pub async fn subscribe_push(
 ///
 /// # Errors
 ///
-/// Returns an error if the underlying operation fails.
+/// Returns [`ApiError::Forbidden`] for a restricted API token.
 pub async fn unsubscribe_push(
     State(state): State<AppState>,
     user: AuthUser,
     ApiJson(req): ApiJson<UnsubscribePushRequest>,
 ) -> Result<StatusCode, ApiError> {
+    user.require_account_access()?;
     sqlx::query!(
         "DELETE FROM push_subscriptions WHERE user_id = $1 AND endpoint = $2",
         user.user_id,
@@ -933,11 +935,12 @@ pub async fn unsubscribe_push(
 
 /// # Errors
 ///
-/// Returns an error if the underlying operation fails.
+/// Returns [`ApiError::Forbidden`] for a restricted API token.
 pub async fn list_push_subscriptions(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Json<Vec<PushSubscription>>, ApiError> {
+    user.require_account_access()?;
     let subs: Vec<PushSubscription> = sqlx::query_as!(
         PushSubscription,
         "SELECT id, user_id, endpoint, p256dh, auth, user_agent, created_at FROM \

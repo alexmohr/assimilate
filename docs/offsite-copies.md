@@ -36,7 +36,7 @@ To keep a second copy in a borg repository on another host, see [Copies in anoth
 | **Access key ID** | — | ID of the access key |
 | **Secret access key** | — | Encrypted at rest with AES-256-GCM and never shown again. Leave it empty to keep the stored one. A new endpoint needs it entered again |
 | **Copy** | Daily at 05:00 | When to copy, in the server's timezone |
-| **Copy after maintenance** | On | Also copies after the server's own [maintenance](append-only.md#maintenance) of an append-only repository succeeded |
+| **Copy after maintenance** | On | Also copies after a scheduled or manual [maintenance](append-only.md#maintenance) run of an append-only repository succeeded, but not after one that only deleted archives |
 | **Alert when behind** | 48 hours | Sends **Offsite Copy Behind** once the copy is older than this. Leave it empty for no alert |
 
 The settings are not part of a [configuration export](configuration.md). **Remove** deletes the settings and the access key from Assimilate and leaves the files in the bucket.
@@ -160,6 +160,8 @@ You need admin access, and two repositories that the server can open. Create the
 3. Click **Save**.
 4. Click **Copy now** for the first copy, which copies every archive.
 
+[Server backups](server-backup.md) in the repository are not copied, because the target may be open to people who must not read them. To keep them in the target as well, check it under **Server Backup > Repositories** too.
+
 | Setting | Default | Description |
 |---------|---------|-------------|
 | **Copy to** | — | The target. Several repositories can be copied to the same one. A repository cannot be copied in a circle. Another target starts over with every archive |
@@ -179,7 +181,7 @@ The settings are not part of a [configuration export](configuration.md). **Remov
 - A renamed archive is a new one to borg and is copied again.
 - If an archive cannot be copied, the others still are. The page then shows how many are left out and why, **Offsite Copy Failed** is sent, and the next copy tries again. This also happens if the target holds a different archive of the same name.
 
-While an archive is being copied it is called `incomplete:copy:<name>` in the target. It gets its real name once borg has read all of it. If the server stops in between, the next copy deletes the leftover and starts that archive again. In an [append-only](append-only.md#deleting-archives) target, the leftover is queued and goes with the next maintenance.
+While an archive is being copied it is called `incomplete:copy:<name>` in the target. It gets its real name once borg has read all of it. If the server stops in between, the next copy deletes the leftover and starts that archive again. In an [append-only](append-only.md#deleting-archives) target, the leftover is queued like any deleted archive and goes once its waiting time is over.
 
 If you [undo deletes](append-only.md#undoing-deletes) in the target, the copies made after the point it goes back to are lost there. The next copy makes them again, as long as the source still has the archives.
 

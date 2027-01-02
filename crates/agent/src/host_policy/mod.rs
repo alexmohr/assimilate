@@ -14,13 +14,14 @@ use std::{
 #[cfg(unix)]
 use shared::{borg::log_json::truncate_chars, hooks::HookPhase};
 use shared::{
-    host_policy::{HostPolicy, HostPolicyReport, POLICY_FILE, PolicySource},
+    host_policy::{HostPolicy, HostPolicyReport, LocationRefusal, POLICY_FILE, PolicySource},
     vm::VmSnapshotConfig,
 };
 
 use crate::backup::BackupTarget;
 
 mod approvals;
+mod databases;
 mod hooks;
 mod locations;
 mod restore;
@@ -31,6 +32,10 @@ mod trust;
 pub use self::approvals::Approvals;
 #[cfg(target_os = "linux")]
 pub use self::approvals::{ApproveError, approve_command};
+#[cfg(unix)]
+pub use self::databases::DatabaseSetting;
+#[cfg(all(unix, test))]
+pub use self::databases::Guard;
 #[cfg(all(unix, test))]
 pub use self::hooks::LocalHooks;
 pub(crate) use self::restore::create_private_dir;
@@ -39,7 +44,8 @@ pub use self::trust::{Expect, check_path};
 #[cfg(unix)]
 pub use self::trust::{TrustError, TrustedOwner, read_trusted};
 pub use self::{
-    approvals::DeletionRules, hooks::HookRules, locations::Refusals, restore::RestoreRules,
+    approvals::DeletionRules, databases::DatabaseRules, hooks::HookRules, locations::Refusals,
+    restore::RestoreRules,
 };
 
 /// The largest policy file the agent reads.
@@ -58,6 +64,7 @@ pub struct HostLimits {
     pub hooks: HookRules,
     pub restore: RestoreRules,
     pub deletions: DeletionRules,
+    pub databases: DatabaseRules,
 }
 
 impl HostLimits {
@@ -66,23 +73,30 @@ impl HostLimits {
             hooks: HookRules::new(policy.hooks),
             restore: RestoreRules::new(policy.restore),
             deletions: DeletionRules::new(policy.destructive),
+            databases: DatabaseRules::new(&policy),
             policy,
             source,
         }
     }
 
     /// Whether everything a backup of `target` does before borg runs is
-    /// allowed: its hooks, dumping databases and staging virtual machines.
+    /// allowed: its hooks, dumping databases and staging virtual machines,
+    /// and every folder it reads. The schedule's own folders were screened
+    /// when it arrived; the staging folder only joins them afterwards.
     /// Checked before any of it runs, so a refused backup changes nothing.
     pub async fn check_backup(&self, target: &BackupTarget) -> Result<(), PolicyRefusal> {
         self.check_hooks(target).await?;
-        if !self.policy.database_dumps && target.database_backup.is_some() {
-            return Err(PolicyRefusal::DatabaseDumpsOff);
+        if let Some(config) = &target.database_backup {
+            self.databases.check(config).await?;
+        }
+        if let Some(config) = &target.vm_snapshot {
+            self.check_vm_staging(config)?;
         }
         target
-            .vm_snapshot
-            .as_ref()
-            .map_or(Ok(()), |config| self.check_vm_staging(config))
+            .backup_sources
+            .iter()
+            .try_for_each(|source| self.policy.check_source(source))
+            .map_err(PolicyRefusal::Location)
     }
 
     /// Whether virtual machines may be staged as `config` says: at all, and
@@ -247,6 +261,16 @@ pub enum PolicyRefusal {
     },
     #[error("this host's policy ({POLICY_FILE}) turns database dumps off")]
     DatabaseDumpsOff,
+    /// Only a Unix host has a policy file to limit them in.
+    #[cfg(unix)]
+    #[error(
+        "this host's policy ({POLICY_FILE}) limits hook commands, so the agent takes no database \
+         setting that could run one: {setting} is refused, {problem}"
+    )]
+    DatabaseSetting {
+        setting: DatabaseSetting,
+        problem: String,
+    },
     #[error("this host's policy ({POLICY_FILE}) turns virtual machine backups off")]
     VmsOff,
     #[error(
@@ -261,6 +285,8 @@ pub enum PolicyRefusal {
          server"
     )]
     VmStagingDirUnusable { asked: String },
+    #[error(transparent)]
+    Location(LocationRefusal),
 }
 
 /// Why the agent will not start: its host has a policy file it cannot use.

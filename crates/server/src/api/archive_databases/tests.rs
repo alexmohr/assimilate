@@ -181,6 +181,37 @@ fn a_manifest_lists_its_safe_dumps_in_order() {
 }
 
 #[test]
+fn a_dump_with_a_name_no_database_has_is_left_out() {
+    let manifest_path = format!("{DUMP_DIR}/schedule-7/databases.json");
+    let changed = |change: fn(&mut DatabaseManifestEntry)| {
+        let mut entry = orders();
+        change(&mut entry);
+        entry
+    };
+    let listed = |entry| {
+        let manifest = manifest_json(MANIFEST_VERSION, vec![entry]);
+        dumps_in_manifest(&manifest_path, manifest.as_bytes()).len()
+    };
+
+    assert_eq!(listed(orders()), 1);
+    assert_eq!(listed(changed(|e| e.database = "a\nb".to_owned())), 0);
+    assert_eq!(
+        listed(changed(|e| e.source.name = "a\u{1b}b".to_owned())),
+        0
+    );
+    assert_eq!(listed(changed(|e| e.source.namespace = "\r".to_owned())), 0);
+    let sqlite = |file: &str| {
+        let mut entry = orders();
+        entry.engine = DatabaseEngine::Sqlite;
+        entry.database = file.to_owned();
+        entry
+    };
+    assert_eq!(listed(sqlite("/data/app.db")), 1);
+    assert_eq!(listed(sqlite("/data/../etc/cron.d/job")), 0);
+    assert_eq!(listed(sqlite("app.db")), 0);
+}
+
+#[test]
 fn a_manifest_that_cannot_be_read_lists_nothing() {
     let manifest_path = format!("{DUMP_DIR}/manual/databases.json");
     let newer = manifest_json(MANIFEST_VERSION + 1, vec![gitea()]);

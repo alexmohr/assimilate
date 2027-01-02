@@ -2,28 +2,41 @@
 // SPDX-FileCopyrightText: 2026 Alexander Mohr
 
 import type { Page } from '@playwright/test'
-import { expect, loginAsAdmin, seededIdByName, test } from './fixtures'
+import { demoShell, demoSql } from './demoContainer'
+import { expect, loginAsAdmin, seededAgentId, seededIdByName, test } from './fixtures'
 
-/** Queues the deletion of the repository's oldest archive, as the seed does. */
-async function queueOldestDeletion(page: Page, vault: number): Promise<void> {
-  const archives = (await (await page.request.get(`/api/repos/${vault}/archives`)).json()) as {
-    name: string
-  }[]
-  expect(archives.length).toBeGreaterThan(0)
-  const oldest = archives.map((a) => a.name).sort()[0]
-  const res = await page.request.delete(
-    `/api/repos/${vault}/archives/${encodeURIComponent(oldest)}`,
-  )
-  expect(res.status()).toBe(202)
+/** The demo admin's, which `loginAsAdmin` signs in with. */
+const ADMIN_PASSWORD = 'admin'
+
+async function archiveNames(page: Page, repoId: number): Promise<string[]> {
+  const res = await page.request.get(`/api/repos/${repoId}/archives`)
+  const archives = (await res.json()) as { name: string }[]
+  return archives.map((archive) => archive.name).sort()
+}
+
+async function waitingDeletions(
+  page: Page,
+  repoId: number,
+  state?: 'scheduled' | 'left_waiting',
+): Promise<string[]> {
+  const res = await page.request.get(`/api/repos/${repoId}/append-only`)
+  const status = (await res.json()) as {
+    pending_deletions: { archive_name: string; state: string }[]
+  }
+  return status.pending_deletions
+    .filter((pending) => state === undefined || pending.state === state)
+    .map((pending) => pending.archive_name)
 }
 
 /**
  * Append-only repositories (docs/append-only.md). The demo seeds
  * `vault-offsite` as the only repository of its SSH login (`borg-ao`), turned
- * on through the API the way the settings toggle does it, with one archive
- * deletion queued and a short maintenance history (`seed-demo.sh`). A second
- * one, `vault-media`, holds real archives, the newest of which was deleted
- * through the agents' key, so it is stopped.
+ * on through the API the way the settings toggle does it, with four real
+ * archives, the deletion of the oldest left waiting, that of the second oldest
+ * in its waiting time, and a short maintenance history (`seed-demo.sh`). The
+ * tests below use the two up in turn. A second one, `vault-media`, holds real
+ * archives, the newest of which was deleted through the agents' key, so it is
+ * stopped.
  */
 test.describe('Append-only repositories', () => {
   test('the settings section shows the keys, the check and the maintenance state', async ({
@@ -44,9 +57,11 @@ test.describe('Append-only repositories', () => {
     await expect(pane.getByRole('heading', { name: 'Set up by Assimilate' })).toBeVisible()
     await expect(pane.getByRole('heading', { name: 'Connection check' })).toBeVisible()
 
-    // Maintenance: scheduled, one queued deletion, and the seeded history.
+    // Maintenance: scheduled, the waiting deletions, and the seeded history.
     await expect(pane.getByRole('heading', { name: 'Pending deletions' })).toBeVisible()
     await expect(pane.getByRole('heading', { name: 'Recent runs' })).toBeVisible()
+    await expect(pane).toContainText('Connection closed by remote host')
+    await expect(pane).toContainText('Deletion only')
     await expect(pane).toContainText('Check failed')
     await expect(pane.getByRole('button', { name: 'Run maintenance now' })).toBeEnabled()
   })
@@ -65,29 +80,31 @@ test.describe('Append-only repositories', () => {
     await expect(plain).not.toContainText('append-only')
   })
 
-  test('a queued deletion stays in the archive list until maintenance and can be kept', async ({
-    page,
-  }) => {
+  test('waiting deletions are marked, say why and can be called off', async ({ page }) => {
     await loginAsAdmin(page)
     const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')
     await page.goto(`/repos/${vault}?tab=settings&section=append-only`)
     await page.waitForLoadState('networkidle')
 
     const pending = page.locator('.panel').filter({ hasText: 'Pending deletions' })
-    await expect(pending.getByRole('button', { name: /^Keep / })).toHaveCount(1)
-    await pending.getByRole('button', { name: /^Keep / }).click()
-    await expect(pending.getByRole('button', { name: /^Keep / })).toHaveCount(0)
+    const keep = pending.getByRole('button', { name: /^Keep / })
+    await expect(keep).toHaveCount(2)
+    await expect(pending.getByText(/^Will be deleted on/)).toBeVisible()
 
-    // Queue it again from the API, as the delete button does, so the seed's
-    // state is back for the other tests.
-    await queueOldestDeletion(page, vault)
-    await page.reload()
-    await expect(
-      page
-        .locator('.panel')
-        .filter({ hasText: 'Pending deletions' })
-        .getByRole('button', { name: /^Keep / }),
-    ).toHaveCount(1)
+    const [failed] = await waitingDeletions(page, vault, 'left_waiting')
+    const [scheduled] = await waitingDeletions(page, vault, 'scheduled')
+    await page.goto(`/repos/${vault}?tab=archives&browse=${encodeURIComponent(failed)}`)
+    await expect(page.locator('.archive-head-queued')).toHaveText('Removed at next maintenance')
+    await expect(page.getByTestId('deletion-waiting-reason')).toContainText(
+      'Connection closed by remote host',
+    )
+
+    await page.goto(`/repos/${vault}?tab=archives&browse=${encodeURIComponent(scheduled)}`)
+    await expect(page.locator('.archive-head-queued')).toContainText('Will be deleted on')
+    await page.getByRole('button', { name: 'Archive actions' }).click()
+    await page.getByRole('menuitem', { name: 'Keep archive' }).click()
+    await expect(page.locator('.archive-head-queued')).toHaveCount(0)
+    expect(await waitingDeletions(page, vault)).toEqual([failed])
   })
 
   test("the line for a Storage Box runs the provider's borg and keeps the relative path", async ({
@@ -131,10 +148,40 @@ test.describe('Append-only repositories', () => {
     await toggle.click()
     await expect(toggle).toBeChecked()
     await expect(pane.getByRole('heading', { name: 'Recent runs' })).toBeVisible()
+  })
 
-    // Queue the deletion again, as the delete button does, so the seed's state
-    // is back for the other tests.
-    await queueOldestDeletion(page, vault)
+  test('a deleted archive is kept until an admin confirms deleting it now', async ({ page }) => {
+    await loginAsAdmin(page)
+    const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')
+    const [archive] = await archiveNames(page, vault)
+    await page.goto(`/repos/${vault}?tab=archives&browse=${encodeURIComponent(archive)}`)
+
+    await page.getByRole('button', { name: 'Archive actions' }).click()
+    await page.getByRole('menuitem', { name: 'Delete archive...' }).click()
+    await expect(page.locator('.modal-dialog')).toContainText('7 more days')
+    await page
+      .locator('.modal-footer')
+      .getByRole('button', { name: 'Delete archive', exact: true })
+      .click()
+
+    await expect(page.locator('.archive-head-queued')).toContainText('Will be deleted on')
+    expect(await waitingDeletions(page, vault)).toEqual([archive])
+    expect(await archiveNames(page, vault)).toContain(archive)
+
+    // Ending the wait takes the admin's own password.
+    await page.getByRole('button', { name: 'Archive actions' }).click()
+    await page.getByRole('menuitem', { name: 'Delete now...' }).click()
+    const dialog = page.locator('.modal-dialog')
+    await dialog.getByLabel('Your password').fill('not-the-password')
+    await dialog.getByRole('button', { name: 'Delete now' }).click()
+    await expect(dialog).toContainText('incorrect password')
+    await dialog.getByLabel('Your password').fill(ADMIN_PASSWORD)
+    await dialog.getByRole('button', { name: 'Delete now' }).click()
+
+    // borg really deletes it: it leaves the list without a maintenance run.
+    await expect.poll(() => archiveNames(page, vault), { timeout: 60_000 }).not.toContain(archive)
+    expect(await waitingDeletions(page, vault)).toEqual([])
+    await expect(page.getByTestId('archive-row').filter({ hasText: archive })).toHaveCount(0)
   })
 
   test('maintenance is set to take a storage snapshot, which can be tried', async ({ page }) => {
@@ -257,6 +304,65 @@ test.describe('Append-only repositories', () => {
       .click()
     await expect(stopped).toContainText('media-store-01-masters-', { timeout: 120_000 })
     await expect(undone.getByRole('button', { name: 'Put back' })).toHaveCount(0)
+  })
+
+  // Stays behind the tests that use the archives of `vault-offsite` up: the
+  // accepted archive is kept.
+  test('an archive no backup run wrote stops maintenance until it is accepted', async ({
+    page,
+  }) => {
+    test.setTimeout(240_000)
+    await loginAsAdmin(page)
+    const vault = await seededIdByName(page, '/api/repos', 'vault-offsite')
+    const created = await page.request.post('/api/schedules', {
+      data: {
+        name: `e2e made-up archive ${Date.now()}`,
+        agent_ids: [await seededAgentId(page, 'web-server-01')],
+        repo_id: vault,
+        cron_expression: '0 3 * * *',
+        enabled: false,
+        files_mode: 'own',
+        backup_sources: ['/etc'],
+        keep_daily: 7,
+      },
+    })
+    expect(created.ok()).toBe(true)
+    const { id } = (await created.json()) as { id: number }
+    try {
+      // Maintenance has looked at the repository before, and takes what is new
+      // since then for what it is: named like the schedule's, but no run's.
+      demoSql(
+        `UPDATE repo_maintenance SET archives_accepted_at = NOW() - interval '1 day'
+         WHERE repo_id = ${vault}`,
+      )
+      const archive = `web-server-01-s${id}-${new Date().toISOString().slice(0, 19)}`
+      demoShell(
+        'borg-ao',
+        `BORG_PASSPHRASE=demo-passphrase-123 borg create --lock-wait 60 \
+           /backup/vault/vault-offsite::${archive} /etc/ssh/ssh_config`,
+      )
+
+      await page.goto(`/repos/${vault}?tab=settings&section=append-only`)
+      const pane = page.locator('.settings-pane')
+      await pane.getByRole('button', { name: 'Run maintenance now' }).click()
+      const stopped = pane.getByRole('alert').filter({ hasText: 'Maintenance stopped' })
+      await expect(stopped).toContainText('no backup run wrote them', { timeout: 120_000 })
+      await expect(stopped).toContainText(archive)
+      // Nothing was deleted, so there is nothing to undo.
+      await expect(stopped.getByRole('button', { name: 'Undo deletes' })).toHaveCount(0)
+      await expect(pane.getByRole('button', { name: 'Run maintenance now' })).toBeDisabled()
+
+      await stopped.getByRole('button', { name: 'Accept and resume' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Accept and resume maintenance' })
+      await expect(dialog).toContainText('count as backups from now on')
+      await dialog.getByRole('button', { name: 'Accept and resume' }).click()
+
+      await expect(page.getByText('Maintenance resumed.')).toBeVisible()
+      await expect(stopped).toHaveCount(0)
+      await expect(pane.getByRole('button', { name: 'Run maintenance now' })).toBeEnabled()
+    } finally {
+      await page.request.delete(`/api/schedules/${id}`)
+    }
   })
 
   test('a repository that is not append-only offers to turn it on', async ({ page }) => {

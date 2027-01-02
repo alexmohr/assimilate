@@ -371,13 +371,19 @@ struct TunnelConnectionParams {
 
 /// Loads the current tunnel row and validates/prepares everything needed to
 /// attempt a connection (ports, server private key, expected host key).
+///
+/// Without a pinned host key the host is asked for one first. When it gives
+/// none there is nothing to hold the connection to, so no connection is made:
+/// the attempt ends in a retry.
+///
 /// Returns `Err` (after setting the tunnel's status, if applicable) when the
-/// tunnel task should stop retrying entirely.
+/// caller should stop, or retry after a backoff that has already been waited.
 async fn resolve_tunnel_connection_params(
     manager: &TunnelManager,
     tunnel_id: i64,
     hostname: &str,
     cancel: &CancellationToken,
+    backoff: Duration,
 ) -> Result<TunnelConnectionParams, ConnectionOutcome> {
     let current = tokio::select! {
         () = cancel.cancelled() => return Err(ConnectionOutcome::Stop),
@@ -450,8 +456,11 @@ async fn resolve_tunnel_connection_params(
             match scan {
                 Ok(k) => Some(k),
                 Err(e) => {
-                    warn!(tunnel_id, "failed to scan SSH host key: {e}");
-                    None
+                    warn!(
+                        tunnel_id,
+                        "failed to scan SSH host key, not connecting without one: {e}"
+                    );
+                    return Err(retry_after(manager, tunnel_id, hostname, cancel, backoff).await);
                 }
             }
         }
@@ -476,6 +485,26 @@ async fn resolve_tunnel_connection_params(
     })
 }
 
+/// Marks the tunnel as reconnecting and waits out `backoff`, for an attempt
+/// that failed in a way a later one may not.
+async fn retry_after(
+    manager: &TunnelManager,
+    tunnel_id: i64,
+    hostname: &str,
+    cancel: &CancellationToken,
+    backoff: Duration,
+) -> ConnectionOutcome {
+    manager
+        .set_status(tunnel_id, hostname, TunnelStatus::Reconnecting)
+        .await;
+    tokio::select! {
+        () = cancel.cancelled() => ConnectionOutcome::Stop,
+        () = tokio::time::sleep(backoff) => ConnectionOutcome::Retry(
+            backoff.saturating_mul(2).min(Duration::from_mins(2)),
+        ),
+    }
+}
+
 /// Connects, authenticates, and requests the remote port forward. Returns
 /// the established session on success, or the [`ConnectionOutcome`] the
 /// caller should propagate (already having slept for backoff, on the retry
@@ -496,7 +525,6 @@ async fn connect_and_forward(
         handler,
     } = params;
 
-    let next_backoff = backoff.saturating_mul(2).min(Duration::from_mins(2));
     let refused_host_key = Arc::clone(&handler.refused_host_key);
 
     let session = tokio::select! {
@@ -520,14 +548,7 @@ async fn connect_and_forward(
                     .await;
                 return Err(ConnectionOutcome::Stop);
             }
-            manager
-                .set_status(tunnel_id, hostname, TunnelStatus::Reconnecting)
-                .await;
-            tokio::select! {
-                () = cancel.cancelled() => return Err(ConnectionOutcome::Stop),
-                () = tokio::time::sleep(backoff) => {}
-            }
-            return Err(ConnectionOutcome::Retry(next_backoff));
+            return Err(retry_after(manager, tunnel_id, hostname, cancel, backoff).await);
         }
     };
 
@@ -583,14 +604,7 @@ async fn connect_and_forward(
         }
         Err(e) => {
             warn!(tunnel_id, "tcpip_forward failed: {e}");
-            manager
-                .set_status(tunnel_id, hostname, TunnelStatus::Reconnecting)
-                .await;
-            tokio::select! {
-                () = cancel.cancelled() => return Err(ConnectionOutcome::Stop),
-                () = tokio::time::sleep(backoff) => {}
-            }
-            Err(ConnectionOutcome::Retry(next_backoff))
+            Err(retry_after(manager, tunnel_id, hostname, cancel, backoff).await)
         }
     }
 }
@@ -605,11 +619,12 @@ async fn run_tunnel_connection_attempt(
     cancel: &CancellationToken,
     backoff: Duration,
 ) -> ConnectionOutcome {
-    let params = match resolve_tunnel_connection_params(manager, tunnel_id, hostname, cancel).await
-    {
-        Ok(p) => p,
-        Err(outcome) => return outcome,
-    };
+    let params =
+        match resolve_tunnel_connection_params(manager, tunnel_id, hostname, cancel, backoff).await
+        {
+            Ok(p) => p,
+            Err(outcome) => return outcome,
+        };
 
     let session =
         match connect_and_forward(manager, tunnel_id, hostname, cancel, params, backoff).await {
@@ -731,8 +746,9 @@ mod tests {
     use super::{
         ConnectionOutcome, TunnelConnectionParams, TunnelManager, TunnelSshHandler, TunnelState,
         TunnelTaskCompletion, connect_and_forward, host_key_changed_message,
-        resolve_and_persist_host_key, run_connected_session, run_reconnect_loop, tunnel_ssh_config,
-        tunnel_target_addr,
+        resolve_and_persist_host_key, resolve_tunnel_connection_params, retry_after,
+        run_connected_session, run_reconnect_loop, run_tunnel_connection_attempt,
+        tunnel_ssh_config, tunnel_target_addr,
     };
     use crate::{
         db,
@@ -1392,6 +1408,116 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), mgr.stop_tunnel(tunnel.id))
             .await
             .expect("stopping should cancel the scan");
+    }
+
+    #[tokio::test]
+    async fn waiting_to_retry_ends_when_the_tunnel_is_stopped() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            retry_after(
+                &dummy_manager(),
+                1,
+                "host",
+                &cancel,
+                Duration::from_hours(1),
+            ),
+        )
+        .await
+        .expect("a stopped tunnel does not wait out its backoff");
+        assert!(matches!(outcome, ConnectionOutcome::Stop));
+    }
+
+    /// A host whose key could not be read must not be connected to: with
+    /// nothing to compare against, whatever key it presents would be accepted.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_tunnel_without_a_readable_host_key_is_not_connected(pool: sqlx::PgPool) {
+        let _key_dir = TestSshKeyDir::setup().await;
+        let server = spawn_test_ssh_server().await;
+        let front = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front_port = front.local_addr().unwrap().port();
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepted = Arc::clone(&connections);
+        let ssh_port = server.port;
+        // Hangs up on the first connection, then passes the rest on.
+        let relay = tokio::spawn(async move {
+            loop {
+                let (mut inbound, _) = front.accept().await.unwrap();
+                if accepted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let mut outbound = tokio::net::TcpStream::connect(("127.0.0.1", ssh_port))
+                        .await
+                        .unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                });
+            }
+        });
+        let agent_id = insert_test_agent(&pool, "tunnel-unread-key").await;
+        let tunnel = db::insert_tunnel(
+            &pool,
+            &db::NewSshTunnel {
+                agent_id,
+                ssh_host: "127.0.0.1".to_string(),
+                ssh_user: "test".to_string(),
+                ssh_port: Some(i32::from(front_port)),
+                tunnel_port: 22,
+                enabled: Some(true),
+                ssh_host_key: None,
+            },
+        )
+        .await
+        .unwrap();
+        let mgr = TunnelManager::new(
+            pool.clone(),
+            UiBroadcast::new(),
+            "127.0.0.1:0".parse().unwrap(),
+        );
+        let cancel = CancellationToken::new();
+        let backoff = Duration::from_millis(10);
+        let pinned = || async {
+            db::get_tunnel_by_id(&pool, tunnel.id)
+                .await
+                .unwrap()
+                .ssh_host_key
+        };
+
+        let outcome =
+            run_tunnel_connection_attempt(&mgr, tunnel.id, "unread", &cancel, backoff).await;
+        assert!(
+            matches!(outcome, ConnectionOutcome::Retry(next) if next == backoff.saturating_mul(2)),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            1,
+            "only the scan may connect"
+        );
+        assert_eq!(pinned().await, None);
+
+        let params =
+            resolve_tunnel_connection_params(&mgr, tunnel.id, "unread", &cancel, backoff).await;
+        let expected = params.ok().and_then(|p| p.handler.expected_host_key);
+        assert!(expected.is_some(), "the retry reads the key");
+        assert_eq!(pinned().await, expected, "and pins it");
+
+        // The server logs the tunnel in but refuses the port, and is then
+        // gone: both are tried again later.
+        let refused =
+            run_tunnel_connection_attempt(&mgr, tunnel.id, "unread", &cancel, backoff).await;
+        assert!(
+            matches!(refused, ConnectionOutcome::Retry(_)),
+            "{refused:?}"
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 3);
+        relay.abort();
+        assert!(relay.await.unwrap_err().is_cancelled());
+        let gone = run_tunnel_connection_attempt(&mgr, tunnel.id, "unread", &cancel, backoff).await;
+        assert!(matches!(gone, ConnectionOutcome::Retry(_)), "{gone:?}");
+        server.shutdown().await;
     }
 
     /// Regression: `run_reconnect_loop`'s `ConnectionOutcome::Retry` match arm

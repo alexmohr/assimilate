@@ -642,6 +642,15 @@ pub(crate) async fn repo_reachable(repo: &RepoRow) -> bool {
     )
 }
 
+/// Whether a host is already up although what this run needs from it did not
+/// answer: its SSH port takes connections. Asked before a wake packet goes
+/// out, so that a run is not credited with waking a machine - and does not
+/// shut it down afterwards - that was on all along. A connection is all it
+/// takes, since a machine too busy to log in on is still on.
+pub(crate) async fn already_up(ssh_host: &str, ssh_port: i32) -> bool {
+    crate::dependencies::probe(ssh_host, ssh_port).await
+}
+
 /// Makes sure `agent`'s host is reachable before a backup runs: if it's
 /// already connected, does nothing. Otherwise, if waking is called for, sends
 /// a Wake-on-LAN packet and waits; if the agent still isn't connected once
@@ -688,7 +697,15 @@ pub async fn ensure_agent_online(
     .await;
 
     if wake_enabled {
-        // `outcome.woke` tracks whether the WOL packet was actually sent,
+        // An agent that is not connected does not mean its host is off: it
+        // may be restarting, or have lost the network for a moment. A host
+        // without an SSH address cannot be asked, nor shut down.
+        let was_up = match agent.ssh_host.as_deref() {
+            Some(ssh_host) => already_up(ssh_host, agent.ssh_port).await,
+            None => false,
+        };
+        // `outcome.woke` tracks whether the WOL packet was actually sent to
+        // a host that was off,
         // not whether the host came back online within `wake_timeout_seconds`
         // -- same reasoning as `started_agent` below: teardown must still
         // shut down a host that boots slower than the timeout, since this
@@ -698,8 +715,9 @@ pub async fn ensure_agent_online(
         // it, and every later run would then find it already connected and
         // never attempt (or credit) a wake again -- silently and
         // permanently disabling shutdown_after_backup for that host.
-        outcome.woke = wake_agent_host(ctx, agent, target_ids, run_id).await;
-        if outcome.woke
+        let sent = wake_agent_host(ctx, agent, target_ids, run_id).await;
+        outcome.woke = sent && !was_up;
+        if sent
             && wait_for(timeout_duration(agent.wake_timeout_seconds), || {
                 ctx.registry.is_connected(agent.id)
             })
@@ -948,6 +966,8 @@ pub async fn ensure_repo_online(
         .as_deref()
         .unwrap_or(DEFAULT_BROADCAST_ADDR);
 
+    // A login that failed or took too long does not mean the host is off.
+    let was_up = already_up(&repo.ssh_host, repo.ssh_port).await;
     if let Err(e) = send_wol_packet(mac, broadcast).await {
         warn!(repo_id = repo.id, error = %e, "failed to send Wake-on-LAN packet");
         return outcome;
@@ -963,13 +983,13 @@ pub async fn ensure_repo_online(
     )
     .await;
 
-    // `outcome.woke` reflects only that the packet was sent, not that SSH
-    // became reachable within the timeout -- same reasoning as
+    // `outcome.woke` reflects only that the packet was sent to a host that
+    // was off, not that SSH became reachable within the timeout -- same reasoning as
     // ensure_agent_online's wake path: teardown must still shut this host
     // down even if it's simply slow to boot, and a later run's reachability
     // check succeeding shouldn't be the only way this run gets credit for
     // having woken it.
-    outcome.woke = true;
+    outcome.woke = !was_up;
     let answered = wait_for(timeout_duration(repo.wake_timeout_seconds), || {
         repo_reachable(repo)
     })
@@ -1705,6 +1725,41 @@ mod tests {
             !wake_sent_message.contains("3C:97:0E:2B:9A:44"),
             "WakeSent message must not contain the MAC address: {wake_sent_message}"
         );
+    }
+
+    /// An agent that is away for a moment, on a machine that is on, is waited
+    /// for - but the machine is not this run's to shut down.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_machine_that_was_on_is_not_credited_to_the_run(pool: sqlx::PgPool) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = i32::from(listener.local_addr().unwrap().port());
+        let repo = test_repo(&pool).await;
+        let mut agent = agent_with_power(&pool, WAKE_ON_LAN, NOT_STARTED).await;
+        agent.ssh_host = Some("127.0.0.1".to_owned());
+        agent.ssh_port = port;
+        let power = Power::new();
+
+        let outcome = power
+            .ensure_agent(&pool, &agent, repo.id, ScheduleWakeOverride::HostDefault)
+            .await;
+
+        assert!(!outcome.woke);
+        assert_eq!(
+            types_of(&timeline(&pool, agent.id, repo.id).await),
+            vec![RunEventType::ReachabilityCheck, RunEventType::WakeSent]
+        );
+
+        // Its SSH port takes connections, but no login ever completes.
+        let mut repo = with_repo_wake(&pool, repo, "9C:B6:D0:1A:44:7F", 1, false).await;
+        "127.0.0.1".clone_into(&mut repo.ssh_host);
+        repo.ssh_port = port;
+        let outcome = power
+            .ensure_repo(&pool, &repo, agent.id, ScheduleWakeOverride::HostDefault)
+            .await;
+
+        assert!(!outcome.woke);
+        assert_eq!(outcome.reachable, Some(false));
     }
 
     #[ignore = "requires DATABASE_URL"]

@@ -114,7 +114,7 @@ export function fixRoute(fix: ProtectionFix, agentId: number): RouteLocationRaw 
     case 'schedule_targets':
       return settings(`/schedules/${fix.schedule_id}`, 'targets')
     case 'schedule_sources':
-      return settings(`/schedules/${fix.schedule_id}`, 'sources')
+      return { path: `/schedules/${fix.schedule_id}`, query: { tab: 'sources' } }
     case 'schedule_advanced':
       return settings(`/schedules/${fix.schedule_id}`, 'advanced')
     case 'repository_schedules':

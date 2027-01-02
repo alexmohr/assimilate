@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT archive_name, requested_at, requested_by, forced, due_at, waiting_reason\n         FROM repo_pending_deletions\n         WHERE repo_id = $1 AND due_at <= NOW() ORDER BY requested_at, archive_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "archive_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "requested_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "requested_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "requested_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "requested_by"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "forced",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "forced"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "due_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "due_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "waiting_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo_pending_deletions",
+            "name": "waiting_reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "affed9c623c99bdc08ecfb3fd83ab860d53c9e23c99febe23f31083aee582ce2"
+}

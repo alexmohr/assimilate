@@ -100,16 +100,21 @@ test.describe('Admin journey', () => {
 
     await expect(page).toHaveURL(/\/audit-log/)
 
-    const eventRows = page.getByTestId('audit-entries').locator('.log-row')
-    await expect(eventRows.first()).toBeVisible()
+    const firstRow = page.getByTestId('audit-entries').locator('.log-row').first()
+    await expect(firstRow).toBeVisible()
 
-    // Each row names its action in words under the user. The demo seed
-    // records real audited actions (see seed-demo.sh).
-    const actions = await eventRows.locator('.log-row-subtitle').allTextContents()
-    const hasExpectedAction = actions.some((t) =>
-      ['Key export', 'Delete archive', 'Restore files'].includes(t.trim()),
-    )
-    expect(hasExpectedAction).toBe(true)
+    // Each row names its action in words under the user. The seeded deletions
+    // are days old, so newer entries can push them off the first page.
+    await page.locator('.action-filter').fill('delete_archive')
+    await page.getByRole('button', { name: 'Apply' }).click()
+    // The filter also finds "Delete archive now", which another test can add.
+    await expect(
+      page
+        .getByTestId('audit-entries')
+        .locator('.log-row-subtitle')
+        .filter({ hasText: /^\s*Delete archive\s*$/ })
+        .first(),
+    ).toBeVisible()
   })
 
   test('audit log records sign-ins and access changes', async ({ page }) => {

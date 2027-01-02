@@ -27,7 +27,7 @@ use self::{
 };
 use super::{
     Executor, FreeTaskContext, RepoOperationKey, send_operation_failed, send_outbound,
-    transport::setup_ssh_forward,
+    staged_restore, transport::setup_ssh_forward,
 };
 use crate::{
     backup::{BackupTarget, describe_borg_failure},
@@ -151,6 +151,14 @@ impl RestoreTestJob {
                 let mut env = crate::backup::borg_env(&target);
                 // The archive's times are read as UTC below.
                 env.push(("TZ".to_owned(), "UTC".to_owned()));
+                staged_restore::check(
+                    &rules,
+                    dir.path(),
+                    (&request.archive_name, &sample_patterns(&request)),
+                    borg,
+                    &env,
+                )
+                .await?;
                 extract_and_compare(&request, borg, &env, dir.path()).await
             }),
         )
@@ -232,19 +240,26 @@ pub(super) async fn extract_and_compare(
     Ok(report)
 }
 
-/// `flags` followed by the archive and a pattern for exactly each file of the
-/// sample, which may be stored with a leading `./`.
+/// A pattern for exactly each file of the sample, which may be stored with a
+/// leading `./`.
+fn sample_patterns(request: &RestoreTestRequest) -> Vec<String> {
+    request
+        .files
+        .iter()
+        .flat_map(|file| [format!("pf:{}", file.path), format!("pf:./{}", file.path)])
+        .collect()
+}
+
+/// `flags` followed by the archive and the patterns for the sample.
 fn with_sample(
     line: CommandLine,
     flags: &[&str],
     request: &RestoreTestRequest,
 ) -> WrittenArgs<String> {
     let archive = line.archive("", &request.archive_name);
-    let patterns = request
-        .files
-        .iter()
-        .flat_map(|file| [format!("pf:{}", file.path), format!("pf:./{}", file.path)]);
-    let positional: Vec<String> = std::iter::once(archive).chain(patterns).collect();
+    let positional: Vec<String> = std::iter::once(archive)
+        .chain(sample_patterns(request))
+        .collect();
     line.args(Borg::args_with_positional(flags, &positional))
 }
 

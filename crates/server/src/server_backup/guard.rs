@@ -11,7 +11,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse as _, Response},
 };
-use shared::server_backup::is_server_backup;
+use shared::server_backup::holds_server_backup;
 
 use crate::error::ApiError;
 
@@ -35,7 +35,7 @@ enum ArchiveParam {
 ///
 /// Returns [`ApiError::Forbidden`] if it does.
 pub fn refuse_server_backup(archive: &str) -> Result<(), ApiError> {
-    let reason = if is_server_backup(archive) {
+    let reason = if holds_server_backup(archive) {
         "this archive is a backup of the server itself, which only `server recover` opens"
     } else if archive.contains(['{', '}']) {
         "borg would replace the braces in this archive name, so it cannot be opened here"
@@ -117,6 +117,15 @@ mod tests {
                 "/archives/web-1/file?against=assimilate-server%3A2026",
                 StatusCode::FORBIDDEN,
             ),
+            (
+                "/archives/incomplete:copy:assimilate-server:2026/file",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "/archives/web-1/file?against=incomplete:copy:2:assimilate-server:2026",
+                StatusCode::FORBIDDEN,
+            ),
+            ("/archives/incomplete:copy:web-1/file", StatusCode::OK),
         ] {
             assert_eq!(status(uri).await, expected, "{uri}");
         }

@@ -4,6 +4,7 @@
 import { apiClient } from './client'
 import type {
   AppendOnlyStatusResponse,
+  DeleteArchiveNowRequest,
   ReapplyAppendOnlyRequest,
   SetAppendOnlyRequest,
   SetCertificatesRequest,
@@ -106,6 +107,21 @@ export async function resumeMaintenance(repoId: number): Promise<AppendOnlyStatu
     `${base(repoId)}/maintenance/resume`,
   )
   return response.data
+}
+
+/**
+ * Ends the waiting time of a queued deletion and starts it (202, no body). It
+ * takes the signed-in admin's password, except in the desktop app.
+ */
+export async function deleteArchiveNow(
+  repoId: number,
+  archiveName: string,
+  data: DeleteArchiveNowRequest,
+): Promise<void> {
+  await apiClient.post(
+    `/repos/${repoId}/archives/${encodeURIComponent(archiveName)}/deletion/now`,
+    data,
+  )
 }
 
 /** What undoing the deletes would do. Changes nothing in the repository. */

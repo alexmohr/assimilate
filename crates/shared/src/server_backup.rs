@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{time::Timestamp, types::BorgEncryption};
+use crate::{archive_names::is_set_aside, time::Timestamp, types::BorgEncryption};
 
 /// The shortest recovery passphrase a kit can be sealed with, in characters.
 pub const MIN_RECOVERY_PASSPHRASE_CHARS: usize = 16;
@@ -21,6 +21,14 @@ pub const ARCHIVE_PREFIX: &str = "assimilate-server:";
 #[must_use]
 pub fn is_server_backup(name: &str) -> bool {
     name.starts_with(ARCHIVE_PREFIX)
+}
+
+/// Whether the archive `name` holds what a server backup holds: one itself, or
+/// one under the name it has while it is not complete, such as a copy that
+/// was cut off (`incomplete:copy:assimilate-server:...`).
+#[must_use]
+pub fn holds_server_backup(name: &str) -> bool {
+    is_server_backup(name) || (is_set_aside(name) && name.contains(ARCHIVE_PREFIX))
 }
 
 /// How a server backup into one repository ended.
@@ -332,6 +340,25 @@ mod tests {
         assert!(!is_server_backup(
             "assimilate-server-s3-2026-12-26T03:00:00"
         ));
+    }
+
+    #[test]
+    fn an_incomplete_copy_of_a_server_backup_still_holds_one() {
+        for name in [
+            "assimilate-server:2026-12-26T03:00:00",
+            "incomplete:assimilate-server:2026-12-26T03:00:00",
+            "incomplete:copy:assimilate-server:2026-12-26T03:00:00",
+            "incomplete:copy:2:assimilate-server:2026-12-26T03:00:00",
+        ] {
+            assert!(holds_server_backup(name), "{name}");
+        }
+        for name in [
+            "web-s3-2026-12-26T03:00:00",
+            "incomplete:web-s3-2026-12-26T03:00:00",
+            "incomplete:copy:web",
+        ] {
+            assert!(!holds_server_backup(name), "{name}");
+        }
     }
 
     #[test]

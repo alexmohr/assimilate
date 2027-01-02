@@ -35,6 +35,15 @@ pub(super) async fn prepare_dumps(
         );
         return Ok(None);
     }
+    // The agent removes and creates directories there, so it checks what the
+    // server checked when it was set. Elsewhere it creates no pipes at all.
+    #[cfg(unix)]
+    if !shared::database::is_valid_dump_dir(&config.dump_dir) {
+        return Err(format!(
+            "the dump directory {:?} is not one the agent creates dump pipes in",
+            config.dump_dir
+        ));
+    }
     let found = find_all(&config.runtimes).await;
     if let Some(failure) = found.failure() {
         return Err(format!("{failure}; cannot dump databases"));
@@ -104,19 +113,19 @@ impl Executor {
             });
         let runtimes = runtimes.map_or(configured.runtimes, |runtimes| *runtimes);
         let outbound_tx = outbound_tx.clone();
-        let dumps_allowed = self.limits.policy.database_dumps;
+        let rules = self.limits.databases.clone();
         let handle = tokio::spawn(async move {
-            let (sources, error, failed_runtimes) = if !dumps_allowed {
-                let off = crate::host_policy::PolicyRefusal::DatabaseDumpsOff.to_string();
-                (Vec::new(), Some(off), Vec::new())
-            } else if runtimes.any() {
-                let found = find_all(&runtimes).await;
-                let sources = describe_sources(&found.clients, &found.sources).await;
-                (sources, found.failure(), found.failed_runtimes())
-            } else {
-                let none = "no runtime is turned on to search for databases".to_owned();
-                (Vec::new(), Some(none), Vec::new())
-            };
+            let (sources, error, failed_runtimes) =
+                if let Err(refusal) = rules.check_runtimes(&runtimes).await {
+                    (Vec::new(), Some(refusal.to_string()), Vec::new())
+                } else if runtimes.any() {
+                    let found = find_all(&runtimes).await;
+                    let sources = describe_sources(&found.clients, &found.sources).await;
+                    (sources, found.failure(), found.failed_runtimes())
+                } else {
+                    let none = "no runtime is turned on to search for databases".to_owned();
+                    (Vec::new(), Some(none), Vec::new())
+                };
             if let Some(error) = &error {
                 warn!("Database scan failed: {error}");
             }
@@ -557,5 +566,25 @@ mod tests {
             .expect("a missing kubeconfig must fail the backup");
         assert!(reason.contains("could not reach the Kubernetes cluster"));
         assert!(reason.contains("/nonexistent/kubeconfig"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dump_pipes_are_not_created_just_anywhere() {
+        let target = BackupTarget {
+            database_backup: Some(DatabaseBackupConfig {
+                dump_dir: "/srv/../etc".to_owned(),
+                runtimes: DatabaseRuntimes {
+                    host: true,
+                    ..DatabaseRuntimes::default()
+                },
+                ..DatabaseBackupConfig::default()
+            }),
+            ..BackupTarget::default()
+        };
+
+        let reason = prepare_dumps(&target).await.err().unwrap();
+
+        assert!(reason.contains("the dump directory"), "{reason}");
     }
 }

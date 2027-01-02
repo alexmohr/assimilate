@@ -196,6 +196,12 @@ async fn wait_for_completion_with_timing(
 ) -> CompletionOutcome {
     let instance = registry.instance_id(awaited.agent_id).await.flatten();
     let mut away_since: Option<tokio::time::Instant> = None;
+    // Outlives each turn of the loop: a timer started anew for every outcome
+    // on the bus would never fire while other agents report faster than it.
+    let mut poll = tokio::time::interval(timing.poll_interval);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The first tick completes at once.
+    poll.tick().await;
     loop {
         tokio::select! {
             outcome = rx.recv() => {
@@ -213,7 +219,7 @@ async fn wait_for_completion_with_timing(
                     }
                 }
             }
-            () = tokio::time::sleep(timing.poll_interval) => {
+            _ = poll.tick() => {
                 match agent_presence(registry, awaited.agent_id, instance.as_deref()).await {
                     AgentPresence::Running => away_since = None,
                     AgentPresence::Gone => return CompletionOutcome::AgentDisconnected,
@@ -499,6 +505,32 @@ mod tests {
             .expect("wait_for_completion should resolve shortly after disconnect")
             .expect("task should not panic");
         assert_eq!(outcome, CompletionOutcome::AgentDisconnected);
+    }
+
+    /// Every outcome on the bus wakes every waiter, so a busy server - or one
+    /// agent repeating a message - must not keep the connectivity check from
+    /// ever being reached.
+    #[tokio::test(start_paused = true)]
+    async fn unrelated_outcomes_do_not_put_off_the_disconnect_check() {
+        let (bus, registry, wait) = setup_connected_waiter().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        registry.unregister(1).await;
+
+        let chatter = tokio::spawn(async move {
+            loop {
+                bus.publish(finished(2, 2, ScheduleType::Backup, false));
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+        });
+        let outcome = tokio::time::timeout(Duration::from_secs(1), wait).await;
+        chatter.abort();
+
+        assert_eq!(
+            outcome
+                .expect("the wait ends although the bus is never quiet")
+                .unwrap(),
+            CompletionOutcome::AgentDisconnected
+        );
     }
 
     #[tokio::test]

@@ -1276,8 +1276,16 @@ async fn run_sequential_schedule(ctx: SequentialExecution) {
     // succeeding. mark_schedule_triggered_once (called from the per-target success
     // arm above) only ever advances next_run_at/last_run_at; the counter itself
     // resets here, unless it already did when the tick's last target was
-    // dispatched with no failure recorded (see record_target_dispatched).
-    let healthy = !recorded_failure && !streak_cleared;
+    // dispatched with no failure recorded (see record_target_dispatched). A tick
+    // that reached no agent at all - its best-effort targets failed, and there was
+    // no other - says nothing about the streak either way.
+    let healthy = marked_triggered && !recorded_failure && !streak_cleared;
+    // Such a tick has still used up its occurrence. Before the claim goes, or the
+    // next tick would find the schedule due and start it once more.
+    if !marked_triggered && !recorded_failure {
+        settle_next_run(&target_ctx, None).await;
+    }
+    signal_first_target_attempted(&mut triggered_tx);
     finish_run(&pool, schedule_id, &run_id, healthy).await;
 }
 
@@ -1332,6 +1340,8 @@ enum CatchUp {
 /// in that order - the signal releases the schedule's in-flight claim, and if it fired
 /// first, the next tick could start the schedule again before the DB write moved its
 /// `next_run_at` on (and a test's `tick()` would read the failure count too early).
+/// A best-effort target moves nothing on, so it leaves the claim to the targets after
+/// it, or to the end of the run.
 /// Shared by every `run_sequential_target` failure path, which differ only in
 /// why the target was not dispatched (`failure`).
 ///
@@ -1378,7 +1388,6 @@ async fn fail_target(
             agent_unreachable,
             "sequential: best-effort target failed, continuing"
         );
-        signal_first_target_attempted(triggered_tx);
         return TargetControl::Continue;
     }
     record_schedule_failure_once(ctx, target, offline, recorded_failure).await;
@@ -2320,9 +2329,48 @@ async fn persist_schedule_failure(
 }
 
 async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_triggered: &mut bool) {
-    if db::advance_schedule_run(ctx.pool, ctx.schedule_id, ctx.cron, ctx.tz, ctx.now).await {
-        *marked_triggered = true;
+    // A dispatched run that cannot be booked the usual way - the expression no
+    // longer parses, say - must not leave the schedule due, or it would back up
+    // again and again without a pause.
+    *marked_triggered =
+        db::advance_schedule_run(ctx.pool, ctx.schedule_id, ctx.cron, ctx.tz, ctx.now).await
+            || settle_next_run(ctx, Some(ctx.now)).await;
+}
+
+/// Moves the schedule's `next_run_at` on, see [`db::settle_next_run`], and
+/// records it in the Activity Log if the schedule has no next run any more.
+/// Returns whether it is no longer due.
+async fn settle_next_run(ctx: &SequentialTargetCtx<'_>, last_run_at: Option<Timestamp>) -> bool {
+    let schedule_id = ctx.schedule_id;
+    let unreadable = match db::settle_next_run(ctx.pool, schedule_id, ctx.tz, last_run_at).await {
+        Ok(unreadable) => unreadable,
+        Err(e) => {
+            tracing::error!(
+                schedule_id,
+                error = %e,
+                "sequential: failed to move the schedule's next run on"
+            );
+            return false;
+        }
+    };
+    let Some(reason) = unreadable else {
+        return true;
+    };
+    let message = format!(
+        "Schedule '{}' does not run again until its cron expression is corrected: {reason}",
+        ctx.schedule_name
+    );
+    tracing::error!(schedule_id, "{message}");
+    let event = SystemEventType::ScheduleAutoDisabled;
+    if let Err(e) = db::insert_system_event(ctx.pool, event, None, &message).await {
+        tracing::error!(
+            schedule_id,
+            error = %e,
+            "sequential: failed to record that a schedule has no next run"
+        );
     }
+    ctx.ui_broadcast.send(ServerToUi::DataChanged);
+    true
 }
 
 /// Records that this schedule failed to reach `agent_id`, backing off `next_run_at`
@@ -2350,12 +2398,10 @@ async fn mark_schedule_triggered_once(ctx: &SequentialTargetCtx<'_>, marked_trig
 /// successfully-recorded failure does, or a transient DB error would wipe a real,
 /// already-persisted failure count.
 ///
-/// Unlike [`mark_schedule_triggered_once`] (which just skips its DB write on an
-/// unevaluatable cron, since there's nothing useful to persist on a bare trigger), this
-/// function always records the failure - falling back to
-/// [`CRON_EVAL_FAILURE_BACKOFF_HOURS`] for `next_run_at` when the cron itself can't be
-/// evaluated. Skipping the DB write here entirely, the way the pre-existing
-/// success-path helper does, would mean `consecutive_failures` never increments and
+/// Unlike [`mark_schedule_triggered_once`] (which leaves a schedule with an
+/// unevaluatable cron without a next run), this function backs off by
+/// [`CRON_EVAL_FAILURE_BACKOFF_HOURS`] then, so the failure is counted. Skipping the
+/// DB write here entirely would mean `consecutive_failures` never increments and
 /// `next_run_at` never advances, so the schedule stays "due" and gets retried on every
 /// tick forever - reproducing, for an unparseable/unsatisfiable cron, the exact
 /// unbounded-retry problem this whole mechanism exists to fix for an unreachable agent.
@@ -4840,6 +4886,160 @@ esac
 
         let (consecutive_failures, _, _) = schedule_failure_state(&pool, schedule_id).await;
         assert_eq!(consecutive_failures, 1);
+    }
+
+    /// A run whose only target is written on a best-effort basis has had its
+    /// turn even though that target failed: the schedule waits for its next
+    /// occurrence instead of starting again on every tick. It reached no agent,
+    /// so neither the last run nor the missed-backup streak changes.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_run_of_failed_best_effort_targets_uses_up_its_occurrence(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool); // no agent registered
+        let (repo_id, schedule_id, agent_id) = setup_due_schedule(&pool, &fixture.key).await;
+        record_failures(&pool, schedule_id, agent_id, 1).await;
+        make_due(&pool, schedule_id).await;
+        db::replace_schedule_repos(&pool, schedule_id, &[(repo_id, false)])
+            .await
+            .unwrap();
+
+        fixture.run(&pool).await;
+        assert!(due_now(&pool).await.is_empty(), "already moved on");
+        fixture.run(&pool).await;
+        fixture
+            .background_task_tracker
+            .assert_idle(Duration::from_secs(30))
+            .await;
+
+        assert_eq!(settled_reports(&pool, repo_id).await.len(), 1);
+        let (consecutive_failures, enabled, _) = schedule_failure_state(&pool, schedule_id).await;
+        assert_eq!(consecutive_failures, 1);
+        assert!(enabled);
+        let (last_run, next_run) = run_times(&pool, schedule_id).await;
+        assert_eq!(last_run, None);
+        assert!(next_run.is_some());
+    }
+
+    /// A best-effort target that fails first leaves the schedule claimed until
+    /// the run settles it: were the claim released before the next target was
+    /// tried, a tick in between would start the same occurrence once more.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_failed_best_effort_target_does_not_release_the_schedule(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool); // no agent registered
+        let (repo_id, schedule_id, _) = setup_due_schedule(&pool, &fixture.key).await;
+        let offsite =
+            insert_tick_repo(&pool, &fixture.key, "offsite", "ssh-ed25519 AAAAOFFSITE").await;
+        db::replace_schedule_repos(&pool, schedule_id, &[(offsite.id, false), (repo_id, true)])
+            .await
+            .unwrap();
+
+        // Returns once the claim is released.
+        fixture.run(&pool).await;
+
+        let (consecutive_failures, _, _) = schedule_failure_state(&pool, schedule_id).await;
+        assert_eq!(consecutive_failures, 1);
+        assert!(due_now(&pool).await.is_empty());
+    }
+
+    /// When the schedule last ran and when it runs next.
+    async fn run_times(
+        pool: &sqlx::PgPool,
+        schedule_id: i64,
+    ) -> (Option<Timestamp>, Option<Timestamp>) {
+        let row = sqlx::query!(
+            "SELECT last_run_at AS \"last_run_at: Timestamp\", next_run_at AS \"next_run_at: \
+             Timestamp\" FROM schedules WHERE id = $1",
+            schedule_id,
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (row.last_run_at, row.next_run_at)
+    }
+
+    /// The tick-test schedule, due with a cron expression that no longer
+    /// parses, and its agent connected. Hold on to the receiver.
+    async fn due_with_an_unreadable_cron(
+        pool: &sqlx::PgPool,
+        fixture: &TickFixture,
+    ) -> (i64, mpsc::Receiver<shared::protocol::ServerToAgent>) {
+        let (_, schedule_id, agent_id) = setup_due_schedule(pool, &fixture.key).await;
+        sqlx::query!(
+            "UPDATE schedules SET cron_expression = 'not-a-valid-cron' WHERE id = $1",
+            schedule_id,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let (tx, rx) = mpsc::channel(8);
+        fixture
+            .registry
+            .register(agent_id, tx, false, None, None)
+            .await;
+        (schedule_id, rx)
+    }
+
+    /// A schedule saved with an expression an older version accepted still has
+    /// a next run. It starts once, and then not again: with nothing to work out
+    /// the following run from, it would otherwise back up without a pause.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_schedule_with_an_unreadable_cron_stops_after_a_run(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (schedule_id, _rx) = due_with_an_unreadable_cron(&pool, &fixture).await;
+
+        fixture.run(&pool).await;
+
+        let (last_run, next_run) = run_times(&pool, schedule_id).await;
+        assert!(last_run.is_some());
+        assert_eq!(next_run, None);
+        assert_eq!(system_event_count(&pool, "schedule_auto_disabled").await, 1);
+    }
+
+    /// Failing to say so in the Activity Log does not leave it due.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_schedule_stops_even_if_that_cannot_be_recorded(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (schedule_id, _rx) = due_with_an_unreadable_cron(&pool, &fixture).await;
+        sqlx::query!(
+            "ALTER TABLE system_events ADD CONSTRAINT test_rejects_events CHECK (false) NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let ((), logs) = crate::test_support::formatted_logs_while(fixture.run(&pool)).await;
+
+        assert!(
+            logs.contains("sequential: failed to record that a schedule has no next run"),
+            "{logs}"
+        );
+        assert_eq!(run_times(&pool, schedule_id).await.1, None);
+    }
+
+    /// A next run that cannot be written is logged.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_next_run_that_cannot_be_moved_on_is_logged(pool: sqlx::PgPool) {
+        let fixture = TickFixture::new(&pool);
+        let (schedule_id, _rx) = due_with_an_unreadable_cron(&pool, &fixture).await;
+        sqlx::query!(
+            "ALTER TABLE schedules ADD CONSTRAINT test_rejects_runs CHECK (last_run_at IS NULL) \
+             NOT VALID"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let ((), logs) = crate::test_support::formatted_logs_while(fixture.run(&pool)).await;
+
+        assert!(
+            logs.contains("sequential: failed to move the schedule's next run on"),
+            "{logs}"
+        );
+        assert_eq!(run_times(&pool, schedule_id).await.0, None);
     }
 
     /// A cron expression that can't be evaluated (here: syntactically invalid, but the

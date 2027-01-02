@@ -221,6 +221,7 @@ pub(super) fn make_schedule(id: i64, sources: Vec<&str>) -> shared::types::Sched
         post_backup_commands: Vec::new(),
         hook_timeout_seconds: 60,
         hook_source: None,
+        hook_command_sources: None,
         name: String::new(),
         file_change_patterns: Vec::new(),
     }
@@ -2033,6 +2034,53 @@ mod restore_to_destination {
         assert!(tokio::fs::metadata(inside.join("etc/hosts")).await.is_ok());
     }
 
+    /// `borg create` never writes a file below a symbolic link, but someone
+    /// with the repository's key can, and an old borg would follow the link.
+    #[tokio::test]
+    async fn a_staging_host_extracts_nothing_from_an_archive_that_leads_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        tokio::fs::create_dir(&outside).await.unwrap();
+        let binary = dir.path().join("borg");
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = list ]; then
+    echo '{{"type": "l", "path": "link", "source": "{outside}"}}'
+    echo '{{"type": "-", "path": "link/job", "source": ""}}'
+else
+    ln -s '{outside}' link && echo job > link/job
+fi
+"#,
+            outside = outside.display()
+        );
+        tokio::fs::write(&binary, script).await.unwrap();
+        tokio::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        let borg = Borg::with_extra_env(binary, Vec::new());
+        let staging = dir.path().join("restore");
+        let rules = crate::host_policy::RestoreRules::Staging(staging.clone());
+
+        let sent = restore_with(rules, &borg, &[], &staging.to_string_lossy()).await;
+
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [AgentToServer::OperationFailed { error, .. }]
+                    if error.starts_with("nothing was restored: the archive holds files below")
+            ),
+            "{sent:?}"
+        );
+        assert!(tokio::fs::metadata(outside.join("job")).await.is_err());
+        assert!(
+            tokio::fs::symlink_metadata(staging.join("link"))
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn a_host_with_restores_off_refuses_them() {
         let borg = Borg::with_extra_env(mock_borg(), Vec::new());
@@ -2367,7 +2415,7 @@ mod host_policy_limits {
     #[cfg(unix)]
     use shared::{hooks::HookCommand, host_policy::HookPolicy};
     use shared::{
-        host_policy::{HostPolicy, PolicySource},
+        host_policy::{HostPolicy, PolicySource, RestorePolicy},
         protocol::AgentToServer,
         types::BackupStatus,
     };
@@ -2641,6 +2689,11 @@ mod host_policy_limits {
         };
         assert_eq!(built, "build");
         assert_ne!(build_error, policy_refusal);
+        #[cfg(not(target_os = "linux"))]
+        assert!(
+            build_error.contains("only an agent on a Linux host"),
+            "{build_error}"
+        );
         let Some(AgentToServer::VmStageResult {
             request_id: staged,
             outcome,
@@ -2686,6 +2739,45 @@ mod host_policy_limits {
                         .as_deref()
                         .is_some_and(|e| e.contains("turns virtual machine backups off"))
         ));
+    }
+
+    /// A virtual machine's images and devices are outside the staging
+    /// directory by nature, so a host that limits restores builds none for
+    /// the server.
+    #[tokio::test]
+    async fn a_host_that_limits_restores_builds_no_virtual_machine() {
+        for (restore, expected) in [
+            (RestorePolicy::Off, "turns file restores off"),
+            (
+                RestorePolicy::Staging,
+                "so an admin builds the virtual machine on the host: sudo assimilate-agent \
+                 build-vm --source /var/lib/assimilate/restore/web-01 --name web-01",
+            ),
+        ] {
+            let executor = executor_held_to(HostPolicy {
+                restore,
+                ..HostPolicy::default()
+            });
+            let (tx, mut rx) = mpsc::channel(8);
+            let build = shared::vm::VmBuildRequest {
+                source_dir: "/var/lib/assimilate/restore/web-01".to_owned(),
+                name: "web-01".to_owned(),
+                image_dir: "/var/lib/libvirt/images".to_owned(),
+                action: shared::vm::VmBuildAction::Define,
+            };
+
+            executor.handle_build_vm("build".to_owned(), &build, &tx);
+
+            let answer = rx.recv().await;
+            assert!(
+                matches!(
+                    &answer,
+                    Some(AgentToServer::VmBuildResult { outcome: None, error: Some(error), .. })
+                        if error.contains(expected) && error.contains("policy.toml")
+                ),
+                "{answer:?}"
+            );
+        }
     }
 
     #[tokio::test]

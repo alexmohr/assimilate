@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT a.hostname, s.id AS schedule_id\n         FROM schedule_repos sr\n         JOIN schedules s ON s.id = sr.schedule_id\n         JOIN schedule_targets st ON st.schedule_id = s.id\n         JOIN agents a ON a.id = st.agent_id\n         WHERE sr.repo_id = $1 AND s.schedule_type = 'backup'\n         ORDER BY a.hostname, s.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hostname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "hostname"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schedule_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9e2679a2827b610e08ff4daec91b20c00cfcd2e1a5e04635fdcb629f60223b00"
+}

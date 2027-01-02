@@ -45,7 +45,7 @@ Check these points before you create the schedule. The Sources step repeats the 
 
 - **Every path has to exist.** With borg 1.4, the backup of a host fails when one of its paths does not exist there. An older borg finishes the run with a warning. Remove the paths a host does not have, or turn on **Different paths per host**.
 - **`/etc` holds secrets.** It includes TLS private keys, for example under `/etc/letsencrypt` and `/etc/ssl/private`, and password hashes. Anyone who can restore from the repository can read them. Use an encrypted repository, or exclude those folders.
-- **A template replaces the host's own files.** It sets **Files** to [Own files](#files), so the paths, excludes and commands under the host's **Sources → Files** are not used by this schedule.
+- **A template replaces the host's own files.** It sets **Files** to [Own files](#files), so the paths, excludes and commands under the host's **Sources → Files** are not used by this schedule. To keep the commands, turn on [Also run each host's backup commands](#commands-of-the-host-and-of-the-schedule).
 
 #### Database host
 
@@ -160,7 +160,7 @@ Matching ignores case and matches on part of a value, so `host:borg` finds `borg
 
 ### Schedule Detail Tabs
 
-A saved schedule's detail page has three tabs: **Overview**, **Backups** (backup-type schedules only) and **Settings**. Overview opens first: an attention list when something needs looking at, a **Schedule info** summary (repository, hosts, on-failure behavior, next/last run, human-readable cron, dependencies and catch-up), and the schedule's **Recent runs**. Settings — name, cron, targets, retention, and (for backup-type schedules) the advanced options below — live under the **Settings** tab as collapsible sections, so editing a schedule no longer means scrolling past its status. Editing takes effect on save; nothing here is a live view of a running backup except the progress card described below.
+A saved schedule's detail page has four tabs: **Overview**, **Backups**, **Sources** and **Settings**. **Backups** and **Sources** are there for backup-type schedules only. Overview opens first: an attention list when something needs looking at, a **Schedule info** summary (repository, hosts, on-failure behavior, next/last run, human-readable cron, dependencies and catch-up), and the schedule's **Recent runs**. Settings — name, cron, targets, retention, and (for backup-type schedules) the advanced options below — live under the **Settings** tab as collapsible sections, so editing a schedule no longer means scrolling past its status. What it backs up is on the [**Sources**](#sources) tab. Editing takes effect on save; nothing here is a live view of a running backup except the progress card described below.
 
 ![Schedule Detail](assets/screenshots/schedule-detail.png)
 
@@ -219,7 +219,9 @@ The UI provides a visual builder with common presets:
 
 **Helper** opens on the expression as it is: every N hours on the hour, or one time of day, either daily, on chosen weekdays or on one day of the month. Nothing changes until you click **Apply**. An expression it has no controls for, such as a range (`0 2 * * 1-5`), several times (`0,30 2 * * *`), several days of the month, a weekday name or a month, is left as written: the helper says it can't show it and offers no **Apply**. Edit such an expression directly, or clear the field to build a new one with the helper.
 
-You can also type a custom expression directly. Month and weekday names work too, for example `0 2 * * MON-FRI` for weekdays at 02:00. A name is only accepted in its own field: weekday names (`MON` to `SUN`) in day-of-week and month names (`JAN` to `DEC`) in month, so `0 0 * * JAN` is rejected rather than read as Mondays. `L` in day-of-week must follow a weekday (`5L` is the last Friday of the month); `L` alone is only valid in day-of-month (`0 0 L * *`, the last day of the month). Earlier versions accepted these and ran them on a schedule other than the one written; a schedule still saved with one no longer runs until its expression is corrected. Such a schedule is flagged rather than left to fail silently: its row on the **Schedules** list shows an **Invalid cron** chip, and its page shows an **Invalid cron expression** badge whose tooltip gives the parser's reason. Open its **Settings** and enter a corrected expression to make it run again.
+You can also type a custom expression directly. Month and weekday names work too, for example `0 2 * * MON-FRI` for weekdays at 02:00. A name is only accepted in its own field: weekday names (`MON` to `SUN`) in day-of-week and month names (`JAN` to `DEC`) in month, so `0 0 * * JAN` is rejected rather than read as Mondays. `L` in day-of-week must follow a weekday (`5L` is the last Friday of the month); `L` alone is only valid in day-of-month (`0 0 L * *`, the last day of the month). Earlier versions accepted these and ran them on a schedule other than the one written; a schedule still saved with one no longer runs until its expression is corrected. If it still had a run planned from before the update, that run goes ahead, and the schedule then stops and an entry in the [Activity Log](activity.md) says why.
+
+Such a schedule is flagged rather than left to fail silently: its row on the **Schedules** list shows an **Invalid cron** chip, and its page shows an **Invalid cron expression** badge whose tooltip gives the parser's reason. Open its **Settings** and enter a corrected expression to make it run again.
 
 As you type, the builder checks the expression with the server, using the same validator the server applies when you save the schedule. Anything the builder accepts will also save, and an expression the server would reject shows the server's error message. Below the expression, the builder previews the next three runs, calculated by the scheduler itself in the [configured timezone](#timezone-handling). A run whose time falls into a daylight-saving gap (such as 02:30 on the night clocks jump from 02:00 to 03:00) is shown at the first valid time after the gap, which is when it will actually fire.
 
@@ -258,22 +260,26 @@ Pruning runs immediately after the backup completes. Only archives created by th
 
 ## Sources
 
-A host lists everything it backs up on its [Sources tab](agents.md#sources): its files, its virtual machines and its databases. A backup schedule takes those, picks something narrower or wider, or leaves part out. Set this under the schedule's **Settings → Sources**, or on the wizard's **Sources** step.
+A host lists everything it backs up on its [Sources tab](agents.md#sources): its files, its virtual machines and its databases. A backup schedule takes those, picks something narrower or wider, or leaves part out. Set this on the schedule's own **Sources** tab, or on the wizard's **Sources** step.
 
-![A databases-only schedule's Sources section, warning about a host with no database sources](assets/screenshots/schedule-sources.png)
+The tab has the same collapsible sections as a host's: **Files**, **Virtual machines** and **Databases**, then **What each host will back up**. The open section is recorded in the URL (`?tab=sources&section=databases`). **Save changes** at the bottom saves this tab and **Settings** together.
+
+![A databases-only schedule's Sources tab, warning about a host with no database sources](assets/screenshots/schedule-sources.png)
 
 ### Files
 
 | Choice | What each run reads |
 |--------|---------------------|
 | **Each host's files** | Every host's own file set as its **Sources → Files** defines it: paths, excludes, include patterns, file change patterns, and pre/post-backup commands. Turn off **Run each host's backup commands** to skip the hosts' commands for this schedule |
-| **Own files** | The schedule's own file set instead, edited with exactly the same form as a host's. It replaces each host's set as a whole: the paths can be narrower (only `/home`) or wider (paths the host does not list), and none of the host's excludes, patterns or commands apply |
+| **Own files** | The schedule's own file set instead, edited with exactly the same form as a host's. It replaces each host's set as a whole: the paths can be narrower (only `/home`) or wider (paths the host does not list), and none of the host's excludes, patterns or commands apply. Turn on **Also run each host's backup commands** to keep the hosts' commands |
 | **Off** | No files at all, for a schedule that only dumps databases or snapshots virtual machines, so it has to take at least one of them. Canary verification is skipped, since there is no source directory to write the canary file into |
 
-Global excludes apply in every mode unless **Advanced → Ignore global excludes** is on. A new schedule is refused when it could never back anything up: own files with no path, each host's files when any of its hosts lists none, or no files and neither virtual machines nor databases. An edit is held to the same rule; switching a schedule to each host's files checks every host it targets, while moving a schedule that already takes each host's files to another host does not, so you can set up that host's paths afterwards. Until you do, the schedule's page and its **Sources** settings warn **No files will be backed up on N hosts**, naming each host with no paths and linking to its **Sources** tab, the same way they warn about hosts with no virtual machines or database sources.
+Global excludes apply in every mode unless **Advanced → Ignore global excludes** is on. A new schedule is refused when it could never back anything up: own files with no path, each host's files when any of its hosts lists none, or no files and neither virtual machines nor databases. An edit is held to the same rule; switching a schedule to each host's files checks every host it targets, while moving a schedule that already takes each host's files to another host does not, so you can set up that host's paths afterwards. Until you do, the schedule's page and its **Sources** tab warn **No files will be backed up on N hosts**, naming each host with no paths and linking to its **Sources** tab, the same way they warn about hosts with no virtual machines or database sources.
 
 !!! warning "Paths with `/./` lose what comes before it"
     borg stores `/srv/./data` as `data`, not as `srv/data`. A restore to **Original paths** therefore writes to `/data`: restore into the folder `/srv` instead. Comparing such a file with the one on the host now finds it in no source.
+
+With **Own files**, the commands on a host's **Sources → Files** do not run, so a backup that relies on one, such as a database dump, would save an outdated file without failing. When a host has commands the schedule leaves out, the **Sources** settings warn **Backup commands of the host will not run** and name the host. Turn on **Also run each host's backup commands** to run them with the schedule's own, in the order described under [Commands of the host and of the schedule](#commands-of-the-host-and-of-the-schedule). It is off for a new schedule and for every schedule from before the option existed.
 
 With **Own files** on a multi-host schedule, turn on **Different paths per host** to give each host its own paths; the excludes, patterns and commands stay shared.
 
@@ -294,11 +300,11 @@ A failed check ends the run as a **Warning**: its report names the archive and b
 
 ### Virtual machines and databases
 
-**Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in this section, naming the host. A host whose database settings were saved with everything turned off has no databases on purpose and is not named; see [Configure a host](database-dumps.md#configure-a-host).
+**Virtual machines** and **Databases** each take what every host includes under its own Sources tab — see [VM Snapshots](vm-snapshots.md) and [Database Dumps](database-dumps.md). Turn either off to leave it out of this schedule. A host that includes none shows a warning on the schedule page and in its own section of the tab, naming the host. A host whose database settings were saved with everything turned off has no databases on purpose and is not named; see [Configure a host](database-dumps.md#configure-a-host).
 
 ### What each host will back up
 
-The table under the section lists every target host with the paths, commands, virtual machines and database sources a run reads there, worked out from the choices above.
+The table in the tab's last section, and at the end of the wizard's step, lists every target host with the paths, commands, virtual machines and database sources a run reads there, worked out from the choices above.
 
 ### Exclude and include patterns
 
@@ -450,7 +456,7 @@ A manual run also updates **Last run** and **Next run** exactly as a scheduled o
 
 A backup that stops making progress would otherwise hold its repository's lock, and every later run and archive listing of that repository would wait behind it. Three limits in **System → Settings**, two under **Time out after** and one under **Database dumps**, end such a run:
 
-- **Stalled backup** (default one hour): the agent watches the progress `borg create` reports. When borg has read nothing for that long, the agent stops it, borg releases the repository lock, any checkpoint archive is deleted, and the run fails with an error naming the file borg was stuck on, for example *borg create made no progress for 3600 seconds and was stopped; it was stuck reading /srv/mail/public/pickup*. Exclude that file, or raise the limit if the run was only slow.
+- **Stalled backup** (default one hour): the agent watches the progress `borg create` reports. When borg has read nothing for that long, the agent stops it, borg releases the repository lock, any checkpoint archive is deleted (on an [append-only repository](append-only.md) by the server's next maintenance), and the run fails with an error naming the file borg was stuck on, for example *borg create made no progress for 3600 seconds and was stopped; it was stuck reading /srv/mail/public/pickup*. Exclude that file, or raise the limit if the run was only slow.
 - **Stalled dump** (default six hours): while a [database dump](database-dumps.md#long-dumps) runs, borg waits for its data, so **Stalled backup** is paused and starts anew once the dump is over. A dump that sends nothing for this long is stopped, and the run fails with an error naming the dump.
 - **Longest backup** (default 48 hours): the server marks any run still running after that as failed, asks the agent to stop it, and sends a **Backup Failed** notification. This also covers a run whose agent no longer reports anything.
 
@@ -542,7 +548,7 @@ Set the **Remote rate limit** field (in kB/s) when creating or editing a schedul
 
 Hook commands run on the agent around each backup: pre-backup commands before `borg create`, post-backup commands after it. Use them to quiesce a service, produce a dump to back up, or clean that dump up again.
 
-Commands are part of a file set: set them on a host's **Sources → Files** for every schedule that takes the host's files, or in a schedule's own files. The schedule-wide default timeout is under **Advanced**.
+Commands are part of a file set: set them on a host's **Sources → Files** for every schedule that takes the host's files, or in a schedule's own files. A schedule with its own files can [run both](#commands-of-the-host-and-of-the-schedule). The schedule-wide default timeout is under **Advanced**.
 
 ### How a command runs
 
@@ -552,13 +558,27 @@ When you edit a list, each command is one line showing what it does, its length 
 
 A failing pre-backup command aborts the backup, and no post-backup command runs. Post-backup commands run only after `borg create` succeeded or finished with warnings — a failed backup leaves whatever the pre-backup commands produced in place, rather than deleting data that was never uploaded.
 
-The host's commands and a schedule's own are never combined. A schedule set to **Own files** runs only the commands in its own files, and the ones on the host's **Sources → Files** do not run for it, even if the host's were changed more recently.
-
 While a backup runs, the **Backup in progress** card on the agent's Overview and the schedule's Overview shows what its hook commands print as **Script output**, line by line as they print it. Standard error lines are tinted. A pre-backup command that takes a while therefore shows what it is doing, instead of the card sitting at *Waiting for progress...* until `borg create` starts. The card keeps the newest 200 lines, including those printed before you opened the page.
 
 While a [database dump](database-dumps.md#long-dumps) runs, the card names it under **Dumping**, with how long it has been preparing or how much it has sent so far.
 
 When a hook command fails, the run's **View error** detail (see [Schedule Detail Tabs](#schedule-detail-tabs)) includes the command's stdout and stderr alongside its exit code, so you can diagnose the failure without shelling into the agent host. The error also says which command failed, such as *pre-backup command 2 of 3*, and where it is defined: on the host or in the schedule's own files. **Edit command** (**View command** if you are not an admin) opens that place, with its commands unfolded. The error does not repeat the command itself, since a command can contain a password.
+
+### Commands of the host and of the schedule
+
+A schedule set to **Own files** runs only the commands in its own files, and the ones on the host's **Sources → Files** do not run for it, even if the host's were changed more recently. With **Also run each host's backup commands** on, both run:
+
+1. The host's pre-backup commands
+2. The schedule's pre-backup commands
+3. `borg create`
+4. The schedule's post-backup commands
+5. The host's post-backup commands
+
+What the host prepares, such as a mounted share, is therefore there for the schedule's commands and is only undone after them.
+
+A command that the host and the schedule both have in the same list runs once, in the host's place, so you can turn the option on before you remove a copy from the schedule. If the schedule lists it more often than the host, the extra copies run as well. Two commands are the same when their whole text is, apart from spaces and empty lines around it. If the schedule's copy sets its own timeout, that timeout applies, otherwise the host's.
+
+A host whose policy allows only [scripts from `hooks.d`](host-policy.md#hooks-from-hooksd), or no commands at all, checks the commands of both before it runs any.
 
 ### Timeouts
 

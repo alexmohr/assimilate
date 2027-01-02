@@ -1564,6 +1564,7 @@ fn test_schedule_params(name: &str) -> ScheduleParams<'_> {
         lvm_snapshot_percent: 10,
         files_mode: shared::types::ScheduleFilesMode::Host,
         run_host_commands: true,
+        run_host_commands_with_own_files: false,
     }
 }
 
@@ -1728,6 +1729,93 @@ async fn catch_up_still_applies_when_only_the_primary_repository_is_disabled(poo
             .unwrap(),
         vec![offsite.id],
         "and the run writes only the target whose repository is enabled"
+    );
+}
+
+/// Saving a schedule sends its whole host and repository lists, usually
+/// unchanged. That must not drop the catch-ups those hosts are owed.
+#[sqlx::test(migrations = "./migrations")]
+async fn saving_a_schedule_keeps_the_catch_ups_it_owes(pool: PgPool) {
+    let (agent, repo, schedule) = create_test_schedule(&pool).await;
+    mark_schedule_hosts_intermittent(&pool, schedule.id).await;
+    let offsite = create_test_repo_with_host(&pool, "offsite", "offsite.local").await;
+    let other = db::insert_agent(&pool, "other-host", None, "hash", None, None)
+        .await
+        .unwrap();
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true), (offsite.id, true)])
+        .await
+        .unwrap();
+    db::insert_schedule_targets(&pool, schedule.id, &[(other.id, 1)])
+        .await
+        .unwrap();
+    let missed = Timestamp::now().trunc_subsecs(6);
+    for agent_id in [agent.id, other.id] {
+        db::catch_up::mark_catch_up_pending(&pool, schedule.id, agent_id, missed)
+            .await
+            .unwrap();
+    }
+    for repo_id in [repo.id, offsite.id] {
+        db::catch_up::mark_repo_catch_up_pending(&pool, schedule.id, repo_id, missed, None)
+            .await
+            .unwrap();
+    }
+
+    // The same lists in another order, then without the second of each.
+    let mut conn = pool.acquire().await.unwrap();
+    db::replace_schedule_targets_in(&mut conn, schedule.id, &[(other.id, 0), (agent.id, 1)])
+        .await
+        .unwrap();
+    db::replace_schedule_repos(&pool, schedule.id, &[(offsite.id, true), (repo.id, false)])
+        .await
+        .unwrap();
+    let agents = || async {
+        sqlx::query_as::<_, (i64, i32, Option<Timestamp>)>(
+            "SELECT agent_id, execution_order, catch_up_pending_for FROM schedule_targets WHERE \
+             schedule_id = $1 ORDER BY execution_order",
+        )
+        .bind(schedule.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let repos = || async {
+        sqlx::query_as::<_, (i64, i32, bool, Option<Timestamp>)>(
+            "SELECT repo_id, execution_order, required, catch_up_pending_for FROM schedule_repos \
+             WHERE schedule_id = $1 ORDER BY execution_order",
+        )
+        .bind(schedule.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        agents().await,
+        [(other.id, 0, Some(missed)), (agent.id, 1, Some(missed))]
+    );
+    assert_eq!(
+        repos().await,
+        [
+            (offsite.id, 0, true, Some(missed)),
+            (repo.id, 1, false, Some(missed))
+        ]
+    );
+
+    db::replace_schedule_targets_in(&mut conn, schedule.id, &[(agent.id, 0)])
+        .await
+        .unwrap();
+    db::replace_schedule_repos(&pool, schedule.id, &[(repo.id, true)])
+        .await
+        .unwrap();
+    assert_eq!(agents().await, [(agent.id, 0, Some(missed))]);
+    assert_eq!(repos().await, [(repo.id, 0, true, Some(missed))]);
+
+    // One that is taken out and put back starts afresh.
+    db::replace_schedule_targets_in(&mut conn, schedule.id, &[(agent.id, 0), (other.id, 1)])
+        .await
+        .unwrap();
+    assert_eq!(
+        agents().await,
+        [(agent.id, 0, Some(missed)), (other.id, 1, None)]
     );
 }
 
@@ -2928,6 +3016,14 @@ async fn advance_schedule_run_reports_failure_for_an_invalid_cron(pool: PgPool) 
         fetched.next_run_at, schedule.next_run_at,
         "a failed advance must leave next_run_at untouched"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_schedule_that_is_gone_has_no_next_run_to_settle(pool: PgPool) {
+    let settled = db::settle_next_run(&pool, i64::MAX, &TimeZone::UTC, None)
+        .await
+        .unwrap();
+    assert_eq!(settled, None);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -20524,7 +20620,7 @@ mod undo_deletes_queries {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn every_query_reports_a_database_that_is_away(pool: PgPool) {
-        use db::undo_deletes as undo;
+        use db::{undo_deletes as undo, unreported_archives as unreported};
 
         let repo_id = append_only_repo(&pool).await;
         pool.close().await;
@@ -20534,6 +20630,18 @@ mod undo_deletes_queries {
             undo::list_unreported(&pool).await.map(drop),
             undo::list_recent_backups(&pool, repo_id, 3).await.map(drop),
             undo::list_resumable(&pool).await.map(drop),
+            unreported::list_writers(&pool, repo_id).await.map(drop),
+            unreported::accepted_at(&pool, repo_id).await.map(drop),
+            unreported::list_accepted(&pool, repo_id, &[])
+                .await
+                .map(drop),
+            unreported::list_writes(&pool, repo_id, &[]).await.map(drop),
+            unreported::accept(&pool, repo_id, &[], now).await,
+            unreported::record(&pool, repo_id, &[]).await,
+            unreported::retain(&pool, repo_id, &[]).await,
+            unreported::list(&pool, repo_id).await.map(drop),
+            unreported::list_repos(&pool).await.map(drop),
+            unreported::accept_noted(&pool, repo_id, &[]).await,
             undo::get_deleted_data(&pool, repo_id).await.map(drop),
             undo::record_deleted_data(&pool, repo_id, 1, 1).await,
             undo::clear_deleted_data(&pool, repo_id).await,
@@ -20563,7 +20671,10 @@ mod undo_deletes_queries {
 #[cfg(test)]
 mod append_only_queries {
     use server::db::{self, append_only::CheckRecord};
-    use shared::{append_only::MaintenanceOutcome, time::Timestamp};
+    use shared::{
+        append_only::{MaintenanceOutcome, MaintenanceRunKind},
+        time::Timestamp,
+    };
     use sqlx::PgPool;
 
     use super::{create_test_repo, create_test_schedule};
@@ -20936,7 +21047,9 @@ mod append_only_queries {
         db::append_only::ensure_maintenance(&pool, repo.id, None)
             .await
             .unwrap();
-        let run = db::append_only::start_run(&pool, repo.id).await.unwrap();
+        let run = db::append_only::start_run(&pool, repo.id, MaintenanceRunKind::Full)
+            .await
+            .unwrap();
         db::append_only::finish_run(&pool, run, MaintenanceOutcome::Ok, 1, 2, None)
             .await
             .unwrap();
@@ -20962,11 +21075,15 @@ mod append_only_queries {
     #[sqlx::test(migrations = "./migrations")]
     async fn runs_are_listed_newest_first_with_their_outcome(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
-        let ok = db::append_only::start_run(&pool, repo.id).await.unwrap();
+        let ok = db::append_only::start_run(&pool, repo.id, MaintenanceRunKind::Full)
+            .await
+            .unwrap();
         db::append_only::finish_run(&pool, ok, MaintenanceOutcome::Ok, 21, 38_200_000_000, None)
             .await
             .unwrap();
-        let stopped = db::append_only::start_run(&pool, repo.id).await.unwrap();
+        let stopped = db::append_only::start_run(&pool, repo.id, MaintenanceRunKind::Full)
+            .await
+            .unwrap();
         db::append_only::finish_run(
             &pool,
             stopped,
@@ -20999,9 +21116,273 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn deletion_runs_do_not_push_full_runs_out_of_the_history(pool: PgPool) {
+        let repo = create_test_repo(&pool).await;
+        let full = db::append_only::start_run(&pool, repo.id, MaintenanceRunKind::Full)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            db::append_only::start_run(&pool, repo.id, MaintenanceRunKind::Deletion)
+                .await
+                .unwrap();
+        }
+
+        let runs = db::append_only::list_recent_runs(&pool, repo.id, 2)
+            .await
+            .unwrap();
+
+        let kinds: Vec<_> = runs.iter().map(|run| run.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                MaintenanceRunKind::Deletion,
+                MaintenanceRunKind::Deletion,
+                MaintenanceRunKind::Full
+            ]
+        );
+        assert_eq!(runs.last().unwrap().id, full);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_run_of_a_kind_this_version_does_not_know_is_reported(pool: PgPool) {
+        let repo = create_test_repo(&pool).await;
+        for statement in [
+            "ALTER TABLE repo_maintenance_runs DROP CONSTRAINT repo_maintenance_runs_kind_check",
+            "INSERT INTO repo_maintenance_runs (repo_id, kind, outcome) SELECT id, 'odd', 'ok' \
+             FROM repos",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+
+        let message = db::append_only::list_recent_runs(&pool, repo.id, 10)
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(message.contains("unknown kind \"odd\""), "{message}");
+    }
+
+    /// Has deletions on the repository be due as soon as they are queued.
+    async fn delete_without_waiting(pool: &PgPool, repo_id: i64) {
+        db::append_only::ensure_maintenance(pool, repo_id, None)
+            .await
+            .unwrap();
+        db::append_only::set_deletion_delay(pool, repo_id, 0)
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_deletion_waits_as_long_as_the_repository_says(pool: PgPool) {
+        let repo = create_test_repo(&pool).await;
+        let queue = async |name: &str| -> i64 {
+            let due = db::append_only::queue_deletion(&pool, repo.id, name, "admin", false)
+                .await
+                .unwrap();
+            // A few seconds pass between the two clocks being read.
+            let read_before = Timestamp::now()
+                .checked_sub(shared::time::SignedDuration::from_hours(1))
+                .unwrap();
+            due.since(read_before).as_hours() / 24
+        };
+        assert_eq!(queue("default").await, 7);
+        db::append_only::ensure_maintenance(&pool, repo.id, None)
+            .await
+            .unwrap();
+        assert_eq!(queue("also-default").await, 7);
+        db::append_only::set_deletion_delay(&pool, repo.id, 30)
+            .await
+            .unwrap();
+        assert_eq!(queue("longer").await, 30);
+        // Neither a new setting nor asking again moves what was promised.
+        assert_eq!(queue("default").await, 7);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_a_due_deletion_is_handed_to_a_run_and_only_once(pool: PgPool) {
+        use shared::append_only::PendingDeletionState;
+        let repo = create_test_repo(&pool).await;
+        for name in ["later", "now"] {
+            db::append_only::queue_deletion(&pool, repo.id, name, "admin", false)
+                .await
+                .unwrap();
+        }
+        let due_repos = async || {
+            db::append_only::list_repos_with_due_deletions(&pool)
+                .await
+                .unwrap()
+        };
+        let claim = async || {
+            db::append_only::claim_due_deletions(&pool, repo.id)
+                .await
+                .unwrap()
+        };
+        assert_eq!(due_repos().await, Vec::<i64>::new());
+        assert_eq!(claim().await, 0);
+
+        assert!(
+            db::append_only::end_deletion_delay(&pool, repo.id, "now")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !db::append_only::end_deletion_delay(&pool, repo.id, "unknown")
+                .await
+                .unwrap()
+        );
+        assert_eq!(due_repos().await, [repo.id]);
+        assert_eq!(claim().await, 1);
+        assert_eq!(due_repos().await, Vec::<i64>::new(), "a run has it");
+        assert_eq!(claim().await, 0);
+        assert_eq!(db::append_only::unclaim_deletions(&pool).await.unwrap(), 1);
+        assert_eq!(due_repos().await, [repo.id]);
+
+        let states = async || -> Vec<PendingDeletionState> {
+            db::append_only::list_pending_deletions(&pool, repo.id)
+                .await
+                .unwrap()
+                .iter()
+                .map(|pending| pending.state(Timestamp::now()))
+                .collect()
+        };
+        assert_eq!(
+            states().await,
+            [
+                PendingDeletionState::Scheduled,
+                PendingDeletionState::Deleting
+            ]
+        );
+        db::append_only::leave_deletions_waiting(&pool, repo.id, None, "why")
+            .await
+            .unwrap();
+        assert_eq!(
+            states().await,
+            [
+                PendingDeletionState::Scheduled,
+                PendingDeletionState::LeftWaiting
+            ]
+        );
+        assert_eq!(
+            due_repos().await,
+            Vec::<i64>::new(),
+            "it waits for the next run"
+        );
+
+        // Only one whose waiting time is not over can be kept without asking
+        // whether a run has it.
+        for (name, kept) in [("now", false), ("later", true), ("later", false)] {
+            assert_eq!(
+                db::append_only::cancel_scheduled_deletion(&pool, repo.id, name)
+                    .await
+                    .unwrap(),
+                kept,
+                "{name}"
+            );
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_deletion_waits_for_a_reason_until_it_is_asked_for_or_tried_again(pool: PgPool) {
+        let repo = create_test_repo(&pool).await;
+        let reasons = async || -> Vec<Option<String>> {
+            db::append_only::list_pending_deletions(&pool, repo.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|pending| pending.waiting_reason)
+                .collect()
+        };
+        delete_without_waiting(&pool, repo.id).await;
+        for name in ["a", "b"] {
+            db::append_only::queue_deletion(&pool, repo.id, name, "admin", false)
+                .await
+                .unwrap();
+        }
+        assert_eq!(reasons().await, [None, None]);
+
+        db::append_only::leave_deletion_waiting(&pool, repo.id, "a", "own")
+            .await
+            .unwrap();
+        // Only what is still being carried out gets the general reason.
+        let left = db::append_only::leave_deletions_waiting(&pool, repo.id, None, "all")
+            .await
+            .unwrap();
+        assert_eq!(left, 1);
+        assert_eq!(
+            reasons().await,
+            [Some("own".to_owned()), Some("all".to_owned())]
+        );
+
+        db::append_only::queue_deletion(&pool, repo.id, "a", "other", false)
+            .await
+            .unwrap();
+        assert_eq!(reasons().await, [None, Some("all".to_owned())]);
+        let started = db::append_only::start_deletions(&pool, repo.id)
+            .await
+            .unwrap();
+        assert_eq!(reasons().await, [None, None]);
+
+        // One that is due after the run began is not that run's to account for.
+        db::append_only::queue_deletion(&pool, repo.id, "c", "admin", false)
+            .await
+            .unwrap();
+        db::append_only::leave_deletions_waiting(&pool, repo.id, Some(started), "run")
+            .await
+            .unwrap();
+        assert_eq!(
+            reasons().await,
+            [Some("run".to_owned()), Some("run".to_owned()), None]
+        );
+        let first = db::append_only::list_pending_deletions(&pool, repo.id)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(first.requested_by.as_deref(), Some("admin"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn queries_about_deletions_report_a_database_that_is_gone(pool: PgPool) {
+        pool.close().await;
+        let failed = [
+            db::append_only::start_run(&pool, 1, MaintenanceRunKind::Deletion)
+                .await
+                .is_err(),
+            db::append_only::list_recent_runs(&pool, 1, 1)
+                .await
+                .is_err(),
+            db::append_only::start_deletions(&pool, 1).await.is_err(),
+            db::append_only::leave_deletion_waiting(&pool, 1, "a", "why")
+                .await
+                .is_err(),
+            db::append_only::leave_deletions_waiting(&pool, 1, None, "why")
+                .await
+                .is_err(),
+            db::append_only::stop_maintenance(&pool, 1).await.is_err(),
+            db::append_only::set_deletion_delay(&pool, 1, 1)
+                .await
+                .is_err(),
+            db::append_only::end_deletion_delay(&pool, 1, "a")
+                .await
+                .is_err(),
+            db::append_only::claim_due_deletions(&pool, 1)
+                .await
+                .is_err(),
+            db::append_only::cancel_scheduled_deletion(&pool, 1, "a")
+                .await
+                .is_err(),
+            db::append_only::list_due_deletions(&pool, 1).await.is_err(),
+        ];
+        assert_eq!(failed, [true; 11]);
+        // Startup goes on without it.
+        server::maintenance::deletion::release_interrupted(&pool).await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn a_run_that_never_finished_reads_as_failed(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
-        db::append_only::start_run(&pool, repo.id).await.unwrap();
+        db::append_only::start_run(&pool, repo.id, MaintenanceRunKind::Full)
+            .await
+            .unwrap();
         let runs = db::append_only::list_recent_runs(&pool, repo.id, 10)
             .await
             .unwrap();
@@ -21285,7 +21666,9 @@ mod append_only_queries {
         db::append_only::mark_vanished(&pool, repo.id, &["y".to_owned()])
             .await
             .unwrap();
-        let run = db::append_only::start_run(&pool, repo.id).await.unwrap();
+        let run = db::append_only::start_run(&pool, repo.id, MaintenanceRunKind::Full)
+            .await
+            .unwrap();
         db::append_only::finish_run(&pool, run, MaintenanceOutcome::Ok, 0, 0, None)
             .await
             .unwrap();
@@ -21349,9 +21732,16 @@ mod append_only_queries {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn reconciling_leaves_out_an_archive_whose_deletion_is_queued(pool: PgPool) {
+    async fn reconciling_leaves_out_an_archive_whose_deletion_is_due(pool: PgPool) {
         let repo = create_test_repo(&pool).await;
-        db::append_only::queue_deletion(&pool, repo.id, "deleted", "admin", false)
+        for name in ["deleted", "gone"] {
+            db::append_only::queue_deletion(&pool, repo.id, name, "admin", false)
+                .await
+                .unwrap();
+        }
+        // The waiting time of the other one is not over, so nobody here can
+        // have deleted it.
+        db::append_only::end_deletion_delay(&pool, repo.id, "deleted")
             .await
             .unwrap();
 
@@ -21377,6 +21767,7 @@ mod append_only_queries {
     async fn reconciling_marks_a_replaced_archive_even_if_its_deletion_is_queued(pool: PgPool) {
         use server::maintenance::listing::{Disappearance, Disappeared};
         let repo = create_test_repo(&pool).await;
+        delete_without_waiting(&pool, repo.id).await;
         for name in ["deleted", "swapped"] {
             db::append_only::queue_deletion(&pool, repo.id, name, "admin", false)
                 .await
@@ -21512,6 +21903,8 @@ async fn the_files_mode_migration_keeps_every_backup_reading_the_same_files(pool
     // carries the host excludes, patterns and commands it used to inherit.
     let paths = by_name("fm-paths");
     assert_eq!(paths.files_mode, ScheduleFilesMode::Own);
+    // An upgrade starts no command of the host on a schedule with its own files.
+    assert!(!paths.run_host_commands_with_own_files);
     assert_eq!(
         db::list_backup_sources_for_schedule(&pool, paths.id)
             .await
@@ -21659,6 +22052,65 @@ async fn dropping_the_host_switches_keeps_a_switched_off_host_backing_up_nothing
     assert_eq!(vms.selection, shared::vm::VmSelectionMode::All);
     let dumps = db::databases::load_config(&pool, on.id).await.unwrap();
     assert_eq!(dumps.selection, DatabaseSelectionMode::All);
+}
+
+/// Upgrading must not leave anybody without the alert about deleted archives:
+/// channels told about failed backups or checks are told about it, as on or off
+/// as they were, and only those channels are.
+#[sqlx::test(migrations = false)]
+async fn upgrading_subscribes_failure_channels_to_requested_deletions(pool: PgPool) {
+    use sqlx::migrate::Migrate;
+
+    const DELETION_MIGRATION: i64 = 20_261_226_173_000;
+    let migrator = sqlx::migrate!("./migrations");
+    let mut conn = pool.acquire().await.unwrap();
+    conn.ensure_migrations_table(MIGRATIONS_TABLE)
+        .await
+        .unwrap();
+    for migration in migrator
+        .iter()
+        .filter(|m| m.version < DELETION_MIGRATION && m.migration_type.is_up_migration())
+    {
+        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO notification_channels (name, channel_type, config) SELECT name, 'webhook', \
+         '{}' FROM unnest(ARRAY['both', 'off', 'success']) AS name",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO notification_rules (channel_id, event_type, enabled) SELECT channel.id, \
+         rule.event, rule.enabled FROM (VALUES ('both', 'backup_failed', TRUE), ('both', \
+         'check_failed', FALSE), ('off', 'check_failed', FALSE), ('success', 'backup_success', \
+         TRUE)) AS rule (channel, event, enabled) JOIN notification_channels channel ON \
+         channel.name = rule.channel",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+
+    for migration in migrator
+        .iter()
+        .filter(|m| m.version >= DELETION_MIGRATION && m.migration_type.is_up_migration())
+    {
+        conn.apply(MIGRATIONS_TABLE, migration).await.unwrap();
+    }
+    drop(conn);
+
+    let rules: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT channel.name, rule.enabled FROM notification_rules rule JOIN \
+         notification_channels channel ON channel.id = rule.channel_id WHERE rule.event_type = \
+         'archive_deletion_requested' ORDER BY channel.name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rules,
+        [("both".to_owned(), true), ("off".to_owned(), false)]
+    );
 }
 
 /// `raw_sql` runs over Postgres's simple query protocol, which sends every value in its text

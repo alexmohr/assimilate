@@ -248,7 +248,11 @@ async fn handle_agent_message_impl(
                 .await;
         }
         AgentToServer::BackupRejected { repo_id, reason } => {
-            handle_backup_rejected(hostname, agent_id, state, repo_id, &reason).await;
+            if completions.admit(CompletionKind::Rejection, agent_id, hostname)
+                == Admission::Admitted
+            {
+                handle_backup_rejected(hostname, agent_id, state, repo_id, &reason).await;
+            }
         }
         AgentToServer::CheckCompleted {
             repo_id,
@@ -571,7 +575,11 @@ async fn handle_agent_message_impl(
             .await;
         }
         AgentToServer::BackupCancelled { repo_id } => {
-            handle_backup_cancelled(hostname, agent_id, state, repo_id).await;
+            if completions.admit(CompletionKind::Cancellation, agent_id, hostname)
+                == Admission::Admitted
+            {
+                handle_backup_cancelled(hostname, agent_id, state, repo_id).await;
+            }
         }
         AgentToServer::BackupNotRunning { repo_id } => {
             handle_backup_not_running(hostname, agent_id, state, repo_id).await;
@@ -4415,6 +4423,38 @@ exit 0
             reports.first().unwrap().status,
             shared::types::ReportStatus::Pending
         );
+    }
+
+    /// Rejections and cancellations are published to every waiter, so an agent
+    /// that repeats them is throttled the same way.
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rejections_and_cancellations_draw_on_a_sessions_budget(pool: PgPool) {
+        let (agent, repo, _schedule) = create_agent_repo_schedule(&pool).await;
+        let state = build_test_state(pool);
+        let messages = [
+            wire(&AgentToServer::BackupRejected {
+                repo_id: RepoId(repo.id),
+                reason: "busy".to_owned(),
+            }),
+            wire(&AgentToServer::BackupCancelled {
+                repo_id: RepoId(repo.id),
+            }),
+        ];
+        for message in &messages {
+            let mut outcomes = state.completion_bus.subscribe();
+            let mut completions = CompletionBudget::new();
+            handle_session_message(message, &agent.hostname, agent.id, &state, &mut completions)
+                .await;
+            assert!(outcomes.try_recv().is_ok(), "within budget: {message}");
+
+            for _ in 1..super::completion_budget::COMPLETION_BURST {
+                completions.admit(CompletionKind::Backup, agent.id, &agent.hostname);
+            }
+            handle_session_message(message, &agent.hostname, agent.id, &state, &mut completions)
+                .await;
+            assert!(outcomes.try_recv().is_err(), "past the budget: {message}");
+        }
     }
 
     /// The free text of a backup's start, log and result, and of a check

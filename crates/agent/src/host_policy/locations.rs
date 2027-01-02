@@ -6,11 +6,16 @@
 //! screened as it arrives, so nothing the agent runs later can reach a
 //! repository or a folder the host refuses; the refusals are kept, so a
 //! request naming a refused repository or schedule is answered with why.
+//!
+//! A schedule's patterns are screened too: one with a line break in it would
+//! be several lines of borg's pattern file, which can name further folders.
 
 use std::collections::HashMap;
 
 use shared::{
+    borg::env::check_patterns,
     host_policy::{LocationRefusal, RepoLocation},
+    repo_address,
     types::{AgentConfig, RepoConfig, RepoId, ScheduleConfig},
 };
 use tracing::warn;
@@ -72,14 +77,19 @@ impl HostLimits {
     /// Whether the host lets the agent reach the repository at `location`,
     /// with the host key it pins there, if it pins one.
     ///
+    /// The server checks the address too, but the agent does not rely on it:
+    /// borg hands `user@host` to `ssh`, and one starting with `-` would be an
+    /// option that runs a command.
+    ///
     /// # Errors
     ///
-    /// Returns the refusal when the policy does not list the repository's
-    /// destination.
+    /// Returns the refusal when the user, host or path is not one, or the
+    /// policy does not list the repository's destination.
     pub fn check_destination(
         &self,
         location: RepoLocation<'_>,
     ) -> Result<Option<String>, LocationRefusal> {
+        repo_address::RepoLocation::parse(location.user, location.host, location.path)?;
         Ok(self
             .policy
             .destination_for(location)?
@@ -101,11 +111,17 @@ impl HostLimits {
         schedule: &ScheduleConfig,
         refusals: &mut Refusals,
     ) -> bool {
-        let Some(refusal) = schedule
+        let outside = schedule
             .backup_sources
             .iter()
             .find_map(|source| self.policy.check_source(source).err())
-        else {
+            .map(|refusal| refusal.to_string());
+        let Some(refusal) = outside.or_else(|| {
+            check_patterns(&schedule.include_patterns)
+                .and_then(|()| check_patterns(&schedule.exclude_patterns))
+                .err()
+                .map(|e| format!("this host refuses the schedule: {e}"))
+        }) else {
             return true;
         };
         warn!(
@@ -114,7 +130,7 @@ impl HostLimits {
             %refusal,
             "the host's policy refuses a schedule"
         );
-        refusals.schedules.insert(schedule.id, refusal.to_string());
+        refusals.schedules.insert(schedule.id, refusal);
         false
     }
 }
@@ -232,6 +248,33 @@ mod tests {
     }
 
     #[test]
+    fn an_address_ssh_could_read_as_an_option_is_refused_without_any_policy() {
+        let option = "-oProxyCommand=touch${IFS}/tmp/pwned";
+        let mut as_user = repo(1, "nas.lan", vec![schedule(5, &["/etc"])]);
+        as_user.ssh_user = option.to_owned();
+        let as_host = repo(2, option, Vec::new());
+        let mut in_path = repo(3, "nas.lan", Vec::new());
+        in_path.repo_path = "/srv/borg\n/other".to_owned();
+        let mut screened = config(vec![
+            as_user,
+            as_host,
+            in_path,
+            repo(4, "nas.lan", Vec::new()),
+        ]);
+
+        let refusals = HostLimits::default().screen(&mut screened);
+
+        assert_eq!(screened.repos.len(), 1);
+        assert_eq!(first(&screened).repo_id, RepoId(4));
+        let refusal = refusals.run(RepoId(1), Some(5)).unwrap();
+        assert!(refusal.contains("ssh_user may only contain"), "{refusal}");
+        let refusal = refusals.repo(RepoId(2)).unwrap();
+        assert!(refusal.contains("ssh_host must be"), "{refusal}");
+        let refusal = refusals.repo(RepoId(3)).unwrap();
+        assert!(refusal.contains("repo_path must not"), "{refusal}");
+    }
+
+    #[test]
     fn a_destination_without_a_key_keeps_the_servers() {
         let limits = limits(HostPolicy {
             destinations: Some(vec![Destination {
@@ -280,5 +323,39 @@ mod tests {
         assert_eq!(refusals.run(RepoId(1), None), None);
         let refusal = refusals.run(RepoId(1), Some(6)).unwrap();
         assert!(refusal.contains("/root is not"), "{refusal}");
+    }
+
+    /// Such a pattern would reach borg as lines of their own, one of which
+    /// can name a folder the policy does not allow.
+    #[test]
+    fn a_schedule_with_a_pattern_of_several_lines_is_taken_out() {
+        let injected = || vec!["x\nR /etc\nR /root".to_owned()];
+        let mut screened = config(vec![repo(
+            1,
+            "nas.lan",
+            vec![
+                ScheduleConfig {
+                    include_patterns: vec!["/srv/keep".to_owned()],
+                    ..schedule(5, &["/srv"])
+                },
+                ScheduleConfig {
+                    include_patterns: injected(),
+                    ..schedule(6, &["/srv"])
+                },
+                ScheduleConfig {
+                    exclude_patterns: injected(),
+                    ..schedule(7, &["/srv"])
+                },
+            ],
+        )]);
+
+        let refusals = HostLimits::default().screen(&mut screened);
+
+        let kept: Vec<i64> = first(&screened).schedules.iter().map(|s| s.id).collect();
+        assert_eq!(kept, [5]);
+        for id in [6, 7] {
+            let refusal = refusals.run(RepoId(1), Some(id)).unwrap();
+            assert!(refusal.contains("holds a line break"), "{refusal}");
+        }
     }
 }

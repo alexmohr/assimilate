@@ -1,5 +1,5 @@
 {
   "test": "browser logs",
   "pages": ["frontend/src/views/ActivityLogView.vue"],
-  "fingerprint": "51bb11769dee3e2ffd5d1226a4e78a4ae7e83b6b273202334d7d3030262ad56f"
+  "fingerprint": "bf889b12f9d4cdcd39750059319758797b607e9670b2b165b4b56a3e888ce493"
 }

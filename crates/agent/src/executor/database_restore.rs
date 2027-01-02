@@ -23,14 +23,14 @@ use serde::Deserialize;
 use shared::{
     borg::{Borg1Feature, GracefulChild},
     database::{
-        DatabaseRestore, DatabaseRestoreTarget, DatabaseRuntime, DatabaseRuntimes,
-        DatabaseSourceId, MAX_DATABASE_NAME_BYTES, is_valid_new_database_name,
+        DatabaseEngine, DatabaseRestore, DatabaseRestoreTarget, DatabaseRuntime, DatabaseRuntimes,
+        DatabaseSourceId, DumpFormat, MAX_DATABASE_NAME_BYTES, is_valid_new_database_name,
     },
     protocol::AgentToServer,
     types::RepoId,
 };
 use tokio::{
-    io::{AsyncRead, ReadBuf},
+    io::{AsyncBufReadExt as _, AsyncRead, BufReader, ReadBuf},
     process::ChildStdout,
     sync::{mpsc, oneshot},
 };
@@ -43,7 +43,11 @@ use super::{
 use crate::{
     backup::{BackupTarget, is_damage},
     borg::{Borg, StreamingBorg},
-    database::{RestoreError, RuntimeClients, SourceCandidate, find_all, read_tail, restore_dump},
+    database::{
+        RestoreError, RuntimeClients, SourceCandidate, find_all, is_database_file, read_tail,
+        restore_dump,
+    },
+    host_policy::{DatabaseRules, PolicyRefusal},
 };
 
 /// What a queued database restore runs with.
@@ -55,6 +59,8 @@ pub(super) struct DatabaseRestoreTaskParams {
     /// Where the host searches for databases, from its current settings.
     pub(super) runtimes: DatabaseRuntimes,
     pub(super) request_id: String,
+    /// What the host lets the server have done to its databases.
+    pub(super) rules: DatabaseRules,
 }
 
 impl Executor {
@@ -72,7 +78,7 @@ impl Executor {
             restore,
         } = request;
         if !self.limits.policy.database_dumps {
-            let reason = crate::host_policy::PolicyRefusal::DatabaseDumpsOff.to_string();
+            let reason = PolicyRefusal::DatabaseDumpsOff.to_string();
             warn!(repo_id = ?repo_id, "refusing a database restore: {reason}");
             send_operation_failed(outbound_tx, request_id, reason).await;
             return;
@@ -94,6 +100,7 @@ impl Executor {
             return;
         };
         let config = Arc::clone(&self.current_config);
+        let rules = self.limits.databases.clone();
         let repo_key = RepoOperationKey::from_backup_target(&target);
         let ctx = self.owned_task_context(hostname, outbound_tx);
 
@@ -120,6 +127,7 @@ impl Executor {
                     restore,
                     runtimes,
                     request_id,
+                    rules,
                 },
                 ctx.borrowed(),
                 &ctx.borg,
@@ -130,9 +138,42 @@ impl Executor {
     }
 }
 
-/// Why `restore` is refused before anything runs, if it is. The server
-/// validates the name too; this is the agent's own check.
+/// Why `restore` is refused before anything runs, if it is. The database it
+/// came from is named by the archive, which is not trusted: another host that
+/// backs up to the repository may have written it. The server validates the
+/// names too; this is the agent's own check.
 fn rejection(restore: &DatabaseRestore) -> Option<String> {
+    let database = &restore.database;
+    if database.chars().any(char::is_control) {
+        return Some(format!(
+            "cannot restore the database {database:?}: its name holds control characters"
+        ));
+    }
+    match restore.format {
+        DumpFormat::SqliteSql if !is_database_file(database) => {
+            return Some(format!(
+                "cannot restore the SQLite database {database:?}: it is not the absolute path of \
+                 a file"
+            ));
+        }
+        // The clients read such a name as where to connect to.
+        DumpFormat::PgCustom
+            if database.contains('=')
+                || database.starts_with("postgres://")
+                || database.starts_with("postgresql://") =>
+        {
+            return Some(format!(
+                "cannot restore the database {database:?}: PostgreSQL's programs read its name as \
+                 connection settings"
+            ));
+        }
+        DumpFormat::SqliteSql
+        | DumpFormat::PgCustom
+        | DumpFormat::MysqlSql
+        | DumpFormat::MongoArchive
+        | DumpFormat::RedisRdb
+        | DumpFormat::InfluxBackup => {}
+    }
     match &restore.target {
         DatabaseRestoreTarget::NewDatabase { name } if !is_valid_new_database_name(name) => {
             Some(format!(
@@ -160,6 +201,7 @@ pub(super) async fn run_database_restore_task(
         restore,
         runtimes,
         request_id,
+        rules,
     } = params;
     let FreeTaskContext {
         hostname,
@@ -167,7 +209,7 @@ pub(super) async fn run_database_restore_task(
         outbound_tx,
     } = ctx;
 
-    let (clients, source) = match locate(&runtimes, &restore.source).await {
+    let (clients, source) = match place(&rules, &runtimes, &restore).await {
         Ok(found) => found,
         Err(reason) => {
             warn!(repo_id = ?repo_id, "cannot restore a database: {reason}");
@@ -216,7 +258,7 @@ pub(super) async fn run_database_restore_task(
     let (exit_tx, exit_rx) = oneshot::channel();
     let mut dump = DumpStream::new(stdout, child, exit_tx);
     let restoring = async {
-        let restored = restore_dump(&clients, &source, &restore, &mut dump).await;
+        let restored = restore_checked(&rules, (&clients, &source), &restore, &mut dump).await;
         // Stops borg when the restore ended before reading all of it.
         drop(dump);
         restored
@@ -260,6 +302,23 @@ pub(super) async fn run_database_restore_task(
         info!(repo_id = ?repo_id, database, "database restored");
     }
     send_outbound(outbound_tx, restore_completed(request_id, error)).await;
+}
+
+/// Restores `dump`. Before it overwrites the original, `rules` are asked again
+/// once the dump is there: borg may have taken long to get to it, and the file
+/// may have been replaced with a link. A new database is a file of its own.
+async fn restore_checked(
+    rules: &DatabaseRules,
+    (clients, source): (&RuntimeClients, &SourceCandidate),
+    restore: &DatabaseRestore,
+    dump: &mut DumpStream,
+) -> Result<(), RestoreError> {
+    let mut dump = BufReader::new(dump);
+    if restore.target == DatabaseRestoreTarget::Original {
+        dump.fill_buf().await.map_err(RestoreError::ReadDump)?;
+        rules.check_restore(restore).await?;
+    }
+    restore_dump(clients, source, restore, &mut dump).await
 }
 
 /// The answer to a restore that ran, and failed if there is an `error`.
@@ -332,6 +391,32 @@ pub(super) fn extract_dump_args(archive_name: &str, archive_path: &str) -> Vec<S
 /// Whether borg's exit code means the extract worked; 1 is a warning.
 const fn extract_succeeded(code: i32) -> bool {
     matches!(code, 0 | 1)
+}
+
+/// Where `restore`'s source runs now, and a client for its runtime, when the
+/// host lets the server restore there.
+async fn place(
+    rules: &DatabaseRules,
+    runtimes: &DatabaseRuntimes,
+    restore: &DatabaseRestore,
+) -> Result<(RuntimeClients, SourceCandidate), String> {
+    let refused = |refusal: PolicyRefusal| refusal.to_string();
+    rules.check_runtimes(runtimes).await.map_err(refused)?;
+    let (clients, source) = locate(runtimes, &restore.source).await?;
+    let files = source.databases.as_deref().unwrap_or_default();
+    // A file is written wherever it is named, so it has to be one the source
+    // names itself, not only the archive.
+    if source.engine == DatabaseEngine::Sqlite && !files.contains(&restore.database) {
+        return Err(format!(
+            "cannot restore into {}: {} does not list it among its SQLite databases; add it there \
+             first",
+            restore.database, restore.source
+        ));
+    }
+    // Only now: it opens the file, and what it answers would tell about any
+    // other file of the host.
+    rules.check_restore(restore).await.map_err(refused)?;
+    Ok((clients, source))
 }
 
 /// Where `source` runs now, and a client for its runtime. Only the source's

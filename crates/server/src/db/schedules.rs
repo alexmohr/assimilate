@@ -31,8 +31,9 @@ macro_rules! query_schedule_rows {
                    cron_expression, enabled, canary_enabled, vm_snapshot_enabled, \
                    database_backup_enabled, fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
                    lvm_snapshot_percent, files_mode AS \"files_mode: ScheduleFilesMode\", \
-                   run_host_commands, last_run_at, next_run_at, exclude_patterns_raw, \
-                   include_patterns_raw, file_change_patterns_raw, ignore_global_excludes, \
+                   run_host_commands, run_host_commands_with_own_files, last_run_at, \
+                   next_run_at, exclude_patterns_raw, include_patterns_raw, \
+                   file_change_patterns_raw, ignore_global_excludes, \
                    keep_hourly, keep_daily, keep_weekly, keep_monthly, keep_yearly, \
                    compact_enabled, rate_limit_kbps, pre_backup_commands AS \
                    \"pre_backup_commands: HookCommands\", post_backup_commands AS \
@@ -93,6 +94,7 @@ macro_rules! write_schedule_row {
             $p.files_mode.to_string(),
             $p.run_host_commands,
             $p.restore_test_interval_days,
+            $p.run_host_commands_with_own_files,
         )
     };
 }
@@ -109,8 +111,9 @@ macro_rules! query_aliased_schedule_rows {
              s.cron_expression, s.enabled, s.canary_enabled, s.vm_snapshot_enabled, \
              s.database_backup_enabled, s.fs_snapshot AS \"fs_snapshot: FsSnapshotMode\", \
              s.lvm_snapshot_percent, s.files_mode AS \"files_mode: ScheduleFilesMode\", \
-             s.run_host_commands, s.last_run_at, s.next_run_at, s.exclude_patterns_raw, \
-             s.include_patterns_raw, s.file_change_patterns_raw, s.ignore_global_excludes, \
+             s.run_host_commands, s.run_host_commands_with_own_files, s.last_run_at, \
+             s.next_run_at, s.exclude_patterns_raw, s.include_patterns_raw, \
+             s.file_change_patterns_raw, s.ignore_global_excludes, \
              s.keep_hourly, s.keep_daily, s.keep_weekly, s.keep_monthly, s.keep_yearly, \
              s.compact_enabled, s.rate_limit_kbps, s.pre_backup_commands AS \
              \"pre_backup_commands: HookCommands\", s.post_backup_commands AS \
@@ -203,6 +206,8 @@ pub struct ScheduleRow {
     pub files_mode: ScheduleFilesMode,
     /// Whether a schedule taking each host's files runs the hosts' commands.
     pub run_host_commands: bool,
+    /// Whether a schedule with its own files also runs the hosts' commands.
+    pub run_host_commands_with_own_files: bool,
     /// When the schedule last ran.
     pub last_run_at: Option<Timestamp>,
     /// When the schedule is next due.
@@ -360,9 +365,13 @@ pub async fn replace_schedule_repos_in(
         .await
         .map_err(ApiError::Database)?;
 
+    // The rows that stay are updated in place: each also remembers the
+    // catch-up its repository is owed, which saving a schedule must not drop.
+    let repo_ids: Vec<i64> = targets.iter().map(|(repo_id, _)| *repo_id).collect();
     sqlx::query!(
-        "DELETE FROM schedule_repos WHERE schedule_id = $1",
-        schedule_id
+        "DELETE FROM schedule_repos WHERE schedule_id = $1 AND repo_id <> ALL($2)",
+        schedule_id,
+        &repo_ids,
     )
     .execute(&mut *tx)
     .await
@@ -372,7 +381,8 @@ pub async fn replace_schedule_repos_in(
         let execution_order = i32::try_from(order).unwrap_or(i32::MAX);
         sqlx::query!(
             "INSERT INTO schedule_repos (schedule_id, repo_id, execution_order, required) VALUES \
-             ($1, $2, $3, $4)",
+             ($1, $2, $3, $4) ON CONFLICT (schedule_id, repo_id) DO UPDATE SET execution_order = \
+             EXCLUDED.execution_order, required = EXCLUDED.required",
             schedule_id,
             *repo_id,
             execution_order,
@@ -533,6 +543,8 @@ pub struct ScheduleParams<'a> {
     pub files_mode: ScheduleFilesMode,
     /// Whether a schedule taking each host's files runs the hosts' commands.
     pub run_host_commands: bool,
+    /// Whether a schedule with its own files also runs the hosts' commands.
+    pub run_host_commands_with_own_files: bool,
     /// Raw exclude pattern text.
     pub exclude_patterns_raw: &'a str,
     /// Raw include pattern text, rescuing paths from a broader exclude.
@@ -599,6 +611,7 @@ impl<'a> ScheduleParams<'a> {
             lvm_snapshot_percent: i16::from(shared::snapshot::DEFAULT_LVM_SNAPSHOT_PERCENT),
             files_mode: ScheduleFilesMode::Host,
             run_host_commands: true,
+            run_host_commands_with_own_files: false,
             exclude_patterns_raw: "",
             include_patterns_raw: "",
             file_change_patterns_raw: "",
@@ -661,9 +674,9 @@ pub async fn insert_schedule_in(
          owner_id, hook_timeout_seconds, missed_backup_threshold, vm_snapshot_enabled, \
          catch_up_min_lead_minutes, wake_override, include_patterns_raw, database_backup_enabled, \
          fs_snapshot, lvm_snapshot_percent, files_mode, run_host_commands, \
-         restore_test_interval_days) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, \
-         $13, $14, $15, $16, $17, $18, 'sequential', $19, $20, $21, $22, $23, $24, $25, $26, $27, \
-         $28, $29, $30, $31, $32) RETURNING ",
+         restore_test_interval_days, run_host_commands_with_own_files) VALUES ($1, $2, $3, $4, \
+         $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'sequential', $19, $20, \
+         $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33) RETURNING ",
         params,
         [repo_id, params.name, params.schedule_type.to_string(),],
         [owner_id,],
@@ -726,7 +739,8 @@ pub async fn update_schedule(
          enabled IS DISTINCT FROM $4 THEN true ELSE failure_streak_pure_connectivity END, \
          include_patterns_raw = $24, database_backup_enabled = $25, fs_snapshot = $26, \
          lvm_snapshot_percent = $27, files_mode = $28, run_host_commands = $29, \
-         restore_test_interval_days = $30 WHERE id = $1 RETURNING ",
+         restore_test_interval_days = $30, run_host_commands_with_own_files = $31 WHERE id = $1 \
+         RETURNING ",
         params,
         [id, params.name,],
         [],
@@ -1035,6 +1049,42 @@ async fn try_advance_schedule_run(
         .map_err(ApiError::Internal)?;
     mark_schedule_triggered(&mut *tx, schedule_id, now, next).await?;
     tx.commit().await.map_err(ApiError::Database)
+}
+
+/// Moves `schedule_id`'s `next_run_at` past now for a run that
+/// [`advance_schedule_run`] could not, or did not, settle: left as it is, the
+/// schedule would stay due and start again on every tick. `last_run_at` is
+/// set when the run did reach a host.
+///
+/// A cron expression without a next run leaves the schedule without one, so
+/// it stops until an admin corrects it. Returns why then.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn settle_next_run(
+    pool: &PgPool,
+    schedule_id: i64,
+    tz: &jiff::tz::TimeZone,
+    last_run_at: Option<Timestamp>,
+) -> Result<Option<String>, ApiError> {
+    let mut tx = pool.begin().await.map_err(ApiError::Database)?;
+    let Some(cron) = lock_schedule_cron(&mut tx, schedule_id).await? else {
+        return Ok(None);
+    };
+    let next = shared::schedule::calculate_next_run(&cron, Timestamp::now(), tz);
+    sqlx::query!(
+        "UPDATE schedules SET next_run_at = $2, last_run_at = COALESCE($3, last_run_at) WHERE id \
+         = $1",
+        schedule_id,
+        next.as_ref().ok().copied() as Option<Timestamp>,
+        last_run_at as Option<Timestamp>,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    tx.commit().await.map_err(ApiError::Database)?;
+    Ok(next.err())
 }
 
 /// Resets a schedule's consecutive-failure count - once a tick completes having
@@ -1614,6 +1664,42 @@ pub async fn insert_schedule_targets_in(
         .await
         .map_err(ApiError::Database)?;
     }
+    Ok(())
+}
+
+/// Makes `targets` the agents `schedule_id` runs on, in the transaction `conn`
+/// is in. The rows of agents that stay are updated in place, since each also
+/// remembers the catch-up its agent is owed.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Database`] if the database query fails.
+pub async fn replace_schedule_targets_in(
+    conn: &mut sqlx::PgConnection,
+    schedule_id: i64,
+    targets: &[(i64, i32)],
+) -> Result<(), ApiError> {
+    let (agent_ids, orders): (Vec<i64>, Vec<i32>) = targets.iter().copied().unzip();
+    sqlx::query!(
+        "DELETE FROM schedule_targets WHERE schedule_id = $1 AND agent_id <> ALL($2)",
+        schedule_id,
+        &agent_ids,
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(ApiError::Database)?;
+    sqlx::query!(
+        "INSERT INTO schedule_targets (schedule_id, agent_id, execution_order) SELECT $1, \
+         t.agent_id, t.execution_order FROM UNNEST($2::BIGINT[], $3::INT[]) AS t(agent_id, \
+         execution_order) ON CONFLICT (schedule_id, agent_id) DO UPDATE SET execution_order = \
+         EXCLUDED.execution_order",
+        schedule_id,
+        &agent_ids,
+        &orders,
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(ApiError::Database)?;
     Ok(())
 }
 

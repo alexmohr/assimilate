@@ -27,6 +27,20 @@ sshd runs one forced command per key per login, so append-only covers an SSH log
 !!! note
     A repository on a host that Assimilate manages for append-only keeps working for every other login on that host. Only the logins that were switched on are restricted.
 
+### What it protects against
+
+| Who deletes archives | Prevented? |
+|----------------------|------------|
+| A compromised backup machine | **Yes.** Its key can only hide an archive; the data stays on the host. Maintenance [stops](#when-archives-vanish) before it would make that permanent, so you can [undo it](#undoing-deletes) |
+| Somebody signed in to Assimilate | **Delayed.** A deleted archive is [kept for some days](#deleting-archives), and your notification channels are told. An administrator's password can end the wait. See the warning below |
+| Somebody logged in to the repository host, as root or as the borg user with another key or a password | **No.** They can remove the files. Assimilate sends **Archives vanished** once it notices |
+| Somebody who controls the Assimilate server | **No.** It holds the key that can delete |
+
+Only the storage itself can protect against the last two: [snapshots](#storage-snapshots) that neither login can delete, or a copy on another system, such as an [offsite copy](offsite-copies.md) in a bucket with object lock.
+
+!!! warning "A signed-in administrator has other ways to delete"
+    The waiting time covers archives somebody deletes. It does not cover an administrator who shortens a schedule's retention and runs maintenance, turns append-only off, or deletes the whole repository. Protect administrator accounts with [two-factor authentication](security.md).
+
 ## Prerequisites
 
 - Admin access. The settings, and every endpoint behind them, are admin-only.
@@ -201,20 +215,20 @@ If the file also holds the backup key without the restriction, as another line o
 
 ## Maintenance
 
-An append-only repository is pruned and compacted by the server, on the repository's maintenance schedule, using the maintenance key. Backups on such a repository run neither `borg prune` nor `borg compact`.
+An append-only repository is pruned and compacted by the server, on the repository's maintenance schedule, using the maintenance key. Backups on such a repository run neither `borg prune` nor `borg compact`. An archive you delete yourself goes by a waiting time of its own, not by the schedule; see [Deleting archives](#deleting-archives).
 
 Set the schedule under **Settings → Append-only → Maintenance**. It is a cron expression in the server's timezone, Sunday 04:30 by default. **Run maintenance now** starts a run at once, behind any other operation on the repository.
 
 A run does these steps in order:
 
-1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name. It then goes through the repository's transaction log for [data deleted from archives that are still listed](#when-data-is-deleted-but-the-archives-stay).
+1. **Look.** It lists the repository with the maintenance key and compares the archives with Assimilate's records, by borg's archive id as well as by name. It then goes through the repository's transaction log for [data deleted from archives that are still listed](#when-data-is-deleted-but-the-archives-stay), and asks which backup run wrote each [new archive](#when-an-archive-has-no-backup-run).
 2. **Check.** Unless it is turned off, it runs `borg check --repository-only`. A check that finds damage, or does not finish, ends the run as **Check failed**, with nothing pruned.
 3. **Take a snapshot**, if [one is set up](#a-snapshot-before-each-maintenance-run). If the storage does not confirm it, the run ends as **Failed**, with nothing written.
-4. **Delete** the archives users queued. Each deletion, each prune and the compact is preceded by another look (see below).
+4. **Delete** the archives whose waiting time is over, and those whose deletion was [left waiting](#when-a-deletion-is-left-waiting). An archive that is still in its waiting time is not touched. Each deletion, each prune and the compact is preceded by another look (see below).
 5. **Prune** with the retention of every enabled backup schedule that writes to the repository, the way the agent would have after each backup: each schedule prunes only the archives it wrote for each agent, and archives named before schedule ids existed are pruned with the most any of that agent's schedules keeps. [Incomplete archives](scheduling.md#when-a-source-goes-away-during-a-backup) are pruned separately; while one could not be renamed yet, this step is skipped and the run ends as **Failed**.
 6. **Compact**, and record how much space it freed.
 
-A run that ends as **Check failed** or **Failed** sends the **Check failed** [notification event](notifications.md#supported-events), with the outcome and its detail as the message. A run that ends as **Stopped** found something deleted, which has the event **Archives vanished** of its own.
+A run that ends as **Check failed** or **Failed** sends the **Check failed** [notification event](notifications.md#supported-events), with the outcome and its detail as the message. A run that ends as **Stopped** found something deleted, or an archive no backup run wrote. Both have the event **Archives vanished** of their own.
 
 ### When archives vanish
 
@@ -227,7 +241,9 @@ The sync after each backup, the periodic sync and **Sync now** make the same com
 
 An archive counts as gone when its name is no longer listed, and also when its name is listed with a different archive id. Whoever holds the agents' key can delete an archive and create another one under the same name; the names alone would then look unchanged, and the next run would make the loss of the real archive permanent. Assimilate records each archive's id the first time it sees it and compares ids from then on.
 
-borg holds its repository lock only for the length of one command, so nothing stops an archive from being deleted between two of the run's steps. The run therefore lists the repository again right before each queued deletion (also one whose archive is already gone, before its records are forgotten), each prune and the compact, and compares it with the previous listing. Archives the run deleted, archives `borg prune --list` reports it pruned, and archives whose deletion is queued are accounted for, but only once their name is no longer listed at all; anything else that went away, or was replaced under its name, **stops** the run before its next write. Its records are kept and it is listed as vanished like any other, while the records of what the run itself removed are forgotten. What is left is the moment between the last listing and the write that follows it; keep the host's transaction log until you have looked at a run's result.
+borg holds its repository lock only for the length of one command, so nothing stops an archive from being deleted between two of the run's steps. The run therefore lists the repository again right before each queued deletion (also one whose archive is already gone, before its records are forgotten), each prune and the compact, and compares it with the previous listing. Archives the run deleted, archives `borg prune --list` reports it pruned, and archives whose deletion is due are accounted for, but only once their name is no longer listed at all; anything else that went away, or was replaced under its name, **stops** the run before its next write. Its records are kept and it is listed as vanished like any other, while the records of what the run itself removed are forgotten. What is left is the moment between the last listing and the write that follows it; keep the host's transaction log until you have looked at a run's result.
+
+A deletion that is still in its waiting time accounts for nothing: if that archive is gone early, somebody else removed it, and the run stops.
 
 A queued deletion never accounts for an archive that is listed under its name with a different id: that archive was replaced, not deleted. The run and the sync mark it as vanished, and the run stops without deleting the archive now under that name. The deletion stays queued, and the archive's records and recorded id are kept as evidence.
 
@@ -236,19 +252,35 @@ A queued deletion never accounts for an archive that is listed under its name wi
 
 ### When data is deleted but the archives stay
 
-The agents' key can also delete single objects, and leave the archives that need them in the list. Such a deletion shows nowhere in borg's list of archives, so a run also reads the headers of what append-only connections wrote to the repository since the last run. A backup adds objects and replaces the manifest; it deletes nothing that was there before. If something else was deleted, the run stops, and **Maintenance stopped** says how many objects are gone.
+The agents' key can also delete single objects, and leave the archives that need them in the list. Such a deletion shows nowhere in borg's list of archives, so a run also reads the headers of what append-only connections wrote to the repository since the last run. A backup adds objects and replaces the manifest; it deletes nothing that was there before. What borg itself replaces does not count: the checkpoints of a long backup, and what describes an archive that is renamed. If something else was deleted, the run stops, and **Maintenance stopped** says how many objects are gone.
 
 The check needs SFTP access to the repository's files with the maintenance key. Where that does not work, maintenance runs all the same, and its result says that it could not look. The first run after turning append-only on, after an upgrade and after **Accept and resume** takes the repository as it is, and later runs compare with that.
 
+### When an archive has no backup run
+
+Which archives a prune keeps depends on their names and dates, and whoever holds the agents' key chooses both. A machine that was taken over could create archives named like a schedule's and dated a day apart, and the next prune would keep those and remove the real backups in their place. So before each prune, a run compares every archive that a schedule's retention would take into account with the backup runs. A new archive has to match a run that:
+
+- was reported for the host and the schedule in the archive's name. For a name from before schedule ids existed, any run of the host counts.
+- was under way at the time borg has for the archive, give or take an hour.
+- named the archive, or ended without naming one, as when its agent was stopped. Such a run accounts for one archive. If more archives than such runs are dated then, nobody can tell which one is real, so all of them count as having no backup run.
+
+The archive's time must also not lie in the future, or before the last maintenance that found nothing wrong: it was not there then. If an archive does not match, the run **stops** and prunes nothing. **Maintenance stopped** names it, and the **Archives vanished** event is sent.
+
+Archives that no schedule prunes, such as ones you create by hand under another name, are left alone and never stop a run. The first run after turning append-only on, after an upgrade and after **Reset and re-import** takes the archives as they are, except for those it had already named.
+
+!!! warning "What this does not stop"
+    An agent reports its own runs, so a machine that was taken over can also report made-up runs of its own schedules. Their archives still have to be dated after the last maintenance, so they push out older backups no faster than real ones would. They cannot touch the backups of another host. Watch for backup runs you did not expect, and keep a few weekly or monthly archives in the retention.
+
 ### What to do about a stopped repository
 
-A stopped repository shows **Maintenance stopped** on its card and header. Its **Append-only** settings list what is gone, and it has no next run. The periodic sync keeps the records of archives that vanished from an append-only repository instead of dropping them, so a deletion is not forgotten.
+A stopped repository shows **Maintenance stopped** on its card and header. Its **Append-only** settings list what is gone and which archives have no backup run, and it has no next run. The periodic sync keeps the records of archives that vanished from an append-only repository instead of dropping them, so a deletion is not forgotten.
 
 - If the deletion was not intended, find out which host did it, then select **Undo deletes**. See [below](#undoing-deletes).
 - If it was intended, select **Accept and resume**. The records of those archives are removed and the schedule continues. An archive that was replaced under its name is then imported again as the archive that is there now, with its new id.
+- If an archive has no backup run, find out where it came from. [Delete](#deleting-archives) it if it is not yours, and select **Delete now...** so that it does not wait: a prune would count it for as long as it is listed. Maintenance goes on by itself once every such archive is gone or its deletion is due, or once a late report accounts for it, for example from an agent that had lost its connection. If the archive is yours, such as one you made by hand under a schedule's name, select **Accept and resume**. It then counts as a backup of that schedule.
 
 !!! warning
-    **Accept and resume** is the point after which the data is only really gone: the next maintenance run writes with full access. Undo the deletes first if they were not intended.
+    **Accept and resume** is the point after which the data is only really gone: the next maintenance run or archive deletion writes with full access. Undo the deletes first if they were not intended.
 
 ## Undoing deletes
 
@@ -319,6 +351,8 @@ A task for each other ZFS or btrfs host works the same way, with the snapshot to
 
 Maintenance can have the storage take a snapshot right before it deletes, prunes or compacts, so there is always a way back to the state before the run. If the snapshot fails, the run writes nothing, ends as **Failed** and sends the **Check failed** [notification event](notifications.md#supported-events).
 
+The short run that [deletes archives once their waiting time is over](#when-the-waiting-time-is-over) takes one as well. If that snapshot fails, the archives stay, and the failure is in the [Activity log](activity.md).
+
 Assimilate logs in to the storage over SSH, with the maintenance key and as a user that can run one command only. It can neither delete a snapshot nor choose how long one is kept, and nor can somebody who takes over the server.
 
 !!! note "Why not the TrueNAS API"
@@ -370,7 +404,7 @@ Copy the repository out of the snapshot instead of rolling the dataset back. A r
 
 4. Move the damaged repository aside, and put the copy at its path with the same owner. Keep the damaged one until everything works again.
 5. Make borg forget the newer repository, as described below.
-6. Select **Sync now** on the repository. Archives written after the snapshot are missing from it, so expect **Archives vanished** and [decide about them](#what-to-do-about-a-stopped-repository).
+6. Select **Sync now** on the repository. Archives written after the snapshot are missing from it, so expect **Archives vanished** and [decide about them](#what-to-do-about-a-stopped-repository). Archives deleted or pruned since the snapshot are there again, but the records of their backup runs are gone, so they are listed as [having no backup run](#when-an-archive-has-no-backup-run). **Accept and resume** settles both. If nothing is missing, maintenance stops for them at its next run instead.
 7. Turn the schedules and the maintenance on again.
 
 borg remembers the newest state of each repository it has used. It refuses the older copy with `Cache, or information obtained from the security directory is newer than repository`, since an attacker could have put it there. Do this on the Assimilate server and on every backup machine that uses the repository, as the user borg runs as there, and only because you put the copy there yourself:
@@ -390,11 +424,49 @@ Whoever administers the storage can delete the snapshots, and a broken pool take
 
 ## Deleting archives
 
-Deleting an archive in an append-only repository queues the deletion. The archive stays in the list, stepped back and marked **Removed at next maintenance**, until the next run deletes it. Open it and choose **Keep archive** in its menu (where **Delete archive...** was) to take it off the queue again. The repository's size, and a [storage quota](quotas.md), still count the archive until then.
+A deleted archive is kept for 7 days first, in case nobody meant to delete it. It stays in the list, marked **Will be deleted on** with the date, and can be browsed and restored as before. Every channel with the **Archive deletion requested** [notification event](notifications.md#supported-events) is told who asked for it.
 
-If a run fails because borg cannot read an archive's metadata, its result names the archive. [Force delete](archives.md#force-deleting-a-damaged-archive) it: the pending deletion is then marked **Forced**, and the next run removes it.
+Until that date, open the archive and choose one of these in its menu (administrators only), or use the buttons under **Settings → Append-only → Pending deletions**:
 
-Append-only cannot be turned off while deletions are queued, since nothing would carry them out. Run maintenance or select **Keep** on each first.
+- **Keep archive** takes the deletion back.
+- **Delete now...** ends the wait and frees the space, unless a [storage snapshot](#storage-snapshots) still holds on to it. It asks for your own password, so that a stolen session is not enough.
+
+### Change how long archives are kept
+
+Set **Keep deleted archives for** under **Settings → Append-only → Maintenance**, from 0 to 90 days. 0 deletes right away. Making it shorter asks for your own password. Archives already deleted keep the date they were given.
+
+Waiting archives still take up space. If the storage runs low, use **Delete now...** on the ones you are sure about, or shorten the time.
+
+!!! note "Signing in without a password"
+    An administrator who only signs in through [single sign-on](sso.md) has no password to enter, so an administrator with one has to do it. The desktop app does not ask, since it signs in with a password it made up itself.
+
+### When the waiting time is over
+
+The agents' key cannot delete, so the server does it with the maintenance key, in a short run of its own that starts within a minute:
+
+1. **Look**, exactly as a full run does. If [archives vanished](#when-archives-vanish), the run stops before it writes anything, maintenance stops with it, and the **Archives vanished** notification event is sent.
+2. **Take a snapshot**, if [one is set up](#a-snapshot-before-each-maintenance-run). Without it, nothing is written.
+3. **Delete** every archive whose waiting time is over, each after another look.
+4. **Compact**, after a last look, and record how much space it freed.
+
+Such a run neither checks nor prunes the repository, and it does not move the maintenance schedule: the next full run is due when it was before. It waits for any other operation on the repository to finish first. Archives that come due in the meantime go in the same run, with one compact.
+
+**Recent runs** lists it as **Deletion only**, next to the full **Maintenance** runs. It shows the last 10 of each.
+
+### When a deletion is left waiting
+
+If a deletion cannot be carried out once it is due, the archive stays in the list, marked **Removed at next maintenance**. Open it to see why:
+
+| Why | What to do |
+|-----|------------|
+| Maintenance is [stopped](#when-archives-vanish) | Nothing is written to the repository until you have looked into it and selected **Undo deletes** or **Accept and resume**. Neither starts a run |
+| The repository host could not be reached, borg failed, or the storage took no [snapshot](#a-snapshot-before-each-maintenance-run) | Fix the cause. A failed deletion is also in the [Activity log](activity.md) |
+
+The next run tries it again, whether that is the scheduled one, **Run maintenance now**, or the one another deletion starts. **Delete now...** tries it again at once, and **Keep archive** gives it up. A deletion that a restart of the server interrupted goes on by itself. The repository's size, and a [storage quota](quotas.md), count an archive until it is deleted.
+
+If borg cannot read an archive's metadata, the reason says so. [Force delete](archives.md#force-deleting-a-damaged-archive) the archive then.
+
+Append-only cannot be turned off while deletions are queued, since nothing would carry them out. Select **Keep** or **Delete now** on each first.
 
 ## Turning it off
 
@@ -417,6 +489,7 @@ Maintenance stops, its schedule and its snapshot login are removed, and the run 
 | **Maintenance schedule** | `30 4 * * 0` | Cron expression, in the server's timezone |
 | **Check before pruning** | On | Run `borg check --repository-only` before anything is written |
 | **Take a snapshot first** | Off | Have the storage take a snapshot before anything is written, through the SSH login entered with it |
+| **Keep deleted archives for** | 7 days | How long an archive somebody deletes is kept before it is really deleted, from 0 to 90 days |
 | `SSH_KEY_DIR` | see [Configuration](configuration.md) | Where the server keeps its keys, the maintenance key included |
 
 ## API Endpoints
@@ -427,16 +500,18 @@ Maintenance stops, its schedule and its snapshot login are removed, and the run 
 | `POST` | `/api/repos/{repo_id}/append-only/check` | Try both keys and read the host's `authorized_keys` |
 | `POST` | `/api/repos/{repo_id}/append-only/reapply` | Rewrite the host's `authorized_keys` for the login's repositories |
 | `PUT` | `/api/repos/{repo_id}/append-only/certificates` | Turn a [certificate for each job](#a-certificate-for-each-job) on or off for the login |
-| `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule |
+| `PUT` | `/api/repos/{repo_id}/append-only/maintenance` | Set the maintenance schedule and `deletion_delay_days`. Lowering the days needs `current_password` |
 | `PUT` | `/api/repos/{repo_id}/append-only/maintenance/snapshot` | Set the login asked for a snapshot before each run; `{"login": null}` turns snapshots off |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/snapshot` | Take a snapshot now, with the login in the body |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/run` | Run maintenance now |
 | `POST` | `/api/repos/{repo_id}/append-only/maintenance/resume` | Accept the vanished archives and resume a stopped repository |
+| `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}` | Delete an archive. `queued` in the answer is `true` if the archive is kept for now, and `due_at` is when it is deleted |
 | `POST` | `/api/repos/{repo_id}/append-only/undo-deletes/plan` | Say what undoing the deletes would do, without changing anything |
 | `POST` | `/api/repos/{repo_id}/append-only/undo-deletes` | Undo the deletes as planned; the body names the plan's `target_transaction` and `last_transaction` |
 | `POST` | `/api/repos/{repo_id}/append-only/undo-deletes/put-back` | Put the repository back as it was before the undo |
 | `DELETE` | `/api/repos/{repo_id}/append-only/undo-deletes/files` | Remove the files the undo set aside |
 | `DELETE` | `/api/repos/{repo_id}/archives/{archive_name}/deletion` | Take an archive off the deletion queue |
+| `POST` | `/api/repos/{repo_id}/archives/{archive_name}/deletion/now` | End the waiting time and delete the archive. Needs `current_password`, the caller's own |
 
 A request that turns append-only on or off, or reapplies it, answers `200` with the state even when it did not work: `setup_failure` then says what failed and whether the SSH password is needed. If the host was changed but the database could not record it, the answer is `500`, and its `error` says [what the host holds now](#when-the-change-cannot-be-recorded).
 

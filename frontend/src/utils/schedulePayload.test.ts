@@ -81,6 +81,13 @@ describe('scheduleFormPayload', () => {
       scheduleFormPayload(form({ files_mode: 'off', run_host_commands: false })),
     ).toMatchObject({ files_mode: 'off', run_host_commands: false })
   })
+
+  it("sends whether the hosts' commands run with the schedule's own files", () => {
+    expect(scheduleFormPayload(form()).run_host_commands_with_own_files).toBe(false)
+    expect(
+      scheduleFormPayload(form({ files_mode: 'own', run_host_commands_with_own_files: true })),
+    ).toMatchObject({ files_mode: 'own', run_host_commands_with_own_files: true })
+  })
 })
 
 function overrides(patch: Partial<ScheduleAgentOverrides> = {}): ScheduleAgentOverrides {

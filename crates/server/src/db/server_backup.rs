@@ -3,7 +3,11 @@
 
 //! The server's backup of itself: its settings, destinations and runs.
 
-use shared::{server_backup::ServerBackupOutcome, time::Timestamp, types::BorgEncryption};
+use shared::{
+    server_backup::{ARCHIVE_PREFIX, ServerBackupOutcome},
+    time::Timestamp,
+    types::BorgEncryption,
+};
 use sqlx::PgPool;
 
 use crate::error::ApiError;
@@ -196,9 +200,10 @@ pub async fn record_kit_export(pool: &PgPool, fingerprint: &[u8]) -> Result<(), 
     Ok(())
 }
 
-/// Whether `repo_id` may hold backups of the server: it is chosen for them, or
-/// one was ever started there. A run that failed or was stopped counts, as it
-/// may have left an archive behind.
+/// Whether `repo_id` may hold backups of the server: it is chosen for them,
+/// one was ever started there, or a repository copy put one there, as copies
+/// once did. A run that failed or was stopped counts, as it may have left an
+/// archive behind.
 ///
 /// # Errors
 ///
@@ -206,8 +211,13 @@ pub async fn record_kit_export(pool: &PgPool, fingerprint: &[u8]) -> Result<(), 
 pub async fn may_hold_server_backups(pool: &PgPool, repo_id: i64) -> Result<bool, ApiError> {
     sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM server_backup_repos WHERE repo_id = $1)
-                  OR EXISTS (SELECT 1 FROM server_backup_runs WHERE repo_id = $1) AS "held!""#,
-        repo_id
+                  OR EXISTS (SELECT 1 FROM server_backup_runs WHERE repo_id = $1)
+                  OR EXISTS (SELECT 1 FROM repo_copies c
+                             JOIN repo_copy_archives a ON a.repo_id = c.repo_id
+                             WHERE c.target_repo_id = $1
+                               AND starts_with(a.archive_name, $2)) AS "held!""#,
+        repo_id,
+        ARCHIVE_PREFIX,
     )
     .fetch_one(pool)
     .await

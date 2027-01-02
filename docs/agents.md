@@ -368,7 +368,7 @@ The same goes for an existing `agent.log`, and for one with a second hard link t
 
 Running `assimilate-agent.exe` without `service` starts the agent in the console instead, with `BORG_SERVER_URL`, `BORG_AGENT_TOKEN` and `BORG_SERVER_KEY` read from the environment as on Linux.
 
-On Windows the agent runs [hook commands](scheduling.md#pre-and-post-backup-commands) with `cmd.exe`. [VM snapshots](vm-snapshots.md) and [database dumps](database-dumps.md) need a Linux agent: a Windows agent fails a backup that asks for either, saying why. **Deploy agent** installs on Linux only; the installed service [upgrades from the web interface](windows.md#upgrade-the-agent). See [Windows Hosts](windows.md) for backing up files that are in use, and what a Windows backup leaves out.
+On Windows the agent runs [hook commands](scheduling.md#pre-and-post-backup-commands) with `cmd.exe`. [VM snapshots](vm-snapshots.md) need a Linux agent, and [database dumps](database-dumps.md) a Linux or macOS one: a Windows agent fails a backup that asks for either, saying why. **Deploy agent** installs on Linux only; the installed service [upgrades from the web interface](windows.md#upgrade-the-agent). See [Windows Hosts](windows.md) for backing up files that are in use, and what a Windows backup leaves out.
 
 ### macOS
 
@@ -402,7 +402,7 @@ macOS may ask for the grant again after you replace the agent with a newer one.
 
 #### What macOS agents don't do
 
-[VM snapshots](vm-snapshots.md) and [filesystem snapshots](filesystem-snapshots.md) need a Linux agent: a macOS agent fails a backup that asks for either, saying why. [Database dumps](database-dumps.md) work as long as the dump's client tools are installed; the daemon's `PATH` includes `/opt/homebrew/bin` and `/usr/local/bin`, so Homebrew's are found. **Deploy agent** installs on Linux only: install a macOS agent as above. [SSH agent forwarding](ssh-agent-forwarding.md) works as on Linux, through a temporary unix socket.
+[VM snapshots](vm-snapshots.md) and [filesystem snapshots](filesystem-snapshots.md) need a Linux agent: a macOS agent fails a backup that asks for either, saying why. [Mounting an archive](mounts.md) needs a Linux agent too. [Database dumps](database-dumps.md) work as long as the dump's client tools are installed; the daemon's `PATH` includes `/opt/homebrew/bin` and `/usr/local/bin`, so Homebrew's are found. **Deploy agent** installs on Linux only: install a macOS agent as above. [SSH agent forwarding](ssh-agent-forwarding.md) works as on Linux, through a temporary unix socket.
 
 ## Encrypted connection
 
@@ -487,6 +487,35 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
 !!! note
     The server logs in with its admin key (`id_ed25519_admin`), not the repository key the agents borrow through [SSH Agent Forwarding](ssh-agent-forwarding.md); an agent host that only authorises the repository key still works, with a warning. See [Which keys the relay offers](ssh-agent-forwarding.md#which-keys-the-relay-offers).
 
+### How Agent Upgrades Work
+
+An agent is upgraded in one of two ways from the dashboard. **Self-update** is the normal way and needs no SSH access. **SSH** is for setting up and repairing Linux hosts, and for those that cannot update themselves yet.
+
+| | Self-update | SSH |
+|---|---|---|
+| How it works | The server asks the agent over its existing connection. The agent downloads the [signed build](host-policy.md#signed-agent-updates) and the host checks and installs it | The server logs in to the host and installs the agent, its service and the updater |
+| Credentials | None | The server's admin key, or an SSH password |
+| Needs | A connected agent on Linux with systemd and the updater, or the Windows service, and a signed build on the server | Linux with systemd, and a user who is root or can use `sudo` |
+| Use it for | Regular upgrades | A first install from the dashboard, a host without the updater, an agent that no longer connects, or a server whose certificate comes from a private certificate authority |
+
+The dashboard picks self-update whenever the host and the server support it. An SSH deploy and the [install command](#install-with-one-command) both install the updater on Linux, so later upgrades of that host need no SSH. [How a host updates itself](host-policy.md#how-a-host-updates-itself) describes each step, and how to go back to the previous build.
+
+Some agents are upgraded on the host instead:
+
+- **macOS**: extract the newer [release archive](#macos) over the old one and restart the daemon.
+- **Docker**: recreate the [container](#docker) from the newer image.
+- **Linux packages**: install the newer [package](#linux-packages).
+
+#### Running without SSH access
+
+Agents do not need the server to have SSH access to their hosts. To keep the server from logging in to a host:
+
+1. Install the agent with the [install command](#install-with-one-command), which runs on the host itself.
+2. Leave the server's keys out of `~/.ssh/authorized_keys` on the host, or remove them. This is what blocks the login.
+3. Set `ssh_deploy = false` in the [host policy](host-policy.md), so the server also refuses to deploy to the host over SSH. Self-update keeps working.
+
+Without SSH access the server cannot repair the agent, [start it or shut the host down](power-management.md), or open an [SSH tunnel](ssh-tunnels.md) to the host. To repair an agent, work on the host itself.
+
 ### Upgrading Every Agent at Once
 
 **Upgrade all** upgrades every agent that runs an older version than the server ships, in one rollout that runs on the server. It appears in the **Agents** page header, and in a banner above the list, whenever such agents exist. With the list grouped by **Version**, each **Behind** group also has an **Upgrade N** button that upgrades only that group.
@@ -499,8 +528,8 @@ An agent reached through an enabled [SSH tunnel](ssh-tunnels.md) is always told 
     | Method | When | Credentials |
     |---|---|---|
     | **Self-update** | The host has the updater and a release key, and its [host policy](host-policy.md) allows updates | None: the agent fetches the [signed build](host-policy.md#signed-agent-updates) and the host's updater installs it |
-    | **SSH** | The Linux or macOS host cannot update itself. The list says why: it was installed before signed updates or has no updater, its agent has no release key, it is not a Linux host with systemd, or the server's agent build is not signed | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
-    | **By hand** | A Windows host whose agent cannot update itself yet, or a server without the signed Windows agent. Windows hosts are never upgraded over SSH | Cannot be selected: run the [install command](#install-with-one-command) on the host again, with `-Force` |
+    | **SSH** | The Linux host cannot update itself. The list says why: it was installed before signed updates or has no updater, its agent has no release key, or the server's agent build is not signed | SSH host, user (prefilled with the user of the last deploy), port, and an optional password; empty uses the server's admin key. Leave **Host** empty to connect to the host in the agent's power settings, or else its hostname; enter another name or address, such as `db-01.example.com`, for a host that is reached under a different name |
+    | **By hand** | A macOS or container agent, a Windows host whose agent cannot update itself yet, or a server without the signed Windows agent. SSH upgrades need Linux with systemd | Cannot be selected. On Windows, run the [install command](#install-with-one-command) on the host again, with `-Force`; for the others, see [How Agent Upgrades Work](#how-agent-upgrades-work) |
     | **Locked by host** | The host's policy sets `updates = "off"` | Cannot be selected: update it on the host |
 
 3. Choose how many hosts are upgraded at once: one, two, or all.
@@ -564,9 +593,9 @@ The same applies to resource limits (`MemoryMax=`), `Environment=RUST_LOG=debug`
 
 ### Upgrading One Agent
 
-**Upgrade agent** on an agent's page upgrades that agent only. A host that can [update itself](host-policy.md#signed-agent-updates) does so without credentials, in the same dialog as [Upgrade all](#upgrading-every-agent-at-once). For any other host, the button opens the [SSH deploy](#ssh-deploy-from-dashboard).
+**Upgrade agent** on an agent's page upgrades that agent only. A host that can [update itself](host-policy.md#signed-agent-updates) does so without credentials, in the same dialog as [Upgrade all](#upgrading-every-agent-at-once). For a Windows, macOS or container agent that cannot, the dialog says to upgrade it on the host. For any other host, the button opens the [SSH deploy](#ssh-deploy-from-dashboard).
 
-Choose **Upgrade over SSH instead** when a self-update is not enough: the server's certificate comes from a private certificate authority, or the borg bundled with the agent should be replaced too. The button is missing when the host's policy sets `ssh_deploy = false`. If a rollout is already running, the dialog shows its progress, since the server runs one at a time.
+Choose **Upgrade over SSH instead** when the host cannot fetch the build, for example because the server's certificate comes from a private certificate authority. The button is missing when the host's policy sets `ssh_deploy = false`. If a rollout is already running, the dialog shows its progress, since the server runs one at a time.
 
 ### Redeploying an Agent
 
@@ -732,7 +761,7 @@ Everything the agent backs up, as collapsible sections. A [schedule](scheduling.
 
 | Section | Contents |
 |---------|----------|
-| **Files** | Backup paths, exclude patterns, include patterns (exceptions to the excludes), file change patterns, and pre/post-backup commands, as one form saved in a single request. **Edit** keeps the same rows, and each opens to its field in place; changed rows are marked **Edited**. A schedule's own files use exactly the same form. Commands carry their own optional per-command timeout — see [Pre- and Post-Backup Commands](scheduling.md#pre-and-post-backup-commands) |
+| **Files** | Backup paths, exclude patterns, include patterns (exceptions to the excludes), file change patterns, and pre/post-backup commands, as one form saved in a single request. **Edit** keeps the same rows, and each opens to its field in place; changed rows are marked **Edited**. A schedule's own files use exactly the same form, and replace this host's for that schedule; it can still [run the host's commands](scheduling.md#commands-of-the-host-and-of-the-schedule). Commands carry their own optional per-command timeout — see [Pre- and Post-Backup Commands](scheduling.md#pre-and-post-backup-commands) |
 | **Virtual machines** | Admins only. Staging this host's libvirt/QEMU domains before a backup, which domains are included, and what each may occupy — see [VM Snapshots](vm-snapshots.md) |
 | **Databases** | Admins only. The database servers on this host, which sources are dumped — see [Database Dumps](database-dumps.md) |
 | **Used by** | Every backup schedule that targets this host, and what it takes: all of the host's files, its own paths, or none, and whether it backs up virtual machines and databases |

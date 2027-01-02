@@ -174,9 +174,7 @@ async function done(): Promise<void> {
       v-if="showSshOffer"
       class="upgrade-ssh-offer"
     >
-      <span class="field-hint">
-        The host cannot fetch the build from this server, or needs a new bundled borg?
-      </span>
+      <span class="field-hint">The host cannot fetch the build from this server?</span>
       <button
         type="button"
         class="btn btn-sm btn-ghost"

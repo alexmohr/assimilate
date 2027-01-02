@@ -57,7 +57,8 @@ A provider belongs to the host, not to a repository:
 
 - A repository added on a host that already exists takes that host's provider, and the dialog shows it locked. Naming a different provider is refused.
 - Changing the port of a provider host to one other than the provider's is refused.
-- Hosts that existed before providers are **Generic SSH**.
+- Hosts that existed before providers are **Generic SSH**. To set the right one, open **Connection**, click **Edit** and choose the **Provider**. The form fills in the port that the provider fixes. As long as the port stays the same, the repositories do not count as moved. The provider can be changed back.
+- A host with borg 2 repositories can only be **Generic SSH**. The provider of a host cannot be changed while [append-only](append-only.md) is on for a login of the host, because the restriction on the host names the borg it runs: turn append-only off first, and on again afterwards.
 - A [configuration export](configuration.md) records each repository's provider, and an import creates the host with it.
 
 See [Provider Guides](provider-guides.md) for the steps on each service.

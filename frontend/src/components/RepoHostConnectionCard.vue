@@ -13,6 +13,7 @@ import {
   updateRepoHost,
   type RepoHost,
 } from '../api/repoHosts'
+import type { HostProvider, ProviderPreset } from '../types/generated'
 import { extractError } from '../utils/error'
 import { PROVIDER_DOCS } from '../utils/docs'
 import { PROVIDER_LABELS } from '../utils/hostProvider'
@@ -47,8 +48,16 @@ const saving = ref(false)
 const error = ref<string | null>(null)
 const sshHost = ref('')
 const sshPort = ref(22)
-/** The port the host's provider fixes, if it fixes one; the server refuses any other. */
-const lockedPort = ref<number | null>(null)
+const provider = ref<HostProvider>('generic')
+/** Empty until loaded: the provider can only be changed once its defaults are known. */
+const presets = ref<ProviderPreset[]>([])
+/** The port the chosen provider fixes, if it fixes one; the server refuses any other. */
+const lockedPort = computed(
+  () => presets.value.find((p) => p.provider === provider.value)?.defaults.ssh_port ?? null,
+)
+const providerOptions = computed<HostProvider[]>(() =>
+  presets.value.length > 0 ? presets.value.map((p) => p.provider) : [props.host.provider],
+)
 
 const repoCount = computed(() => props.host.repositories.length)
 
@@ -61,23 +70,24 @@ const addressHint = computed(() =>
 function startEdit(): void {
   sshHost.value = props.host.ssh_host
   sshPort.value = props.host.ssh_port
+  provider.value = props.host.provider
   error.value = null
-  lockedPort.value = null
+  presets.value = []
   editing.value = true
-  if (props.host.provider !== 'generic') {
-    void loadLockedPort()
+  void loadPresets()
+}
+
+async function loadPresets(): Promise<void> {
+  try {
+    presets.value = await listHostProviders()
+  } catch {
+    // The server still refuses a wrong port; the field just stays editable.
+    presets.value = []
   }
 }
 
-async function loadLockedPort(): Promise<void> {
-  try {
-    const presets = await listHostProviders()
-    lockedPort.value =
-      presets.find((p) => p.provider === props.host.provider)?.defaults.ssh_port ?? null
-  } catch {
-    // The server still refuses a wrong port; the field just stays editable.
-    lockedPort.value = null
-  }
+function useProviderPort(): void {
+  sshPort.value = lockedPort.value ?? props.host.ssh_port
 }
 
 async function save(): Promise<void> {
@@ -87,6 +97,7 @@ async function save(): Promise<void> {
     const updated = await updateRepoHost(props.host.id, {
       ssh_host: sshHost.value.trim(),
       ssh_port: sshPort.value,
+      ...(provider.value === props.host.provider ? {} : { provider: provider.value }),
     })
     editing.value = false
     emit('saved', updated)
@@ -196,6 +207,27 @@ async function acceptKey(): Promise<void> {
               class="input mono"
               placeholder="nas.example.com"
             />
+          </PaneRow>
+          <PaneRow
+            title="Provider"
+            label-for="repo-host-provider"
+            hint="Applies to every repository on this host."
+          >
+            <select
+              id="repo-host-provider"
+              v-model="provider"
+              class="input"
+              :disabled="presets.length === 0"
+              @change="useProviderPort"
+            >
+              <option
+                v-for="option in providerOptions"
+                :key="option"
+                :value="option"
+              >
+                {{ PROVIDER_LABELS[option] }}
+              </option>
+            </select>
           </PaneRow>
           <PaneRow
             title="SSH port"

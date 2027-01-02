@@ -11,8 +11,8 @@
 //! as and their path. How the host is woken and whether it is always online
 //! are its machine's settings - see [`super::machines`].
 
-use shared::provider::HostProvider;
-use sqlx::{PgPool, Postgres};
+use shared::{provider::HostProvider, types::BorgEncryption};
+use sqlx::{PgConnection, PgPool, Postgres};
 
 use crate::error::ApiError;
 
@@ -157,8 +157,8 @@ fn provider_mismatch(ssh_host: &str, existing: HostProvider, requested: HostProv
 /// belongs to - so a request that fails after this check leaves nothing
 /// behind.
 ///
-/// A host is one provider for good: naming an existing host with another is
-/// refused, as it is for a port the provider does not use, because the
+/// Every repository on a host has the host's provider: naming an existing
+/// host with another is refused, as it is for a port the provider does not use, because the
 /// provider fixes how every repository on the host is reached.
 ///
 /// # Errors
@@ -315,25 +315,44 @@ pub async fn list_repos_by_host(
     Ok(by_host)
 }
 
-/// Changes where a host is reached.
-///
-/// Every repository on the host now lives at a new location, so each is
-/// marked as relocated exactly as editing one repository's location does, and
-/// the host's storage quota follows the new name. The pinned key is kept: a
-/// renamed machine presents the same key, and one that does not is refused
-/// rather than trusted.
+/// Changes where a host is reached, and leaves its provider as it is - see
+/// [`update_repo_host`].
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Conflict`] if another host already has `ssh_host`, or
-/// if both the old and the new name have a server quota;
-/// [`ApiError::NotFound`] if the host does not exist; or
-/// [`ApiError::Database`] if a query fails.
+/// As [`update_repo_host`].
 pub async fn update_repo_host_address(
     pool: &PgPool,
     repo_host_id: i64,
     ssh_host: &str,
     ssh_port: i32,
+) -> Result<RepoHostRow, ApiError> {
+    update_repo_host(pool, repo_host_id, ssh_host, ssh_port, None).await
+}
+
+/// Changes where a host is reached and, if `provider` is given, who runs it.
+///
+/// With another address, every repository on the host lives at a new location,
+/// so each is marked as relocated exactly as editing one repository's location
+/// does, and the host's storage quota follows the new name. The pinned key is
+/// kept: a renamed machine presents the same key, and one that does not is
+/// refused rather than trusted.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] if the provider does not use `ssh_port` or
+/// cannot keep the repositories on the host;
+/// [`ApiError::Conflict`] if another host already has `ssh_host`, if both the
+/// old and the new name have a server quota, or if the provider changes while
+/// a login of the host is append-only;
+/// [`ApiError::NotFound`] if the host does not exist; or
+/// [`ApiError::Database`] if a query fails.
+pub async fn update_repo_host(
+    pool: &PgPool,
+    repo_host_id: i64,
+    ssh_host: &str,
+    ssh_port: i32,
+    provider: Option<HostProvider>,
 ) -> Result<RepoHostRow, ApiError> {
     let mut tx = pool.begin().await.map_err(ApiError::Database)?;
 
@@ -347,18 +366,21 @@ pub async fn update_repo_host_address(
     .map_err(not_found(repo_host_id))?;
     let port = u16::try_from(ssh_port)
         .map_err(|_| ApiError::BadRequest("ssh_port out of range".to_owned()))?;
-    previous
-        .provider
-        .check_port(port)
-        .map_err(ApiError::BadRequest)?;
+    let provider = provider.unwrap_or(previous.provider);
+    provider.check_port(port).map_err(ApiError::BadRequest)?;
+    if provider != previous.provider {
+        check_provider_change(&mut tx, repo_host_id, provider).await?;
+    }
 
     let host = sqlx::query_as!(
         RepoHostRow,
-        "UPDATE repo_hosts SET ssh_host = $2, ssh_port = $3 WHERE id = $1 RETURNING id, ssh_host, \
-         ssh_port, ssh_host_key, machine_id, provider AS \"provider: HostProvider\"",
+        "UPDATE repo_hosts SET ssh_host = $2, ssh_port = $3, provider = $4 WHERE id = $1 \
+         RETURNING id, ssh_host, ssh_port, ssh_host_key, machine_id, provider AS \"provider: \
+         HostProvider\"",
         repo_host_id,
         ssh_host,
         ssh_port,
+        provider.as_ref(),
     )
     .fetch_one(&mut *tx)
     .await
@@ -421,6 +443,47 @@ pub async fn update_repo_host_address(
 
     tx.commit().await.map_err(ApiError::Database)?;
     Ok(host)
+}
+
+/// Whether the host can become one of `provider` with what is on it.
+///
+/// The provider decides which borg the remote side runs. An append-only login
+/// names that borg in the host's `authorized_keys`, which this does not
+/// rewrite, so the login would go on with the old one.
+async fn check_provider_change(
+    conn: &mut PgConnection,
+    repo_host_id: i64,
+    provider: HostProvider,
+) -> Result<(), ApiError> {
+    let append_only = sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM append_only_logins WHERE repo_host_id = $1) AS \"exists!\"",
+        repo_host_id,
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(ApiError::Database)?;
+    if append_only {
+        return Err(ApiError::Conflict(
+            "turn append-only off for the repositories on this host before changing its provider"
+                .to_owned(),
+        ));
+    }
+    let misfit = sqlx::query!(
+        "SELECT name, encryption AS \"encryption: BorgEncryption\" FROM repos WHERE repo_host_id \
+         = $1 ORDER BY name",
+        repo_host_id,
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ApiError::Database)?
+    .into_iter()
+    .find(|repo| !provider.keeps(repo.encryption.borg_version()));
+    misfit.map_or(Ok(()), |repo| {
+        Err(ApiError::BadRequest(format!(
+            "{provider} hosts cannot keep borg 2 repositories such as {}",
+            repo.name
+        )))
+    })
 }
 
 /// Pins `ssh_host_key` as the key every repository on the host is verified

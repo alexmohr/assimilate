@@ -139,4 +139,20 @@ test.describe('Repository host providers', () => {
     await expect(page).toHaveURL(/\/repo-hosts\/\d+/)
     await expect(page.getByTestId('host-provider')).toHaveText('Hetzner Storage Box')
   })
+
+  test('the provider of an existing host can be changed, and changed back', async ({ page }) => {
+    await loginAsAdmin(page)
+    await page.goto('/repos')
+    await page.waitForLoadState('networkidle')
+    await page.getByRole('link', { name: 'u123456.your-storagebox.de', exact: true }).click()
+    await expect(page.getByTestId('host-provider')).toBeVisible()
+
+    const pane = page.locator('.settings-pane')
+    for (const label of ['Generic SSH', 'Hetzner Storage Box']) {
+      await pane.getByRole('button', { name: 'Edit', exact: true }).click()
+      await pane.locator('#repo-host-provider').selectOption({ label })
+      await pane.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(page.getByTestId('host-provider')).toHaveText(label)
+    }
+  })
 })

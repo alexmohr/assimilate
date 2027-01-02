@@ -112,6 +112,71 @@ describe('RepoHostConnectionCard', () => {
     expect(wrapper.get('#repo-host-port').attributes('disabled')).toBeUndefined()
   })
 
+  it('changes the provider and takes over the port it fixes', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({
+      data: [
+        { provider: 'generic', defaults: { ssh_port: null } },
+        { provider: 'hetzner', defaults: { ssh_port: 23 } },
+      ],
+    } as never)
+    vi.mocked(apiClient.put).mockResolvedValue({
+      data: host({ provider: 'hetzner', ssh_port: 23 }),
+    } as never)
+    const wrapper = mount()
+    await startEditingSection(wrapper)
+    await flushPromises()
+
+    const select = wrapper.get('#repo-host-provider')
+    expect(select.findAll('option').map((o) => o.text())).toEqual([
+      'Generic SSH',
+      'Hetzner Storage Box',
+    ])
+    await select.setValue('hetzner')
+    expect(wrapper.get('#repo-host-port').attributes('disabled')).toBeDefined()
+    // Choosing the old one again brings its port back.
+    await select.setValue('generic')
+    expect(wrapper.get<HTMLInputElement>('#repo-host-port').element.value).toBe('22')
+    await select.setValue('hetzner')
+    await clickSectionButton(wrapper, 'Save')
+
+    expect(apiClient.put).toHaveBeenCalledWith('/repo-hosts/5', {
+      ssh_host: 'nas.lan',
+      ssh_port: 23,
+      provider: 'hetzner',
+    })
+  })
+
+  it('keeps the port when the new provider fixes none', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({
+      data: [
+        { provider: 'generic', defaults: { ssh_port: null } },
+        { provider: 'hetzner', defaults: { ssh_port: 23 } },
+      ],
+    } as never)
+    vi.mocked(apiClient.put).mockResolvedValue({ data: host({ ssh_port: 23 }) } as never)
+    const wrapper = mount({ host: host({ provider: 'hetzner', ssh_port: 23 }) })
+    await startEditingSection(wrapper)
+    await flushPromises()
+    await wrapper.get('#repo-host-provider').setValue('generic')
+    await clickSectionButton(wrapper, 'Save')
+
+    expect(apiClient.put).toHaveBeenCalledWith('/repo-hosts/5', {
+      ssh_host: 'nas.lan',
+      ssh_port: 23,
+      provider: 'generic',
+    })
+  })
+
+  it('offers no other provider while the presets are not known', async () => {
+    vi.mocked(apiClient.get).mockRejectedValue(new Error('network down'))
+    const wrapper = mount()
+    await startEditingSection(wrapper)
+    await flushPromises()
+    const select = wrapper.get('#repo-host-provider')
+    expect(select.attributes('disabled')).toBeDefined()
+    expect(select.findAll('option')).toHaveLength(1)
+  })
+
   it('says so when no key is pinned yet', () => {
     expect(mount({ host: host({ ssh_host_key: null }) }).text()).toContain('Not pinned yet')
   })

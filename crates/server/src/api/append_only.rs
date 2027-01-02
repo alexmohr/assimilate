@@ -2308,6 +2308,7 @@ mod tests {
                 ApiJson(crate::api::repo_hosts::UpdateRepoHostRequest {
                     ssh_host: ssh_host.to_owned(),
                     ssh_port,
+                    provider: None,
                 }),
             )
         };

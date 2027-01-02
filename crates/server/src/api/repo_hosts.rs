@@ -178,13 +178,16 @@ pub async fn get_repo_host(
     Ok(Json(load_host_response(&state, host).await?))
 }
 
-/// Request payload for changing where a repository host is reached.
+/// Request payload for changing where a repository host is reached and who
+/// runs it.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateRepoHostRequest {
     /// Hostname or IP borg connects to. Unique across hosts.
     pub ssh_host: String,
     /// SSH port (1-65535).
     pub ssh_port: i32,
+    /// The hosting service the host belongs to. Left out, it stays as it is.
+    pub provider: Option<HostProvider>,
 }
 
 #[utoipa::path(
@@ -200,21 +203,25 @@ pub struct UpdateRepoHostRequest {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Not found"),
-        (status = 409, description = "Another host already has this hostname"),
+        (status = 409, description = "Another host already has this hostname, or a login of the \
+                                     host is append-only while its provider changes"),
     )
 )]
-/// Change where a repository host is reached (admin only).
+/// Change where a repository host is reached, and its provider (admin only).
 ///
 /// Applies to every repository on the host: each is marked as relocated, so
 /// its agents confirm the move before writing to it again. The pinned host key
 /// is kept - a renamed machine presents the same key, and one that does not is
-/// refused rather than trusted.
+/// refused rather than trusted. A new provider moves nothing: the agents are
+/// only told which borg the host runs.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::BadRequest`] for an empty hostname, one that is not a
-/// host name or IP address, or an invalid port,
-/// [`ApiError::Conflict`] if another host already has the hostname, or
+/// host name or IP address, an invalid port, or a provider that does not fit
+/// the port or the repositories on the host,
+/// [`ApiError::Conflict`] if another host already has the hostname, or if the
+/// provider changes while a login of the host is append-only, or
 /// [`ApiError::NotFound`] if the host does not exist.
 pub async fn update_repo_host(
     State(state): State<AppState>,
@@ -228,15 +235,21 @@ pub async fn update_repo_host(
     ssh_host.parse::<SshHost>()?;
     validate_port(req.ssh_port)?;
 
-    let host =
-        db::repo_hosts::update_repo_host_address(&state.pool, repo_host_id, ssh_host, req.ssh_port)
-            .await?;
+    let host = db::repo_hosts::update_repo_host(
+        &state.pool,
+        repo_host_id,
+        ssh_host,
+        req.ssh_port,
+        req.provider,
+    )
+    .await?;
     move_append_only_logins(&state).await?;
     info!(
         repo_host_id,
         ssh_host = %host.ssh_host,
         ssh_port = host.ssh_port,
-        "repository host address updated"
+        provider = %host.provider,
+        "repository host updated"
     );
     push_config_for_host(&state, repo_host_id).await?;
     Ok(Json(load_host_response(&state, host).await?))
@@ -497,6 +510,7 @@ mod tests {
                 ApiJson(UpdateRepoHostRequest {
                     ssh_host: ssh_host.to_owned(),
                     ssh_port: 22,
+                    provider: None,
                 }),
             )
             .await;
@@ -689,6 +703,103 @@ mod tests {
             matches!(refused, Err(ApiError::BadRequest(ref m)) if m.contains("hetzner")),
             "{refused:?}"
         );
+    }
+
+    /// Has an admin set the provider of the host `repo` is on.
+    async fn set_provider(
+        state: &AppState,
+        repo: &db::RepoRow,
+        ssh_port: i32,
+        provider: Option<HostProvider>,
+    ) -> Result<Json<RepoHostResponse>, ApiError> {
+        let host = db::repo_hosts::get_repo_host(&state.pool, repo.repo_host_id).await?;
+        update_repo_host(
+            State(state.clone()),
+            admin(),
+            Path(repo.repo_host_id),
+            ApiJson(UpdateRepoHostRequest {
+                ssh_host: host.ssh_host,
+                ssh_port,
+                provider,
+            }),
+        )
+        .await
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_provider_of_an_existing_host_can_be_set(pool: sqlx::PgPool) {
+        let repo = add_repo_for_provider(&pool, "r", "u4.your-storagebox.de", 23, None)
+            .await
+            .unwrap();
+        let state = crate::test_support::build_test_state(pool, b"repo-host-provider");
+
+        let Json(changed) = set_provider(&state, &repo, 23, Some(HostProvider::Hetzner))
+            .await
+            .unwrap();
+        assert_eq!(changed.provider, HostProvider::Hetzner);
+        let now = db::get_repo_with_passphrase(&state.pool, repo.id)
+            .await
+            .unwrap();
+        assert!(!now.relocation_pending, "the repositories did not move");
+
+        // Left out, it stays, and a wrong choice can be corrected.
+        let Json(kept) = set_provider(&state, &repo, 23, None).await.unwrap();
+        assert_eq!(kept.provider, HostProvider::Hetzner);
+        let Json(back) = set_provider(&state, &repo, 23, Some(HostProvider::Generic))
+            .await
+            .unwrap();
+        assert_eq!(back.provider, HostProvider::Generic);
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_provider_that_does_not_fit_the_host_is_refused(pool: sqlx::PgPool) {
+        let name = "u5.your-storagebox.de";
+        let repo = add_repo_for_provider(&pool, "two", name, 23, None)
+            .await
+            .unwrap();
+        let state = crate::test_support::build_test_state(pool, b"repo-host-misfit");
+
+        let port = set_provider(&state, &repo, 22, Some(HostProvider::Hetzner)).await;
+        assert!(
+            matches!(port, Err(ApiError::BadRequest(ref m)) if m.contains("port 23")),
+            "{:?}",
+            port.err()
+        );
+
+        crate::test_support::make_borg_2(&state.pool, repo.id).await;
+        let borg_2 = set_provider(&state, &repo, 23, Some(HostProvider::Hetzner)).await;
+        assert!(
+            matches!(borg_2, Err(ApiError::BadRequest(ref m)) if m.contains("such as two")),
+            "{:?}",
+            borg_2.err()
+        );
+
+        let host = host_named(&state.pool, name).await.unwrap();
+        assert_eq!(host.provider, HostProvider::Generic);
+    }
+
+    #[ignore = "requires DATABASE_URL"]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_provider_stays_while_a_login_is_append_only(pool: sqlx::PgPool) {
+        let repo = add_repo_for_provider(&pool, "r", "u6.your-storagebox.de", 23, None)
+            .await
+            .unwrap();
+        db::append_only::upsert_login(&pool, repo.repo_host_id, "u")
+            .await
+            .unwrap();
+        let state = crate::test_support::build_test_state(pool, b"repo-host-append-only");
+
+        let refused = set_provider(&state, &repo, 23, Some(HostProvider::Hetzner)).await;
+        assert!(
+            matches!(refused, Err(ApiError::Conflict(ref m)) if m.contains("append-only")),
+            "{:?}",
+            refused.err()
+        );
+        // The rest of the host can still be saved.
+        let saved = set_provider(&state, &repo, 23, Some(HostProvider::Generic)).await;
+        assert!(saved.is_ok(), "{:?}", saved.err());
     }
 
     #[ignore = "requires DATABASE_URL"]

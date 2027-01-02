@@ -163,6 +163,39 @@ test.describe('Agent detail', () => {
     expect(deployBody).toMatchObject({ force: true, ssh_host: '10.0.0.9' })
   })
 
+  // An SSH deploy needs Linux with systemd, which neither a Mac nor a container has.
+  test('redeploy agent is not offered where nothing installs over SSH', async ({ page }) => {
+    await page.route(
+      (url) => url.pathname === '/api/agents',
+      async (route) => {
+        const response = await route.fetch()
+        const agents = (await response.json()) as Record<string, unknown>[]
+        const host_policy = {
+          policy: {
+            updates: 'signed',
+            hooks: 'any',
+            restore: 'anywhere',
+            database_dumps: true,
+            vms: true,
+            ssh_deploy: true,
+          },
+          source: 'default',
+          hook_scripts: [],
+          runs_as_root: true,
+          self_update: 'unsupported',
+          release_key: null,
+        }
+        await route.fulfill({ response, json: agents.map((agent) => ({ ...agent, host_policy })) })
+      },
+    )
+    await openAgent(page)
+
+    await page.getByRole('button', { name: 'More agent actions' }).click()
+    const menu = page.locator('.overflow-menu-item')
+    await expect(menu.filter({ hasText: 'Regenerate token' })).toBeVisible()
+    await expect(menu.filter({ hasText: 'Redeploy agent' })).toHaveCount(0)
+  })
+
   // The agent page has no Logs tab of its own: its run history is the
   // Activity log, narrowed to the agent, one line per run that opens on its
   // output.

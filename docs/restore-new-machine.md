@@ -49,7 +49,7 @@ Install borg and the agent on the new machine. The agent must run as root to giv
 
 **Under the old hostname**, use one of these. The [install command](agents.md#install-with-one-command) refuses a hostname that is already registered.
 
-- Choose **Redeploy agent** from the **...** menu of the lost machine's agent page, or **Upgrade agent** if the header offers it. The server installs the agent over SSH and gives it a new token. The new machine has a new SSH host key, so the server asks you to [confirm it](ssh-host-keys.md#confirming-a-host-key).
+- Choose **Redeploy agent** from the **...** menu of the lost machine's agent page, or **Upgrade agent** if the header offers it. The server installs the agent over SSH and gives it a new token. The new machine has a new SSH host key, so the server asks you to [confirm it](ssh-host-keys.md#confirming-a-host-key). Not available if the lost machine ran a Windows, macOS or container agent: use the next way.
 - Choose **Regenerate token** from the same menu, and [install the agent by hand](agents.md#manual) with that token. Set `BORG_HOSTNAME` if the machine does not report the old hostname itself.
 
 Both lock the lost machine out once the new agent is in, which is what you want for a stolen one.

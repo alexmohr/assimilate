@@ -197,7 +197,8 @@ pub async fn query_available_agent_version(binary_dir: &std::path::Path) -> Opti
         (status = 404, description = "No such agent, or one the caller may not see"),
         (status = 409, description = "Hostname is ambiguous; specify a domain, or a deploy of \
             this agent is already running, or the host's SSH key is not pinned (the body's \
-            `host_key` is the key it presents)"),
+            `host_key` is the key it presents), or the host's policy turns deploys over SSH off, \
+            or its agent does not run on Linux with systemd"),
         (status = 500, description = "Agent binary not found or internal error"),
     )
 )]
@@ -456,30 +457,36 @@ pub(crate) fn agent_runs(agent: &db::AgentRow, target_version: &str) -> bool {
     )
 }
 
-/// Refuses to deploy over SSH to a host whose policy turns that off.
+/// Refuses to deploy over SSH to a host whose policy turns that off, or
+/// where it cannot install the agent.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Conflict`] saying so.
 pub(crate) fn ensure_ssh_deploy_allowed(agent: &db::AgentRow) -> Result<(), ApiError> {
-    let allowed = agent
-        .host_policy
-        .as_ref()
-        .is_none_or(|report| report.policy.ssh_deploy);
-    if allowed {
-        Ok(())
-    } else {
-        Err(ApiError::Conflict(format!(
+    let Some(report) = agent.host_policy.as_ref() else {
+        return Ok(());
+    };
+    if !report.policy.ssh_deploy {
+        return Err(ApiError::Conflict(format!(
             "the policy on {} turns deploy over SSH off (ssh_deploy = false in {}); upgrade the \
              agent on the host, or let it update itself",
             agent.hostname,
             shared::host_policy::POLICY_FILE
-        )))
+        )));
     }
+    if !report.can_install_over_ssh() {
+        return Err(ApiError::Conflict(format!(
+            "a deploy over SSH needs Linux with systemd, which the agent on {} does not run on; \
+             install or upgrade it on the host",
+            agent.hostname
+        )));
+    }
+    Ok(())
 }
 
 /// Checks an SSH upgrade of `agent` at `ssh` as a deploy from the dialog is
-/// checked: the host's policy must allow it, a holder of **Upgrade Agent**
+/// checked: the host must allow and support it, a holder of **Upgrade Agent**
 /// who is not an admin may only use the destination recorded for the agent,
 /// and the host's SSH key must be pinned.
 ///

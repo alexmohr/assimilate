@@ -256,14 +256,30 @@ function deployButtonLabel(): string | null {
   return agent.value.agent_version === availableAgentVersion.value ? null : 'Upgrade'
 }
 
-/** Suppressed where it cannot be acted on, so the accented slot stays honest. */
+const canInstallOverSsh = computed(() => !refusesSshInstall(agent.value?.host_policy ?? null))
+
+/**
+ * Suppressed where it cannot be acted on, so the accented slot stays honest:
+ * without SSH, an upgrade needs to know which version the server's build is.
+ */
 const headerDeployLabel = computed(() =>
-  !isImported.value && authStore.canDeployAgent ? deployButtonLabel() : null,
+  !isImported.value &&
+  authStore.canDeployAgent &&
+  (canInstallOverSsh.value || availableAgentVersion.value !== null)
+    ? deployButtonLabel()
+    : null,
 )
 
-/** Once an agent has been deployed at least once, it can always be redeployed. */
+/**
+ * Once an agent has been deployed at least once, it can always be redeployed,
+ * save where nothing is installed over SSH.
+ */
 const canRedeploy = computed(
-  () => !isImported.value && authStore.canDeployAgent && !!agent.value?.agent_version,
+  () =>
+    !isImported.value &&
+    authStore.canDeployAgent &&
+    canInstallOverSsh.value &&
+    !!agent.value?.agent_version,
 )
 
 async function forgetFinishedRollout(): Promise<void> {
@@ -283,8 +299,7 @@ async function openDeployDialog(target: AgentRow): Promise<void> {
     canSsh: authStore.canDeployAgent,
   }
   // An SSH deploy installs on Linux with systemd only: the dialog says what to do instead.
-  const byHand = refusesSshInstall(target.host_policy) && availableAgentVersion.value !== null
-  if (upgradePlan(target, context).kind !== 'self_update' && !byHand) {
+  if (upgradePlan(target, context).kind !== 'self_update' && canInstallOverSsh.value) {
     openSshDeploy()
     return
   }
@@ -1294,9 +1309,7 @@ watch(wsStatus, (newStatus, oldStatus) => {
       :can-ssh="authStore.canDeployAgent"
       :backing-up="new Set(hasActiveBackups ? [agent.id] : [])"
       :rollout="upgradeRollout"
-      :offer-ssh="
-        agent.host_policy?.policy.ssh_deploy !== false && !refusesSshInstall(agent.host_policy)
-      "
+      :offer-ssh="agent.host_policy?.policy.ssh_deploy !== false && canInstallOverSsh"
       @close="showSelfUpdateDialog = false"
       @use-ssh="openSshDeploy"
     />

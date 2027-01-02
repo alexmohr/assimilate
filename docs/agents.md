@@ -599,6 +599,8 @@ Choose **Upgrade over SSH instead** when the host cannot fetch the build, for ex
 
 Once an agent is already running the latest version, the header no longer offers **Upgrade agent** — there is nothing newer to install. The host it runs on can still lose its installation, though (a reimage, a wiped disk, a systemd unit that was hand-edited into a broken state), and reconnecting it needs the same SSH push used for the original install.
 
+The menu offers **Redeploy agent** only where an SSH deploy works, on Linux with systemd. For a macOS, container or Windows agent, which the server also refuses to deploy to over SSH, [install the agent on the host](#agent-deployment) again. If the host now runs Linux with systemd, [install the agent by hand](#manual) with a token from **Regenerate token**; once it connects, **Redeploy agent** is available.
+
 1. Open the agent detail page and choose **Redeploy agent** from the header's **...** menu.
 2. Fill in the SSH connection fields as for a normal deploy.
 3. Click **Redeploy agent**. The server reinstalls the binary and systemd unit and regenerates the token, exactly as an upgrade would — the only difference is that it proceeds even though the agent already reports the current version.

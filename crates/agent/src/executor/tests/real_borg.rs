@@ -354,6 +354,43 @@ async fn a_file_below_a_link_of_the_archive_stays_in_the_staging_directory() {
     assert!(led_to.next_entry().await.unwrap().is_none());
 }
 
+/// borg takes a link away before it writes a file of the same name, so the
+/// staging check only has to look at the folders above it.
+#[tokio::test]
+#[ignore = "requires ASSIMILATE_TEST_BORG, a borg 1.4"]
+async fn a_restored_file_replaces_a_link_of_its_name() {
+    let host = Host::start().await;
+    let (file, outside) = (host.dir.path().join("f"), host.dir.path().join("outside"));
+    tokio::fs::write(&file, "restored").await.unwrap();
+    tokio::fs::write(&outside, "kept").await.unwrap();
+    let made = host
+        .borg()
+        .run(
+            &["create", "::plain", &file.display().to_string()],
+            &borg_env(&host.target),
+        )
+        .await
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let staging = host.dir.path().join("staging");
+    let target = staging.join(file.strip_prefix("/").unwrap());
+    tokio::fs::create_dir_all(target.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::symlink(&outside, &target).await.unwrap();
+
+    let rules = RestoreRules::Staging(staging);
+    let restored = host.restore_paths(rules, ("plain", &[]), "staging").await;
+    assert_eq!(restored, (true, 1, None));
+    let found = tokio::fs::symlink_metadata(&target).await.unwrap();
+    assert!(found.is_file(), "the link is gone");
+    assert_eq!(
+        tokio::fs::read_to_string(&target).await.unwrap(),
+        "restored"
+    );
+    assert_eq!(tokio::fs::read_to_string(&outside).await.unwrap(), "kept");
+}
+
 /// Retention keeps one archive an hour, so the second backup prunes the first,
 /// or the third the second when the hour ends in between.
 #[tokio::test]

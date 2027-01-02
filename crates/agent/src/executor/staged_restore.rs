@@ -65,7 +65,8 @@ enum Escape {
 struct Places {
     /// Whether `Link` and `link` are the same file, see [`ignores_case`].
     ignore_case: bool,
-    /// What must not be a symbolic link: borg goes through it.
+    /// What must not be a symbolic link: borg goes through it. An item's own
+    /// path is not in here, as borg replaces whatever link is there.
     passed: HashSet<PathBuf>,
     /// The links, as [`Self::compared`] has them.
     links: HashSet<PathBuf>,

@@ -32,7 +32,8 @@ pub struct Claim {
     /// one.
     pub archived_at: Option<Timestamp>,
     /// Whether it was set aside as incomplete, which gives an archive that
-    /// may be older than the last look a new name.
+    /// may be older than the last look a new name. Set-aside archives are
+    /// pruned on their own, so made-up ones do not push out complete backups.
     pub set_aside: bool,
 }
 

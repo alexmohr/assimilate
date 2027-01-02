@@ -244,12 +244,16 @@ async fn an_sqlite_restore_on_the_host_needs_a_database_there() {
     let link = host.path("link.db");
     tokio::fs::symlink(&database, &link).await.unwrap();
     let planted = host.file("agent/app.db", b"SQLite format 3\0").await;
+    tokio::fs::symlink(host.path("agent"), host.path("data"))
+        .await
+        .unwrap();
     let crontab = host.file("crontab", b"SQLite format").await;
     for (file, problem) in [
         (planted, "the files the agent writes"),
         (crontab, "is not an SQLite database"),
         (host.path("missing.db"), "cannot be read"),
         (link, "is a symbolic link"),
+        (host.path("data/app.db"), "leads through the symbolic link"),
     ] {
         let refusal = check(file).await.unwrap_err().to_string();
         assert!(refusal.contains(problem), "{refusal}");

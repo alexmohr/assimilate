@@ -221,6 +221,76 @@ async fn a_report_accounts_only_for_what_its_run_can_have_written(pool: PgPool) 
     assert_eq!(fx.look(&[(&set_aside, within)]).await, none);
 }
 
+#[test]
+fn a_run_without_a_name_accounts_for_one_archive_at_most() {
+    let write = |&(name, unnamed_report): &(&str, Option<i64>)| WriteRow {
+        archive_name: name.to_owned(),
+        unnamed_report,
+    };
+    let accounted = |writes: &[(&str, Option<i64>)]| {
+        let writes: Vec<_> = writes.iter().map(write).collect();
+        let mut names = accounted_for(&writes);
+        names.sort();
+        names
+    };
+    let none = Vec::<String>::new();
+    assert_eq!(accounted(&[]), none);
+    assert_eq!(accounted(&[("a", Some(1))]), ["a"]);
+    assert_eq!(accounted(&[("a", Some(1)), ("b", Some(1))]), none);
+
+    // A run that named its archive leaves the other to the nameless one.
+    let one_named = [("a", Some(1)), ("a", None), ("b", Some(1))];
+    assert_eq!(accounted(&one_named), ["a", "b"]);
+
+    // `a` and `b` both make room, so that `c` gets the only run it has.
+    let chain = [
+        ("a", Some(1)),
+        ("a", Some(2)),
+        ("a", Some(3)),
+        ("b", Some(1)),
+        ("b", Some(2)),
+        ("c", Some(1)),
+    ];
+    assert_eq!(accounted(&chain), ["a", "b", "c"]);
+
+    // Three for two runs, whichever comes first. `z` has nothing to do with it.
+    let crowded = [
+        ("a", Some(1)),
+        ("a", Some(2)),
+        ("b", Some(1)),
+        ("c", Some(2)),
+        ("z", Some(3)),
+    ];
+    assert_eq!(accounted(&crowded), ["z"]);
+}
+
+/// One interrupted backup does not vouch for everything dated while it ran.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn an_interrupted_run_does_not_account_for_several_archives(pool: PgPool) {
+    let fx = Fixture::new(pool).await;
+    assert_eq!(fx.look_at(&[], ago(days(7))).await, Vec::<String>::new());
+    let start = ago(days(1));
+    let at = Some(start.checked_add(minutes(30)).unwrap());
+    let (planted, real) = (fx.name("planted"), fx.name("real"));
+    fx.report(None, start).await;
+    let listed = [(planted.as_str(), at), (&real, at)];
+    assert_eq!(fx.look(&listed).await, [planted.clone(), real.clone()]);
+    look_for_late_reports(&fx.pool).await.unwrap();
+    assert_eq!(fx.noted().await, [planted.clone(), real.clone()]);
+
+    // With the one that is not wanted on its way out, the other is the run's.
+    db::append_only::queue_deletion(&fx.pool, fx.repo_id, &planted, "admin", false)
+        .await
+        .unwrap();
+    db::append_only::end_deletion_delay(&fx.pool, fx.repo_id, &planted)
+        .await
+        .unwrap();
+    look_for_late_reports(&fx.pool).await.unwrap();
+    assert_eq!(fx.noted().await, Vec::<String>::new());
+    assert_eq!(fx.look(&listed).await, Vec::<String>::new());
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn only_what_a_prune_would_take_into_account_is_looked_at(pool: PgPool) {

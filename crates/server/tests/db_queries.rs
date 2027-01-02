@@ -20596,9 +20596,7 @@ mod undo_deletes_queries {
             unreported::list_accepted(&pool, repo_id, &[])
                 .await
                 .map(drop),
-            unreported::list_reported(&pool, repo_id, &[])
-                .await
-                .map(drop),
+            unreported::list_writes(&pool, repo_id, &[]).await.map(drop),
             unreported::accept(&pool, repo_id, &[], now).await,
             unreported::record(&pool, repo_id, &[]).await,
             unreported::retain(&pool, repo_id, &[]).await,

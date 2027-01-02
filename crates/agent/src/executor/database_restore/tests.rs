@@ -678,6 +678,51 @@ async fn a_host_that_limits_hooks_checks_where_a_restore_goes() {
     );
 }
 
+/// Whoever may write to the database's directory can put a link there after the
+/// restore was let through.
+#[tokio::test]
+async fn a_file_replaced_with_a_link_while_borg_reads_is_not_written() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    tokio::fs::create_dir(&bin).await.unwrap();
+    install_sqlite3(&bin).await;
+    let file = dir.path().join("app.db").to_string_lossy().into_owned();
+    let other = dir.path().join("other");
+    for database in [file.as_ref(), other.as_path()] {
+        tokio::fs::write(database, b"SQLite format 3\0")
+            .await
+            .unwrap();
+    }
+    let borg = dir.path().join("borg");
+    let script = format!(
+        "#!/bin/sh\ncase $1 in extract) ln -sf '{}' '{file}'; echo 'SELECT 1;';; esac\n",
+        other.display()
+    );
+    tokio::fs::write(&borg, script).await.unwrap();
+    tokio::fs::set_permissions(&borg, std::fs::Permissions::from_mode(0o755))
+        .await
+        .unwrap();
+    let (restore, mut runtimes) = restoring_sqlite(&file, &file);
+    runtimes.host_sqlite.bin_dir = Some(bin.to_string_lossy().into_owned());
+    let guard = crate::host_policy::Guard::below(dir.path());
+
+    let reply = run_task_under(
+        DatabaseRules::Guarded(guard),
+        restore,
+        runtimes,
+        Borg::with_extra_env(borg, Vec::new()),
+    )
+    .await;
+
+    assert!(error(&reply).contains("is a symbolic link"), "{reply}");
+    assert!(
+        !tokio::fs::try_exists(bin.join("log")).await.unwrap(),
+        "sqlite3 never ran"
+    );
+}
+
 #[tokio::test]
 async fn the_dump_stays_ended_once_borg_has() {
     let StreamingBorg { child, stdout, .. } = Borg::with_extra_env(PathBuf::from("sh"), Vec::new())

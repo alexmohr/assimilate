@@ -47,16 +47,26 @@ const DROP_SCRIPT: &str = concat!(remove_function!(), r#"remove "$1""#);
 /// is loaded with [`LOAD_ARGS`]: it comes from an archive, and may hold
 /// anything.
 ///
+/// Loading it can take long. A database file that is replaced with a symbolic
+/// link meanwhile is left alone: whoever may write to its directory would
+/// choose what is overwritten. One that was a link from the start is followed;
+/// a host's policy refuses those before.
+///
 /// Arguments: the database file, then `sqlite3`.
 const RESTORE_SCRIPT: &str = concat!(
     "set -e\n",
     remove_function!(),
     r#"file=$1 program=$2
 cd -- "$(dirname -- "$file")"
+if [ -h "$file" ]; then link=1; else link=; fi
 scratch=.assimilate-restore-$$
 trap 'remove "$scratch"' EXIT
 remove "$scratch"
 "$program" -safe -bail -cmd ".dbconfig defensive off" "$scratch"
+if [ -z "$link" ] && [ -h "$file" ]; then
+  echo "assimilate: $file became a symbolic link during the restore" >&2
+  exit 1
+fi
 "$program" -bail "$file" ".restore $scratch"
 "#
 );
@@ -350,6 +360,48 @@ mod tests {
                     .success()
             );
             assert!(!tokio::fs::try_exists(&copy).await.unwrap());
+        }
+
+        #[tokio::test]
+        async fn a_link_is_followed_only_if_it_was_one_all_along() {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let dir = tempfile::tempdir().unwrap();
+            let other = dir.path().join("other.db");
+            query(&other, "CREATE TABLE t(v TEXT);").await;
+            let file = dir.path().join("app.db");
+            tokio::fs::symlink(&other, &file).await.unwrap();
+            let mut restore = restoring(DatabaseRestoreTarget::Original);
+            restore.database = file.to_string_lossy().into_owned();
+            let dump = "CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('kept');\n";
+
+            let sqlite = Sqlite { program: "sqlite3" };
+            let followed = sh(&sqlite.restore(&restore), dump).await;
+            assert!(followed.status.success(), "{followed:?}");
+            assert_eq!(query(&other, "SELECT v FROM t;").await, "kept");
+
+            tokio::fs::remove_file(&file).await.unwrap();
+            query(&file, "CREATE TABLE t(v TEXT);").await;
+            query(&other, "UPDATE t SET v = 'untouched';").await;
+            // Puts the link there while the dump is loaded.
+            let swapping = dir.path().join("swapping");
+            let script = format!(
+                "#!/bin/sh\nln -sf '{}' '{}'\nexec sqlite3 \"$@\"\n",
+                other.display(),
+                file.display()
+            );
+            tokio::fs::write(&swapping, script).await.unwrap();
+            tokio::fs::set_permissions(&swapping, std::fs::Permissions::from_mode(0o755))
+                .await
+                .unwrap();
+            let sqlite = Sqlite {
+                program: swapping.to_str().unwrap(),
+            };
+            let refused = sh(&sqlite.restore(&restore), dump).await;
+            assert!(!refused.status.success(), "{refused:?}");
+            let said = String::from_utf8_lossy(&refused.stderr);
+            assert!(said.contains("became a symbolic link"), "{said}");
+            assert_eq!(query(&other, "SELECT v FROM t;").await, "untouched");
         }
 
         #[tokio::test]

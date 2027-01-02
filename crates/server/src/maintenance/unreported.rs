@@ -15,7 +15,7 @@
 //! the last look then, which is what bounds the harm: older backups are
 //! pruned no faster than by backups that did run.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use shared::{
     archive_names::{is_set_aside, matches_legacy, matches_schedule, original_name},
@@ -27,7 +27,7 @@ use super::listing::Listing;
 use crate::{
     db::{
         self,
-        unreported_archives::{Claim, UnreportedRow, WriterRow},
+        unreported_archives::{Claim, UnreportedRow, WriteRow, WriterRow},
     },
     error::ApiError,
 };
@@ -53,6 +53,72 @@ fn claims(archive: &UnreportedRow, writers: &[WriterRow]) -> Vec<Claim> {
             }
         })
         .collect()
+}
+
+/// The archives `writes` accounts for. A run that did not name its archive
+/// wrote one at most. Where more archives than such runs are left, nobody can
+/// tell which are real, so none of them is accounted for.
+fn accounted_for(writes: &[WriteRow]) -> Vec<String> {
+    let mut named = HashSet::new();
+    let mut unnamed: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
+    for write in writes {
+        let archive = write.archive_name.as_str();
+        match write.unnamed_report {
+            Some(report) => unnamed.entry(archive).or_default().push(report),
+            None => {
+                named.insert(archive);
+            }
+        }
+    }
+    unnamed.retain(|archive, _| !named.contains(archive));
+    let contended = contended(&unnamed);
+    named
+        .into_iter()
+        .chain(unnamed.into_keys().filter(|a| !contended.contains(a)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The archives of `runs`, each with the runs that may have written it, that
+/// share too few runs to have one each. Gives every archive a run of its own,
+/// moving others to another of their runs to make room. Where that fails, the
+/// archives that were in the way compete for the same runs.
+fn contended<'a>(runs: &BTreeMap<&'a str, Vec<i64>>) -> HashSet<&'a str> {
+    let mut contended = HashSet::new();
+    let mut archive_of: HashMap<i64, &str> = HashMap::new();
+    let mut run_of: HashMap<&str, i64> = HashMap::new();
+    for &archive in runs.keys() {
+        // The runs looked at, each with the archive that would get it.
+        let mut wanted: HashMap<i64, &str> = HashMap::new();
+        let mut looking = vec![archive];
+        let mut next = 0;
+        let mut free = None;
+        while free.is_none()
+            && let Some(&by) = looking.get(next)
+        {
+            next = next.saturating_add(1);
+            for &run in runs.get(by).into_iter().flatten() {
+                if wanted.contains_key(&run) {
+                    continue;
+                }
+                wanted.insert(run, by);
+                if let Some(&holder) = archive_of.get(&run) {
+                    looking.push(holder);
+                } else {
+                    free = Some(run);
+                    break;
+                }
+            }
+        }
+        if free.is_none() {
+            contended.extend(looking);
+        }
+        while let Some((run, by)) = free.and_then(|run| Some((run, *wanted.get(&run)?))) {
+            archive_of.insert(run, by);
+            free = run_of.insert(by, run);
+        }
+    }
+    contended
 }
 
 /// Which of some archives a run accounts for.
@@ -92,7 +158,8 @@ async fn sort_out(
         .flat_map(|(_, claims)| claims)
         .cloned()
         .collect();
-    let reported = db::unreported_archives::list_reported(pool, repo_id, &claimed).await?;
+    let writes = db::unreported_archives::list_writes(pool, repo_id, &claimed).await?;
+    let reported = accounted_for(&writes);
     let unreported = candidates
         .into_iter()
         .map(|(archive, _)| archive)

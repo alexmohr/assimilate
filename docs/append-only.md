@@ -262,6 +262,7 @@ Which archives a prune keeps depends on their names and dates, and whoever holds
 
 - was reported for the host and the schedule in the archive's name. For a name from before schedule ids existed, any run of the host counts.
 - was under way at the time borg has for the archive, give or take an hour.
+- named the archive, or ended without naming one, as when its agent was stopped. Such a run accounts for one archive. If more archives than such runs are dated then, nobody can tell which one is real, so all of them count as having no backup run.
 
 The archive's time must also not lie in the future, or before the last maintenance that found nothing wrong: it was not there then. If an archive does not match, the run **stops** and prunes nothing. **Maintenance stopped** names it, and the **Archives vanished** event is sent.
 

@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT c.name AS \"archive_name!\",\n               CASE WHEN b.archive_name IS NULL THEN b.id END AS unnamed_report\n           FROM UNNEST($2::text[], $3::text[], $4::bigint[], $5::timestamptz[], $6::bool[])\n               AS c(name, hostname, schedule_id, archived_at, set_aside)\n           JOIN repo_maintenance m ON m.repo_id = $1\n           JOIN backup_reports b ON b.repo_id = $1\n               AND (b.archive_name = c.name OR b.archive_name IS NULL)\n               AND b.status NOT IN ('pending', 'skipped')\n           JOIN agents a ON a.id = b.agent_id AND a.hostname = c.hostname\n           WHERE CASE WHEN c.schedule_id IS NULL\n                     THEN b.run_id IS NOT NULL OR b.borg_command IS NOT NULL\n                     ELSE b.schedule_id = c.schedule_id END\n             AND c.archived_at <= NOW() + INTERVAL '1 hour'\n             AND (c.set_aside OR m.archives_accepted_at IS NULL\n                  OR c.archived_at >= m.archives_accepted_at - INTERVAL '1 hour')\n             AND c.archived_at >= b.started_at - INTERVAL '1 hour'\n             AND c.archived_at <= INTERVAL '1 hour'\n                 + CASE WHEN b.status = 'started' THEN NOW() ELSE b.finished_at END",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "unnamed_report",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "TextArray",
+        "Int8Array",
+        "TimestamptzArray",
+        "BoolArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "cc171e09c9085415476ecc48e23b36afdad5599a60cbbaed02fb2f588aa49728"
+}

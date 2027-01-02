@@ -36,6 +36,16 @@ pub struct Claim {
     pub set_aside: bool,
 }
 
+/// A run that may have written a claimed archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteRow {
+    /// The archive's name.
+    pub archive_name: String,
+    /// The report of a run that did not name its archive, which may have
+    /// written any one of several. `None` if the run named this one.
+    pub unnamed_report: Option<i64>,
+}
+
 /// Every backup schedule writing to the repository, enabled or not, once per
 /// agent.
 ///
@@ -99,30 +109,33 @@ pub async fn list_accepted(
 }
 
 /// The archives of `claims` that a run reported by the named agent, of the
-/// named schedule, accounts for. The time borg has for the archive must lie
-/// within that run, neither in the future nor before maintenance last looked:
-/// it was not there then. Clocks may be off by an hour.
+/// named schedule, may have written, once for each such run. The time borg
+/// has for the archive must lie within that run, neither in the future nor
+/// before maintenance last looked: it was not there then. Clocks may be off by
+/// an hour.
 ///
 /// A run that ended without naming an archive, as one whose agent was
-/// stopped, still accounts for one written while it ran. The reports a sync
+/// stopped, may have written any one dated while it ran. The reports a sync
 /// makes up for the archives it finds account for nothing: they have no
 /// schedule, run or command.
 ///
 /// # Errors
 ///
 /// Returns [`ApiError::Database`] if the query fails.
-pub async fn list_reported(
+pub async fn list_writes(
     pool: &PgPool,
     repo_id: i64,
     claims: &[Claim],
-) -> Result<Vec<String>, ApiError> {
+) -> Result<Vec<WriteRow>, ApiError> {
     let names: Vec<&str> = claims.iter().map(|c| c.archive_name.as_str()).collect();
     let hostnames: Vec<&str> = claims.iter().map(|c| c.hostname.as_str()).collect();
     let schedules: Vec<Option<i64>> = claims.iter().map(|c| c.schedule_id).collect();
     let times: Vec<Option<Timestamp>> = claims.iter().map(|c| c.archived_at).collect();
     let set_aside: Vec<bool> = claims.iter().map(|c| c.set_aside).collect();
-    sqlx::query_scalar!(
-        r#"SELECT DISTINCT c.name AS "name!"
+    sqlx::query_as!(
+        WriteRow,
+        r#"SELECT DISTINCT c.name AS "archive_name!",
+               CASE WHEN b.archive_name IS NULL THEN b.id END AS unnamed_report
            FROM UNNEST($2::text[], $3::text[], $4::bigint[], $5::timestamptz[], $6::bool[])
                AS c(name, hostname, schedule_id, archived_at, set_aside)
            JOIN repo_maintenance m ON m.repo_id = $1

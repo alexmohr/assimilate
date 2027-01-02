@@ -78,7 +78,7 @@ The agent reports its policy each time it connects. The agent's **Settings > Hos
 - The virtual machine restore ends with a command to run on the host when `restore = "staging"`.
 - **VM snapshots** says who takes them: the agent itself as root, the helper, or nobody because the helper is missing. **Allowed VMs** and **VM staging folder** show `vm_domains` and `vm_staging_dir`.
 - **Upgrade all** shows a host with `updates = "off"` as **Locked by host**.
-- **Deploy agent** is refused for a host with `ssh_deploy = false`.
+- **Deploy agent** is refused for a host with `ssh_deploy = false`. A Windows, macOS or container agent is refused whatever its policy says, because an SSH deploy needs Linux with systemd.
 
 The report is information for the UI only. The agent enforces the policy itself, whatever the server sends.
 

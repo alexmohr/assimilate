@@ -311,6 +311,60 @@ async fn a_host_that_turns_ssh_deploy_off_is_refused(pool: PgPool) {
     );
 }
 
+/// Nothing is installed over SSH on a Mac, in a container or on Windows, so
+/// the deploy dialog and a rollout both refuse one before connecting.
+#[ignore = "requires DATABASE_URL"]
+#[sqlx::test(migrations = "./migrations")]
+async fn a_host_without_systemd_is_refused_over_ssh(pool: PgPool) {
+    let state = build_test_state(pool.clone(), b"agent-upgrade-test-key");
+    let auth = admin(&pool, "upgrade-admin").await;
+    let windows = HostPolicyReport {
+        source: PolicySource::Unsupported,
+        ..report(SelfUpdateStatus::Ready, true)
+    };
+    let target = SshTarget {
+        host: "192.0.2.1".to_owned(),
+        user: "root".to_owned(),
+        port: 22,
+        password: None,
+    };
+
+    for (hostname, policy) in [
+        ("mac", report(SelfUpdateStatus::Unsupported, true)),
+        ("windows", windows),
+    ] {
+        let agent = agent_with_policy(&pool, hostname, Some(policy)).await;
+        let refused = format!("needs Linux with systemd, which the agent on {hostname}");
+
+        let deploy = crate::api::deploy::deploy_agent(
+            State(state.clone()),
+            auth.clone(),
+            ClientIp::default(),
+            Path(hostname.to_owned()),
+            Query(DomainQuery { domain: None }),
+            ApiJson(DeployAgentRequest {
+                ssh_host: "192.0.2.1".to_owned(),
+                ssh_user: "root".to_owned(),
+                ssh_port: None,
+                ssh_password: None,
+                server_url: Some("https://backup.example".to_owned()),
+                force: true,
+            }),
+        )
+        .await;
+        assert!(
+            matches!(&deploy, Err(ApiError::Conflict(message)) if message.contains(&refused)),
+            "{deploy:?}"
+        );
+
+        let rollout = deploy::check_ssh_upgrade(deploy::DeployRole::Admin, &agent, &target).await;
+        assert!(
+            matches!(&rollout, Err(ApiError::Conflict(message)) if message.contains(&refused)),
+            "{rollout:?}"
+        );
+    }
+}
+
 #[ignore = "requires DATABASE_URL"]
 #[sqlx::test(migrations = "./migrations")]
 async fn there_is_no_rollout_until_one_starts(pool: PgPool) {

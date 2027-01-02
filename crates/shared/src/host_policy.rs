@@ -673,6 +673,13 @@ impl HostPolicyReport {
     pub const fn is_windows(&self) -> bool {
         matches!(self.source, PolicySource::Unsupported)
     }
+
+    /// Whether the agent runs where a deploy over SSH can install it, which
+    /// takes Linux with systemd: not on Windows, on macOS or in a container.
+    #[must_use]
+    pub const fn can_install_over_ssh(&self) -> bool {
+        !self.is_windows() && !matches!(self.self_update, SelfUpdateStatus::Unsupported)
+    }
 }
 
 /// Whether `name` can name a script in [`HOOKS_DIR`]: one path component of
@@ -964,6 +971,23 @@ mod tests {
         let json = serde_json::to_string(&report).unwrap();
         let back: HostPolicyReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back, report);
+    }
+
+    #[test]
+    fn only_linux_with_systemd_is_installed_over_ssh() {
+        let report = |source, self_update| HostPolicyReport {
+            policy: HostPolicy::default(),
+            source,
+            hook_scripts: Vec::new(),
+            runs_as_root: true,
+            user: None,
+            self_update,
+            release_key: None,
+            vm_helper: None,
+        };
+        assert!(report(PolicySource::File, SelfUpdateStatus::NoUpdater).can_install_over_ssh());
+        assert!(!report(PolicySource::File, SelfUpdateStatus::Unsupported).can_install_over_ssh());
+        assert!(!report(PolicySource::Unsupported, SelfUpdateStatus::Ready).can_install_over_ssh());
     }
 
     #[test]

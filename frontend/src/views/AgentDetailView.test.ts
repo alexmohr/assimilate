@@ -1196,6 +1196,25 @@ describe('AgentDetailView — deploy/upgrade button permission gate', () => {
     expect(dialog.props('forceRedeploy')).toBe(true)
   })
 
+  // An SSH deploy needs Linux with systemd, and a redeploy is nothing else.
+  it.each([
+    ['a Windows host', policyReport({ source: 'unsupported' })],
+    ['a Mac or a container', policyReport({ self_update: 'unsupported' })],
+  ])('hides Redeploy agent from the menu for %s', async (_host, host_policy) => {
+    vi.mocked(apiClient.get).mockImplementation((url: string) =>
+      url === '/agents'
+        ? Promise.resolve({ data: [{ ...mockAgent, host_policy }] })
+        : emptyAgentGet(url),
+    )
+    const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
+
+    await wrapper.find('.overflow-toggle').trigger('click')
+    await flushPromises()
+    const items = wrapper.findAll('.overflow-menu-item').map((i) => i.text().trim())
+    expect(items).toContain('Regenerate token')
+    expect(items).not.toContain('Redeploy agent')
+  })
+
   it('hides Redeploy agent from the menu without can_upgrade_agent permission', async () => {
     setupApiWithServerAgentVersion('1.0.0')
     const wrapper = await mountAsAdmin({ can_upgrade_agent: false })
@@ -2021,6 +2040,27 @@ describe('AgentDetailView - tab structure and settings', () => {
       const wrapper = await openSelfUpdate(null, null)
       expect(wrapper.findComponent(UpgradeAgentsDialog).exists()).toBe(false)
       expect(wrapper.findComponent({ name: 'AgentDeployDialog' }).exists()).toBe(true)
+    })
+
+    // Neither a self-update nor an SSH deploy could run, so there is nothing to open.
+    it('hides Upgrade for a Mac when the server does not know its build version', async () => {
+      vi.mocked(apiClient.get).mockImplementation((url: string) => {
+        if (url === '/agents')
+          return Promise.resolve({
+            data: [
+              {
+                ...mockAgent,
+                agent_commit_count: 1,
+                host_policy: policyReport({ self_update: 'unsupported' }),
+              },
+            ],
+          })
+        if (url === '/system/version')
+          return Promise.resolve({ data: { agent_version: null, server_commit_count: 2 } })
+        return emptyAgentGet(url)
+      })
+      const wrapper = await mountAsAdmin({ can_upgrade_agent: true })
+      expect(wrapper.text()).not.toContain('Upgrade')
     })
 
     it.each([

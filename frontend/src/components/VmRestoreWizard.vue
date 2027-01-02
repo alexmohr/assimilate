@@ -92,8 +92,9 @@ const imageDir = ref('/var/lib/libvirt/images')
 const action = ref<VmBuildAction>('define')
 
 const byHand = computed<boolean>(() => buildsVmsByHand(props.agent.host_policy))
+// The agent looks at its policy first, so that is what it would refuse for.
 const byHandReason = computed<string>(() =>
-  props.agent.host_policy?.runs_as_root
+  props.agent.host_policy?.policy.restore === 'staging'
     ? `The policy of ${props.agent.hostname} only lets the agent restore into its staging directory`
     : `The agent on ${props.agent.hostname} does not run as root`,
 )

@@ -267,6 +267,20 @@ impl Guard {
         })
     }
 
+    /// The folder above `file` that is a symbolic link, if one is. The folders
+    /// belong to the application, which would choose what is overwritten. One that
+    /// cannot be looked at keeps the file from being opened as well.
+    async fn link_above<'a>(&self, file: &'a Path) -> Option<&'a Path> {
+        let above = file.ancestors().skip(1);
+        for folder in above.take_while(|at| at.starts_with(&self.top)) {
+            let found = tokio::fs::symlink_metadata(folder).await;
+            if found.is_ok_and(|found| found.is_symlink()) {
+                return Some(folder);
+            }
+        }
+        None
+    }
+
     async fn check_restore(&self, restore: &DatabaseRestore) -> Result<(), PolicyRefusal> {
         let on_host = restore.source.runtime == DatabaseRuntime::Host;
         if !on_host || restore.format != DumpFormat::SqliteSql {
@@ -275,6 +289,11 @@ impl Guard {
         let file = Path::new(&restore.database);
         let problem = if file.starts_with(&self.agent_dir) {
             Some("is among the files the agent writes".to_owned())
+        } else if let Some(link) = self.link_above(file).await {
+            Some(format!(
+                "leads through the symbolic link {}",
+                link.display()
+            ))
         } else {
             match is_sqlite(file).await {
                 Ok(true) => None,

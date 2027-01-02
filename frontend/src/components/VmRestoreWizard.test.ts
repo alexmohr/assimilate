@@ -309,6 +309,18 @@ describe('VmRestoreWizard', () => {
     expect(wrapper.text()).toContain('/var/lib/assimilate/restore/srv/vm-staging/web01')
   })
 
+  it('names the policy, which the agent looks at first, when it does not run as root either', async () => {
+    const wrapper = await mount({
+      ...AGENT,
+      host_policy: policyReport({ runs_as_root: false }, { restore: 'staging' }),
+    } as AgentRow)
+    await startRestore(wrapper)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('only lets the agent restore into its staging directory')
+    expect(wrapper.text()).not.toContain('does not run as root')
+  })
+
   it('leaves the build to an admin on a host that keeps restores in its staging folder', async () => {
     const wrapper = await mount({
       ...AGENT,

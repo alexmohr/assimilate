@@ -100,9 +100,9 @@ The [database settings](database-dumps.md) that the server sends name programs a
 
 - Each **programs directory** and the **kubeconfig** are owned by root and writable by no one else, along with every folder above them. The path must not lead through a symbolic link, and must not lie in `/var/lib/assimilate`.
 - The **dump directory** is the default one or a folder inside it.
-- A restore into a SQLite file on the host replaces, or creates its copy next to, a SQLite database that is already there. The path has to be the database file itself, not a symbolic link to it. The agent looks again right before it overwrites the file.
+- A restore into a SQLite file on the host replaces, or creates its copy next to, a SQLite database that is already there. The path has to be the database file itself, not a symbolic link to it, and must not lead through one. The agent looks again right before it overwrites the file.
 
-Otherwise the backup, scan or restore fails before anything runs, and says which setting it is and what is wrong with it. If the programs directory is a link, enter the folder it leads to.
+Otherwise the backup, scan or restore fails before anything runs, and says which setting it is and what is wrong with it. If a path is or leads through a link, enter the one it leads to.
 
 ## Restores to a staging folder
 

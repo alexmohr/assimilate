@@ -266,7 +266,7 @@ Which archives a prune keeps depends on their names and dates, and whoever holds
 
 The archive's time must also not lie in the future, or before the last maintenance that found nothing wrong: it was not there then. If an archive does not match, the run **stops** and prunes nothing. **Maintenance stopped** names it, and the **Archives vanished** event is sent.
 
-Archives that no schedule prunes, such as ones you create by hand under another name, are left alone and never stop a run. The first run after turning append-only on, after an upgrade and after **Reset & sync** takes the archives as they are, except for those it had already named.
+Archives that no schedule prunes, such as ones you create by hand under another name, are left alone and never stop a run. The first run after turning append-only on, after an upgrade and after **Reset and re-import** takes the archives as they are, except for those it had already named.
 
 !!! warning "What this does not stop"
     An agent reports its own runs, so a machine that was taken over can also report made-up runs of its own schedules. Their archives still have to be dated after the last maintenance, so they push out older backups no faster than real ones would. They cannot touch the backups of another host. Watch for backup runs you did not expect, and keep a few weekly or monthly archives in the retention.

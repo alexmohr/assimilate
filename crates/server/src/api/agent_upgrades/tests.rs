@@ -7,7 +7,9 @@
 use axum::extract::{Path, Query, State};
 use shared::{
     host_policy::{HostPolicy, HostPolicyReport, PolicySource, SelfUpdateStatus},
-    responses::{StartUpgradeRolloutRequest, UpgradeHostRequest, UpgradeSshCredentials},
+    responses::{
+        DeployStatusResponse, StartUpgradeRolloutRequest, UpgradeHostRequest, UpgradeSshCredentials,
+    },
 };
 use sqlx::PgPool;
 
@@ -257,6 +259,41 @@ async fn an_ssh_host_given_overrides_the_hostname(pool: PgPool) {
     }
 }
 
+/// A root login on an address nothing answers at.
+fn unreachable_target() -> SshTarget {
+    SshTarget {
+        host: "192.0.2.1".to_owned(),
+        user: "root".to_owned(),
+        port: 22,
+        password: None,
+    }
+}
+
+/// What the deploy dialog gets for deploying to `hostname` over SSH.
+async fn deploy_over_ssh(
+    state: &AppState,
+    auth: AuthUser,
+    hostname: &str,
+) -> Result<(StatusCode, Json<DeployStatusResponse>), ApiError> {
+    let target = unreachable_target();
+    deploy::deploy_agent(
+        State(state.clone()),
+        auth,
+        ClientIp::default(),
+        Path(hostname.to_owned()),
+        Query(DomainQuery { domain: None }),
+        ApiJson(DeployAgentRequest {
+            ssh_host: target.host,
+            ssh_user: target.user,
+            ssh_port: None,
+            ssh_password: None,
+            server_url: Some("https://backup.example".to_owned()),
+            force: true,
+        }),
+    )
+    .await
+}
+
 /// A host whose policy turns deploy over SSH off is refused by the deploy
 /// dialog and by a rollout alike, before anything connects to it.
 #[ignore = "requires DATABASE_URL"]
@@ -271,22 +308,7 @@ async fn a_host_that_turns_ssh_deploy_off_is_refused(pool: PgPool) {
     )
     .await;
 
-    let deploy = crate::api::deploy::deploy_agent(
-        State(state.clone()),
-        auth,
-        ClientIp::default(),
-        Path("locked".to_owned()),
-        Query(DomainQuery { domain: None }),
-        ApiJson(DeployAgentRequest {
-            ssh_host: "192.0.2.1".to_owned(),
-            ssh_user: "root".to_owned(),
-            ssh_port: None,
-            ssh_password: None,
-            server_url: Some("https://backup.example".to_owned()),
-            force: true,
-        }),
-    )
-    .await;
+    let deploy = deploy_over_ssh(&state, auth, "locked").await;
     assert!(
         matches!(
             &deploy,
@@ -295,12 +317,7 @@ async fn a_host_that_turns_ssh_deploy_off_is_refused(pool: PgPool) {
         "{deploy:?}"
     );
 
-    let target = SshTarget {
-        host: "192.0.2.1".to_owned(),
-        user: "root".to_owned(),
-        port: 22,
-        password: None,
-    };
+    let target = unreachable_target();
     let rollout = deploy::check_ssh_upgrade(deploy::DeployRole::Admin, &agent, &target).await;
     assert!(
         matches!(
@@ -322,12 +339,7 @@ async fn a_host_without_systemd_is_refused_over_ssh(pool: PgPool) {
         source: PolicySource::Unsupported,
         ..report(SelfUpdateStatus::Ready, true)
     };
-    let target = SshTarget {
-        host: "192.0.2.1".to_owned(),
-        user: "root".to_owned(),
-        port: 22,
-        password: None,
-    };
+    let target = unreachable_target();
 
     for (hostname, policy) in [
         ("mac", report(SelfUpdateStatus::Unsupported, true)),
@@ -336,22 +348,7 @@ async fn a_host_without_systemd_is_refused_over_ssh(pool: PgPool) {
         let agent = agent_with_policy(&pool, hostname, Some(policy)).await;
         let refused = format!("needs Linux with systemd, which the agent on {hostname}");
 
-        let deploy = crate::api::deploy::deploy_agent(
-            State(state.clone()),
-            auth.clone(),
-            ClientIp::default(),
-            Path(hostname.to_owned()),
-            Query(DomainQuery { domain: None }),
-            ApiJson(DeployAgentRequest {
-                ssh_host: "192.0.2.1".to_owned(),
-                ssh_user: "root".to_owned(),
-                ssh_port: None,
-                ssh_password: None,
-                server_url: Some("https://backup.example".to_owned()),
-                force: true,
-            }),
-        )
-        .await;
+        let deploy = deploy_over_ssh(&state, auth.clone(), hostname).await;
         assert!(
             matches!(&deploy, Err(ApiError::Conflict(message)) if message.contains(&refused)),
             "{deploy:?}"

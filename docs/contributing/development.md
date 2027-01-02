@@ -139,6 +139,16 @@ DATABASE_URL=postgres://borg:borg_dev@localhost:5432/borg \
   cargo +nightly test -p server --test server_backup -- --ignored
 ```
 
+## Tests with real databases
+
+Some of the agent's tests dump from and restore into real databases, and fail without their programs. On Debian and Ubuntu:
+
+```bash
+sudo apt-get install sqlite3 redis-server mariadb-server
+```
+
+Each test starts a server of its own in a temporary directory, so none of the installed services has to run.
+
 ## Tests with a real borg
 
 Most tests put a script in place of borg, and such a script takes any command line. So that a command line borg refuses is noticed, some tests run the agent's and the server's own code against a real borg. They are ignored by default, and `scripts/test-real-borg.sh` runs them all:

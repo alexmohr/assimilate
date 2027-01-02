@@ -123,9 +123,9 @@ jobs:
         name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The SQLite dump tests run the real sqlite3 against scratch files, and
-      # the Redis ones the real redis-server and redis-cli.
-      - name: Install sqlite3 and Redis
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server
+      # the Redis and MariaDB ones their real servers and clients.
+      - name: Install sqlite3, Redis and MariaDB
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server mariadb-server
       - uses: ./.github/actions/setup-test-borg
       - uses: ./.github/actions/setup-test-borg2
       - name: Tests
@@ -292,9 +292,9 @@ jobs:
       - uses: ./.github/actions/setup-rust-nightly-db
       - *allow_userns
       # The SQLite dump tests run the real sqlite3 against scratch files, and
-      # the Redis ones the real redis-server and redis-cli.
-      - name: Install sqlite3 and Redis
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server
+      # the Redis and MariaDB ones their real servers and clients.
+      - name: Install sqlite3, Redis and MariaDB
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 redis-server mariadb-server
       - uses: ./.github/actions/setup-test-borg
       - name: Run tests (unit + integration) on nightly
         env:
@@ -761,13 +761,13 @@ jobs:
           } >> "$GITHUB_ENV"
       - *allow_userns
       # The SQLite dump tests run the real sqlite3 against scratch files, and
-      # the Redis ones the real redis-server and redis-cli.
+      # the Redis and MariaDB ones their real servers and clients.
       # The tests of undoing deletes run a real repository host behind OpenSSH's
       # sshd.
-      - name: Install sqlite3, Redis and the OpenSSH server
+      - name: Install sqlite3, Redis, MariaDB and the OpenSSH server
         run: |
           sudo apt-get update
-          sudo apt-get install -y sqlite3 redis-server openssh-server
+          sudo apt-get install -y sqlite3 redis-server mariadb-server openssh-server
           sudo mkdir -p /run/sshd
       - uses: ./.github/actions/setup-test-borg
       - uses: ./.github/actions/setup-test-borg2

@@ -30,7 +30,7 @@ use shared::{
     types::RepoId,
 };
 use tokio::{
-    io::{AsyncRead, ReadBuf},
+    io::{AsyncBufReadExt as _, AsyncRead, BufReader, ReadBuf},
     process::ChildStdout,
     sync::{mpsc, oneshot},
 };
@@ -258,7 +258,7 @@ pub(super) async fn run_database_restore_task(
     let (exit_tx, exit_rx) = oneshot::channel();
     let mut dump = DumpStream::new(stdout, child, exit_tx);
     let restoring = async {
-        let restored = restore_dump(&clients, &source, &restore, &mut dump).await;
+        let restored = restore_checked(&rules, (&clients, &source), &restore, &mut dump).await;
         // Stops borg when the restore ended before reading all of it.
         drop(dump);
         restored
@@ -302,6 +302,23 @@ pub(super) async fn run_database_restore_task(
         info!(repo_id = ?repo_id, database, "database restored");
     }
     send_outbound(outbound_tx, restore_completed(request_id, error)).await;
+}
+
+/// Restores `dump`. Before it overwrites the original, `rules` are asked again
+/// once the dump is there: borg may have taken long to get to it, and the file
+/// may have been replaced with a link. A new database is a file of its own.
+async fn restore_checked(
+    rules: &DatabaseRules,
+    (clients, source): (&RuntimeClients, &SourceCandidate),
+    restore: &DatabaseRestore,
+    dump: &mut DumpStream,
+) -> Result<(), RestoreError> {
+    let mut dump = BufReader::new(dump);
+    if restore.target == DatabaseRestoreTarget::Original {
+        dump.fill_buf().await.map_err(RestoreError::ReadDump)?;
+        rules.check_restore(restore).await?;
+    }
+    restore_dump(clients, source, restore, &mut dump).await
 }
 
 /// The answer to a restore that ran, and failed if there is an `error`.

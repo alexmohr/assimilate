@@ -14,6 +14,7 @@
 
 use std::{
     collections::HashSet,
+    io::ErrorKind,
     path::{Component, Path, PathBuf},
 };
 
@@ -53,6 +54,10 @@ enum Escape {
     LinkInArchive(PathBuf),
     #[error("the archive holds files below {0:?}, which is a symbolic link in the destination")]
     LinkInDestination(PathBuf),
+    #[error(
+        "the archive holds files below {0:?}, which cannot be looked at in the destination: {1}"
+    )]
+    Unseen(PathBuf, String),
 }
 
 /// The folders and links the items of an archive go through.
@@ -116,9 +121,14 @@ impl Places {
         // `dir` itself, which is the empty path here, is resolved already.
         let below = self.passed.iter().filter(|p| !p.as_os_str().is_empty());
         for folder in below {
-            let found = tokio::fs::symlink_metadata(dir.join(folder)).await;
-            if found.is_ok_and(|found| found.is_symlink()) {
-                return Err(Escape::LinkInDestination(folder.clone()));
+            match tokio::fs::symlink_metadata(dir.join(folder)).await {
+                Ok(found) if found.is_symlink() => {
+                    return Err(Escape::LinkInDestination(folder.clone()));
+                }
+                Ok(_) => {}
+                // Nothing is there, or a file is above it.
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                Err(e) => return Err(Escape::Unseen(folder.clone(), e.to_string())),
             }
         }
         Ok(())
@@ -267,6 +277,26 @@ mod tests {
         // The link itself is replaced, not followed.
         let again = item(ItemKind::SymbolicLink, "link", "/etc");
         assert_eq!(check_all(&[again], dir.path()).await, Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_folder_that_is_not_there_is_known_to_be_no_link() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(dir.path().join("file"), "").await.unwrap();
+        for path in ["gone/job", "file/below/job"] {
+            let below = item(ItemKind::Other, path, "");
+            assert_eq!(check_all(&[below], dir.path()).await, Ok(()), "{path}");
+        }
+
+        // Longer than any name may be, so the system does not say.
+        let folder = "x".repeat(300);
+        let below = item(ItemKind::Other, &format!("{folder}/job"), "");
+        let refused = check_all(&[below], dir.path()).await.unwrap_err();
+        assert!(
+            matches!(&refused, Escape::Unseen(unseen, _) if *unseen == Path::new(&folder)),
+            "{refused}"
+        );
     }
 
     #[tokio::test]

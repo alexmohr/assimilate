@@ -19,12 +19,15 @@ use super::{
     CommandExec, SourceCandidate, commands::FormatMismatch, exec::ExecError, sql_script::SqlOnly,
     stdin::Stdin, target::DumpTarget,
 };
+use crate::host_policy::PolicyRefusal;
 
 /// Why a restore failed.
 #[derive(Debug, thiserror::Error)]
 pub enum RestoreError {
     #[error(transparent)]
     Format(#[from] FormatMismatch),
+    #[error(transparent)]
+    Refused(#[from] PolicyRefusal),
     #[error("a {engine} server restores into its own dataset only, not into a new database")]
     NewDatabaseUnsupported { engine: DatabaseEngine },
     /// The dump stream ended before it yielded a single byte: the archive
